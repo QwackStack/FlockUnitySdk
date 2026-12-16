@@ -96,6 +96,7 @@ namespace Protokite.Playtest
             _formPanel = ProtokitePlaytestPanel.Open("Protokite Playtest Feedback");
             ProtokitePlaytestPanel panel = _formPanel;
             panel.Card.style.maxHeight = UnityEngine.UIElements.Length.Percent(90);
+            panel.Card.style.backgroundColor = ProtokitePlaytestFormView.CardColour;
             ProtokitePlaytestSettings settings = ProtokitePlaytestSettings.Load();
             _formView = new ProtokitePlaytestFormView(form, answers,
                 filledIn => SendFromTheForm(form, gameVersionId, filledIn),

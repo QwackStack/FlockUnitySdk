@@ -1080,9 +1080,9 @@ namespace Protokite.Playtest.Tests
                     System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic), typeof(ProtokitePlaytestKeyFieldAttribute)),
                     "The hide key is set as the form key is, with Detect Key");
 
-                Assert.AreEqual(22f, ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Medium), "Medium is the feedback form title's size");
-                Assert.Less(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Small), 22f);
-                Assert.Greater(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Large), 22f);
+                Assert.AreEqual(17.5f, ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Medium), "Medium is the feedback form title's size");
+                Assert.Less(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Small), 17.5f);
+                Assert.Greater(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Large), 17.5f);
             }
             finally
             {

@@ -242,6 +242,19 @@ namespace Protokite.Playtest.Tests
         }
 
         [UnityTest]
+        public IEnumerator TheFormIsASquareCardOfItsOwnColourOnTheGameAsItIs()
+        {
+            yield return ThePlaytestLoads();
+            Assert.IsTrue(ProtokitePlaytest.OpenFeedbackForm());
+            yield return null;
+            VisualElement card = Form().parent;
+            Assert.AreEqual(413f, card.layout.width, 1f, "The card's width, in points at a 1280x720 screen");
+            Assert.AreEqual(0f, card.resolvedStyle.borderTopLeftRadius, "Square corners");
+            Assert.AreEqual(new Color32(57, 63, 75, 240), (Color32)card.resolvedStyle.backgroundColor, "The form's own card colour");
+            Assert.AreEqual(0f, card.parent.resolvedStyle.backgroundColor.a, "The game around the form is not dimmed");
+        }
+
+        [UnityTest]
         public IEnumerator TheLogosFollowTheSettingsEachTimeTheFormOpens()
         {
             yield return ThePlaytestLoads();
@@ -587,6 +600,8 @@ namespace Protokite.Playtest.Tests
             Assert.IsNotNull(screen, "Closed without sending, the session ends all the same");
             CollectionAssert.AreEqual(new[] { "Thanks for playing", "This session has ended." }, screen.Query<Label>().ToList().ConvertAll(label => label.text));
             Assert.IsNull(screen.Q<Button>(), "Nothing closes it but closing the game");
+            Assert.AreEqual(0.6f, screen.parent.parent.resolvedStyle.backgroundColor.a, 0.01f, "The whole game is dimmed under it");
+            Assert.AreEqual(new Color32(10, 13, 18, 245), (Color32)screen.parent.resolvedStyle.backgroundColor, "On the consent question's card");
             Assert.AreEqual(0f, Time.timeScale, "The game is paused under it, whatever the form's setting");
             yield return Until(() => _flock.Transport.CountTo(EndRoute) == 1, "The session's end is sent");
             Assert.IsNull(ProtokitePlaytest.PlaytestSessionId);

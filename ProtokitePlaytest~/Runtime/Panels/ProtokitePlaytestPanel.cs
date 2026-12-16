@@ -20,15 +20,15 @@ namespace Protokite.Playtest
         internal static readonly Color TextColour = new Color(0.92f, 0.93f, 0.96f, 1f);
         internal static readonly Color HelpColour = new Color(0.62f, 0.65f, 0.72f, 1f);
         internal static readonly Color ProblemColour = new Color(1f, 0.55f, 0.5f, 1f);
-        internal static readonly Color OptionColour = new Color(0.12f, 0.14f, 0.18f, 1f);
-        internal static readonly Color OptionHighlightColour = new Color(0.19f, 0.23f, 0.30f, 1f);
+        internal static readonly Color OptionColour = new Color32(56, 56, 56, 255);
+        internal static readonly Color OptionHighlightColour = new Color32(87, 87, 87, 255);
         internal static readonly Color OptionChosenColour = new Color(0.22f, 0.36f, 0.62f, 1f);
-        internal static readonly Color OptionBorderColour = new Color(0.25f, 0.29f, 0.36f, 1f);
+        internal static readonly Color OptionBorderColour = new Color32(26, 26, 26, 255);
         internal static readonly Color OptionFocusBorderColour = new Color(0.55f, 0.68f, 0.95f, 1f);
         internal static readonly Color AccentColour = new Color(0.98f, 0.76f, 0.18f, 1f);
         internal static readonly Color AccentHighlightColour = new Color(1f, 0.85f, 0.42f, 1f);
         internal static readonly Color AccentTextColour = new Color(0.07f, 0.08f, 0.10f, 1f);
-        private static readonly Color CardColour = new Color(0.04f, 0.05f, 0.07f, 0.97f);
+        private static readonly Color CardColour = new Color32(10, 13, 18, 245);
         private static readonly Color ScreenDimColour = new Color(0f, 0f, 0f, 0.6f);
 
         private readonly GameObject _host;
@@ -62,15 +62,15 @@ namespace Protokite.Playtest
         internal static bool CanBeDrawn
             => Application.isPlaying && !Application.isBatchMode && SystemInfo.graphicsDeviceType != GraphicsDeviceType.Null;
 
-        /// <summary>Puts an empty panel over the game. Main thread only.</summary>
-        internal static ProtokitePlaytestPanel Open(string name)
+        /// <summary>Puts an empty panel over the game, which shows as it is around the card unless <paramref name="dimTheGame"/>. Main thread only.</summary>
+        internal static ProtokitePlaytestPanel Open(string name, bool dimTheGame = false)
         {
             VisualElement root = NewDocument(name, SortingOrder, out GameObject host, out PanelSettings panelSettings);
-            root.style.backgroundColor = ScreenDimColour;
+            root.style.backgroundColor = dimTheGame ? ScreenDimColour : Color.clear;
             root.style.justifyContent = Justify.Center;
             root.style.alignItems = Align.Center;
 
-            VisualElement card = NewCard("protokite-panel-card", 640);
+            VisualElement card = NewCard("protokite-panel-card", 413);
             root.Add(card);
             return new ProtokitePlaytestPanel(host, panelSettings, root, card);
         }
@@ -132,7 +132,7 @@ namespace Protokite.Playtest
             _onTopLayer.style.backgroundColor = ScreenDimColour;
             _onTopLayer.style.justifyContent = Justify.Center;
             _onTopLayer.style.alignItems = Align.Center;
-            VisualElement card = NewCard("protokite-panel-on-top-card", 560);
+            VisualElement card = NewCard("protokite-panel-on-top-card", 373);
             // Kept on screen, so a pop-up that scrolls its middle keeps its own way out in sight.
             card.style.maxHeight = Length.Percent(92);
             // Opaque, so the question's answers do not show through it.
@@ -240,15 +240,15 @@ namespace Protokite.Playtest
         internal static VisualElement QuestionView(string name, string heading, string introduction, IEnumerable<Button> answers, string footnote, Button link = null)
         {
             VisualElement view = new VisualElement { name = name };
-            view.Add(Text(heading, 22, TextColour, bold: true));
+            view.Add(Text(heading, 17.5f, TextColour, bold: true));
 
-            Label introductionLabel = Text(introduction, 13, HelpColour);
-            introductionLabel.style.marginTop = 8;
-            introductionLabel.style.marginBottom = link == null ? 18 : 4;
+            Label introductionLabel = Text(introduction, 10, HelpColour);
+            introductionLabel.style.marginTop = 5;
+            introductionLabel.style.marginBottom = link == null ? 13 : 3;
             view.Add(introductionLabel);
             if (link != null)
             {
-                link.style.marginBottom = 18;
+                link.style.marginBottom = 13;
                 view.Add(link);
             }
 
@@ -257,19 +257,19 @@ namespace Protokite.Playtest
 
             if (footnote != null)
             {
-                Label footnoteLabel = Text(footnote, 12, HelpColour);
-                footnoteLabel.style.marginTop = 6;
+                Label footnoteLabel = Text(footnote, 9, HelpColour);
+                footnoteLabel.style.marginTop = 4;
                 view.Add(footnoteLabel);
             }
             return view;
         }
 
-        /// <summary>A button drawn as a link: its words alone, in the accent colour, underlined while focused.</summary>
+        /// <summary>A button drawn as a link: its words alone, in the accent colour, underlined, more heavily while focused.</summary>
         internal static Button LinkButton(string name, string words, System.Action pressed)
         {
             Button link = new Button(pressed) { name = name, text = words };
             link.style.alignSelf = Align.FlexStart;
-            link.style.fontSize = 13;
+            link.style.fontSize = 10;
             link.style.color = AccentColour;
             link.style.backgroundColor = Color.clear;
             link.style.marginLeft = 0;
@@ -280,10 +280,11 @@ namespace Protokite.Playtest
             link.style.paddingTop = 0;
             link.style.paddingBottom = 1;
             SetBorder(link.style, 0, AccentColour);
+            link.style.borderBottomWidth = 1;
             link.RegisterCallback<PointerEnterEvent>(_ => link.style.color = AccentHighlightColour);
             link.RegisterCallback<PointerLeaveEvent>(_ => link.style.color = AccentColour);
-            link.RegisterCallback<FocusInEvent>(_ => link.style.borderBottomWidth = 1);
-            link.RegisterCallback<FocusOutEvent>(_ => link.style.borderBottomWidth = 0);
+            link.RegisterCallback<FocusInEvent>(_ => link.style.borderBottomWidth = 2);
+            link.RegisterCallback<FocusOutEvent>(_ => link.style.borderBottomWidth = 1);
             return link;
         }
 
@@ -301,23 +302,23 @@ namespace Protokite.Playtest
             button.style.marginLeft = 0;
             button.style.marginRight = 0;
             button.style.marginTop = 0;
-            button.style.marginBottom = 10;
-            button.style.paddingLeft = 14;
-            button.style.paddingRight = 14;
-            button.style.paddingTop = 11;
-            button.style.paddingBottom = 11;
+            button.style.marginBottom = 7;
+            button.style.paddingLeft = 9;
+            button.style.paddingRight = 9;
+            button.style.paddingTop = 8;
+            button.style.paddingBottom = 8;
             button.style.backgroundColor = resting;
             SetBorder(button.style, 1, border);
-            SetRadius(button.style, 6);
+            SetRadius(button.style, 3);
 
-            Label titleLabel = Text(title, 15, offeredFirst ? AccentTextColour : TextColour, bold: true);
+            Label titleLabel = Text(title, 11.5f, offeredFirst ? AccentTextColour : TextColour, bold: true);
             titleLabel.pickingMode = PickingMode.Ignore;
             button.Add(titleLabel);
             if (explanation != null)
             {
-                Label explanationLabel = Text(explanation, 12, HelpColour);
+                Label explanationLabel = Text(explanation, 9, HelpColour);
                 explanationLabel.pickingMode = PickingMode.Ignore;
-                explanationLabel.style.marginTop = 3;
+                explanationLabel.style.marginTop = 2;
                 button.Add(explanationLabel);
             }
 
@@ -329,7 +330,7 @@ namespace Protokite.Playtest
             return button;
         }
 
-        internal static Label Text(string text, int size, Color colour, bool bold = false)
+        internal static Label Text(string text, float size, Color colour, bool bold = false)
         {
             Label label = new Label(text);
             label.style.fontSize = size;
@@ -369,11 +370,10 @@ namespace Protokite.Playtest
             card.style.width = width;
             card.style.maxWidth = Length.Percent(92);
             card.style.backgroundColor = CardColour;
-            card.style.paddingLeft = 28;
-            card.style.paddingRight = 28;
-            card.style.paddingTop = 24;
-            card.style.paddingBottom = 24;
-            SetRadius(card.style, 8);
+            card.style.paddingLeft = 19;
+            card.style.paddingRight = 19;
+            card.style.paddingTop = 19;
+            card.style.paddingBottom = 19;
             return card;
         }
 
@@ -407,7 +407,7 @@ namespace Protokite.Playtest
         // Points at a 1280x720 screen, as the panels count them: the margin from the edges, and the digits' size for Small, Medium
         // (the feedback form title's) and Large.
         private const float Margin = 12f;
-        private static readonly int[] FontSizes = { 16, 22, 32 };
+        private static readonly float[] FontSizes = { 13f, 17.5f, 25.5f };
         private static readonly Color ShadowColour = new Color(0f, 0f, 0f, 0.85f);
 
         private readonly GameObject _host;
@@ -458,7 +458,7 @@ namespace Protokite.Playtest
                 : position == ProtokitePlaytestSessionTimerPosition.TopRight || position == ProtokitePlaytestSessionTimerPosition.BottomRight ? Align.FlexEnd
                 : Align.Center;
 
-            Label digits = ProtokitePlaytestPanel.Text("", (int)FontSizeFor(size), ProtokitePlaytestPanel.TextColour, bold: true);
+            Label digits = ProtokitePlaytestPanel.Text("", FontSizeFor(size), ProtokitePlaytestPanel.TextColour, bold: true);
             digits.name = "protokite-session-timer";
             digits.pickingMode = PickingMode.Ignore;
             digits.style.whiteSpace = WhiteSpace.NoWrap;
