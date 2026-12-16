@@ -161,6 +161,8 @@ namespace Protokite.Playtest
             UploadEarlierRecordingsWhenReady(running);
             UploadThisLaunchsRecordingWhenReady();
             StopUploadsTheNetworkNoLongerAllows();
+            ShowTheTimeLeft();
+            EndTheSessionWhenItsLengthRunsOut();
             EndTheSessionOnceItsRecordingIsSent();
             SendWaitingFormsWhenDue(running);
 
@@ -198,6 +200,7 @@ namespace Protokite.Playtest
             ReportStatus(status);
             UpdateConsentQuestion(status);
             UpdateFeedbackFormKeyWatcher(status, settings);
+            StartCountingTheSessionLength(status, settings);
         }
 
         private static (ProtokitePlaytestConfigState, ProtokitePlaytestSessionState, bool, ProtokitePlaytestConsentChoice) CurrentState()
@@ -210,6 +213,8 @@ namespace Protokite.Playtest
             _flock = null;
             CloseConsentQuestion();
             CloseFeedbackFormForTheLaunch();
+            CloseTheSessionEndedScreen();
+            CloseTheSessionTimer();
             StopUploads();
             StopVideoForQuitting();
             StopMeasuringPerformance();

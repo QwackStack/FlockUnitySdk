@@ -13,7 +13,7 @@ namespace Protokite.Playtest
     internal sealed class ProtokitePlaytestPanel
     {
         // Above the game's own UI Toolkit panels and canvases.
-        private const float SortingOrder = 30000f;
+        internal const float SortingOrder = 30000f;
         // Runtime/Resources/ProtokitePlaytestPanelSettings.asset, which holds Runtime/Resources/ProtokitePlaytestPanelTheme.tss.
         internal const string PanelSettingsResource = "ProtokitePlaytestPanelSettings";
 
@@ -65,18 +65,31 @@ namespace Protokite.Playtest
         /// <summary>Puts an empty panel over the game. Main thread only.</summary>
         internal static ProtokitePlaytestPanel Open(string name)
         {
-            GameObject host = new GameObject(name) { hideFlags = HideFlags.HideInHierarchy };
+            VisualElement root = NewDocument(name, SortingOrder, out GameObject host, out PanelSettings panelSettings);
+            root.style.backgroundColor = ScreenDimColour;
+            root.style.justifyContent = Justify.Center;
+            root.style.alignItems = Align.Center;
+
+            VisualElement card = NewCard("protokite-panel-card", 640);
+            root.Add(card);
+            return new ProtokitePlaytestPanel(host, panelSettings, root, card);
+        }
+
+        /// <summary>An empty UI Toolkit document over the whole screen at <paramref name="sortingOrder"/>, laid out for a 1280x720 screen, in the panels' font and text colour. Main thread only.</summary>
+        internal static VisualElement NewDocument(string name, float sortingOrder, out GameObject host, out PanelSettings panelSettings)
+        {
+            host = new GameObject(name) { hideFlags = HideFlags.HideInHierarchy };
             Object.DontDestroyOnLoad(host);
             // The document reads its panel settings as it is enabled, so they are given before it is.
             host.SetActive(false);
             UIDocument document = host.AddComponent<UIDocument>();
-            PanelSettings panelSettings = NewPanelSettings();
+            panelSettings = NewPanelSettings();
             panelSettings.name = name;
             panelSettings.scaleMode = PanelScaleMode.ScaleWithScreenSize;
             panelSettings.referenceResolution = new Vector2Int(1280, 720);
             panelSettings.screenMatchMode = PanelScreenMatchMode.MatchWidthOrHeight;
             panelSettings.match = 0.5f;
-            panelSettings.sortingOrder = SortingOrder;
+            panelSettings.sortingOrder = sortingOrder;
             document.panelSettings = panelSettings;
             host.SetActive(true);
 
@@ -86,16 +99,10 @@ namespace Protokite.Playtest
             root.style.top = 0;
             root.style.right = 0;
             root.style.bottom = 0;
-            root.style.backgroundColor = ScreenDimColour;
-            root.style.justifyContent = Justify.Center;
-            root.style.alignItems = Align.Center;
             // No theme is loaded, so the text has a font only if one is given; children take it from here.
             root.style.unityFontDefinition = new StyleFontDefinition(FontDefinition.FromFont(BuiltInFont()));
             root.style.color = TextColour;
-
-            VisualElement card = NewCard("protokite-panel-card", 640);
-            root.Add(card);
-            return new ProtokitePlaytestPanel(host, panelSettings, root, card);
+            return root;
         }
 
         /// <summary>Shows this view in place of the one before, with the view itself focused and no button in it.</summary>
@@ -388,6 +395,85 @@ namespace Protokite.Playtest
 #else
             return Resources.GetBuiltinResource<Font>("Arial.ttf");
 #endif
+        }
+    }
+
+    /// <summary>
+    /// The time left of Session Length Minutes over the game and under the playtest's panels: digits only, in the panels' text colour
+    /// with a dark shadow, a margin in from the screen's edges. Nothing in it takes a press, a key or focus, and the cursor is left as it is.
+    /// </summary>
+    internal sealed class ProtokitePlaytestSessionTimer
+    {
+        // Points at a 1280x720 screen, as the panels count them: the margin from the edges, and the digits' size for Small, Medium
+        // (the feedback form title's) and Large.
+        private const float Margin = 12f;
+        private static readonly int[] FontSizes = { 16, 22, 32 };
+        private static readonly Color ShadowColour = new Color(0f, 0f, 0f, 0.85f);
+
+        private readonly GameObject _host;
+        private readonly PanelSettings _panelSettings;
+
+        private ProtokitePlaytestSessionTimer(GameObject host, PanelSettings panelSettings, VisualElement root, Label digits)
+        {
+            _host = host;
+            _panelSettings = panelSettings;
+            Root = root;
+            Digits = digits;
+        }
+
+        /// <summary>The whole screen, which takes no press.</summary>
+        internal VisualElement Root { get; }
+
+        /// <summary>The time left, M:SS.</summary>
+        internal Label Digits { get; }
+
+        /// <summary>Whether the timer is on show; the hide key turns it off and on.</summary>
+        internal bool IsShown
+        {
+            get => Root.style.display.value != DisplayStyle.None;
+            set => Root.style.display = value ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        /// <summary>Where it is drawn among the game's panels and the playtest's: just under the playtest's.</summary>
+        internal float SortingOrder => _panelSettings.sortingOrder;
+
+        /// <summary>The digits' size, in points at a 1280x720 screen.</summary>
+        internal static float FontSizeFor(ProtokitePlaytestSessionTimerSize size) => FontSizes[Mathf.Clamp((int)size, 0, FontSizes.Length - 1)];
+
+        /// <summary>Puts the timer over the game, with no digits yet. Main thread only.</summary>
+        internal static ProtokitePlaytestSessionTimer Open(ProtokitePlaytestSessionTimerPosition position, ProtokitePlaytestSessionTimerSize size, float opacity)
+        {
+            VisualElement root = ProtokitePlaytestPanel.NewDocument("Protokite Playtest Session Timer", ProtokitePlaytestPanel.SortingOrder - 1f,
+                out GameObject host, out PanelSettings panelSettings);
+            root.pickingMode = PickingMode.Ignore;
+            root.style.opacity = Mathf.Clamp(opacity, 0.2f, 1f);
+            root.style.paddingLeft = Margin;
+            root.style.paddingRight = Margin;
+            root.style.paddingTop = Margin;
+            root.style.paddingBottom = Margin;
+            bool atTheTop = position == ProtokitePlaytestSessionTimerPosition.TopLeft || position == ProtokitePlaytestSessionTimerPosition.TopCenter
+                            || position == ProtokitePlaytestSessionTimerPosition.TopRight;
+            root.style.justifyContent = atTheTop ? Justify.FlexStart : Justify.FlexEnd;
+            root.style.alignItems = position == ProtokitePlaytestSessionTimerPosition.TopLeft || position == ProtokitePlaytestSessionTimerPosition.BottomLeft ? Align.FlexStart
+                : position == ProtokitePlaytestSessionTimerPosition.TopRight || position == ProtokitePlaytestSessionTimerPosition.BottomRight ? Align.FlexEnd
+                : Align.Center;
+
+            Label digits = ProtokitePlaytestPanel.Text("", (int)FontSizeFor(size), ProtokitePlaytestPanel.TextColour, bold: true);
+            digits.name = "protokite-session-timer";
+            digits.pickingMode = PickingMode.Ignore;
+            digits.style.whiteSpace = WhiteSpace.NoWrap;
+            digits.style.textShadow = new TextShadow { offset = new Vector2(1f, 1f), blurRadius = 1f, color = ShadowColour };
+            root.Add(digits);
+            return new ProtokitePlaytestSessionTimer(host, panelSettings, root, digits);
+        }
+
+        /// <summary>Takes the timer off the screen.</summary>
+        internal void Close()
+        {
+            if (_host != null)
+                Object.Destroy(_host);
+            if (_panelSettings != null)
+                Object.Destroy(_panelSettings);
         }
     }
 }

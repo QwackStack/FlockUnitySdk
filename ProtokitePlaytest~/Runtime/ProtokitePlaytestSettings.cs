@@ -31,9 +31,30 @@ namespace Protokite.Playtest
         [Tooltip("On by default: the launch's Protokite session starts once the playtest is loaded and a Flock session has started, and the screen recording once the playtest turns video on; every session the game starts later gets a recording of its own too. Off: neither starts until the game calls ProtokitePlaytest.StartPlaytestSession and ProtokitePlaytest.StartVideoRecording. Either way a game can end them (EndPlaytestSession, StopVideoRecording) and start them again in the same launch.")]
         [SerializeField] private bool startSessionAndRecordingAutomatically = true;
 
+        [Tooltip("0 by default: nothing ends a session but the game, or closing it. Above 0, once a launch: this many minutes after the playtest has loaded and the player has answered the consent question, whatever the answer, the feedback form opens if the playtest publishes one; when it closes, sent or not, the open session is ended (its recording stops and uploads) and a Thanks for playing screen covers the paused game until it is closed. Real time: a pause, the time scale and scene changes do not slow it.")]
+        [SerializeField, Min(0f)] private float sessionLengthMinutes;
+
+        [Tooltip("On by default: while Session Length Minutes counts, the minutes and seconds left show over the game.")]
+        [SerializeField] private bool showSessionTimer = true;
+
+        [Tooltip("Where the session timer sits: a corner, or the middle of the top or bottom edge.")]
+        [SerializeField] private ProtokitePlaytestSessionTimerPosition sessionTimerPosition = ProtokitePlaytestSessionTimerPosition.TopCenter;
+
+        [Tooltip("How big the session timer's digits are; Medium is the feedback form title's size.")]
+        [SerializeField] private ProtokitePlaytestSessionTimerSize sessionTimerSize = ProtokitePlaytestSessionTimerSize.Medium;
+
+        [Tooltip("How solid the session timer is drawn, from 0.2 (faint) to 1 (solid).")]
+        [SerializeField, Range(0.2f, 1f)] private float sessionTimerOpacity = 1f;
+
+        [Tooltip("None by default. A key that hides the session timer and shows it again, for the rest of the launch.")]
+        [SerializeField, ProtokitePlaytestKeyField] private KeyCode sessionTimerHideKey = KeyCode.None;
+
         [Header("Player consent")]
         [Tooltip("On by default: the player is asked what this playtest may collect (yes, the screen and play data, or not now, nothing), and nothing is collected until they answer; on a phone that records, an answer that lets the screen be recorded is followed by which networks recordings may upload on (Wi-Fi only, or Wi-Fi and mobile data). The answers are kept on their machine for later launches. Turn it off only where players were asked another way, or for a test run with nobody to answer; everything the playtest turns on is then collected, and each session says nobody was asked.")]
         [SerializeField] private bool askThePlayerForPlaytestConsent = true;
+
+        [Tooltip("Off by default. On, for a machine many players share (an event booth): the answer saved on the machine is not read when the game starts, so every launch puts the question, and the answer holds for that launch. No effect while Ask The Player For Playtest Consent is off.")]
+        [SerializeField] private bool askForPlaytestConsentOnEveryLaunch;
 
         [Header("Feedback form")]
         [Tooltip("The key that opens the playtest's feedback form, and closes it again, whenever the playtest has a published form; read when the playtest loads. Click Detect Key and press the key, or choose it from the list. None: only ProtokitePlaytest.OpenFeedbackForm opens it.")]
@@ -163,12 +184,33 @@ namespace Protokite.Playtest
             set => startSessionAndRecordingAutomatically = value;
         }
 
+        /// <summary>Minutes from the playtest being loaded and the consent question answered to the feedback form opening and, once it closes, the session ending for the launch; 0 never ends it.</summary>
+        public float SessionLengthMinutes { get => sessionLengthMinutes; set => sessionLengthMinutes = value; }
+
+        /// <summary>Whether the time left of Session Length Minutes shows over the game while it counts.</summary>
+        public bool ShowSessionTimer { get => showSessionTimer; set => showSessionTimer = value; }
+
+        /// <summary>Where the session timer sits on the screen.</summary>
+        public ProtokitePlaytestSessionTimerPosition SessionTimerPosition { get => sessionTimerPosition; set => sessionTimerPosition = value; }
+
+        /// <summary>How big the session timer's digits are drawn.</summary>
+        public ProtokitePlaytestSessionTimerSize SessionTimerSize { get => sessionTimerSize; set => sessionTimerSize = value; }
+
+        /// <summary>How solid the session timer is drawn, from 0.2 to 1.</summary>
+        public float SessionTimerOpacity { get => sessionTimerOpacity; set => sessionTimerOpacity = Mathf.Clamp(value, 0.2f, 1f); }
+
+        /// <summary>The key that hides the session timer and shows it again for the rest of the launch; <see cref="KeyCode.None"/> for none.</summary>
+        public KeyCode SessionTimerHideKey { get => sessionTimerHideKey; set => sessionTimerHideKey = value; }
+
         /// <summary>Whether the player is asked what this playtest may collect before anything is. An answer already given counts either way.</summary>
         public bool AskThePlayerForPlaytestConsent
         {
             get => askThePlayerForPlaytestConsent;
             set => askThePlayerForPlaytestConsent = value;
         }
+
+        /// <summary>Whether every launch puts the consent question, leaving the answer saved on the machine unread; nothing changes while <see cref="AskThePlayerForPlaytestConsent"/> is off.</summary>
+        public bool AskForPlaytestConsentOnEveryLaunch { get => askForPlaytestConsentOnEveryLaunch; set => askForPlaytestConsentOnEveryLaunch = value; }
 
         /// <summary>The key that opens and closes the feedback form; <see cref="KeyCode.None"/> leaves opening it to the game.</summary>
         public KeyCode FeedbackFormKey { get => feedbackFormKey; set => feedbackFormKey = value; }
@@ -247,6 +289,25 @@ namespace Protokite.Playtest
 
         /// <summary>The project's settings, or null when the project has none (which reads as playtesting off).</summary>
         public static ProtokitePlaytestSettings Load() => Resources.Load<ProtokitePlaytestSettings>(ResourceName);
+    }
+
+    /// <summary>Where the session timer sits on the screen, a small margin in from its edges.</summary>
+    public enum ProtokitePlaytestSessionTimerPosition
+    {
+        TopLeft,
+        TopCenter,
+        TopRight,
+        BottomLeft,
+        BottomCenter,
+        BottomRight
+    }
+
+    /// <summary>How big the session timer's digits are drawn.</summary>
+    public enum ProtokitePlaytestSessionTimerSize
+    {
+        Small,
+        Medium,
+        Large
     }
 
     /// <summary>Draws a key setting with a Detect Key button that sets it from the next key pressed, beside the list of every key.</summary>
