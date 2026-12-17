@@ -20,6 +20,20 @@ namespace Protokite.Playtest
         internal const string NotSentName = "protokite-form-not-sent";
         internal const string LogoRowName = "protokite-form-logos";
         internal const string FooterLogoName = "protokite-form-footer-logo";
+        internal const string IconName = "protokite-form-icon";
+
+        /// <summary>The name <see cref="Resources.Load(string)"/> finds the form's icon under, drawn left of its title.</summary>
+        internal const string IconResource = "ProtokitePlaytestFormIcon";
+
+        /// <summary>The form's own colours, as drawn on screen: a paler card than the questions' and lighter words on it.</summary>
+        internal static readonly Color CardColour = new Color32(57, 63, 75, 240);
+        private static readonly Color TextColour = new Color32(246, 247, 250, 255);
+        private static readonly Color HelpColour = new Color32(206, 211, 221, 255);
+        private static readonly Color ProblemColour = new Color32(255, 174, 166, 255);
+        private static readonly Color LineColour = new Color32(129, 134, 147, 255);
+        private static readonly Color InputColour = new Color32(15, 15, 15, 255);
+        private static readonly Color InputBorderColour = new Color32(52, 53, 53, 255);
+        private static readonly Color ChoiceColour = new Color32(19, 19, 22, 255);
 
         internal const string SendRecordingText = "Upload your recording";
         internal const string SendRecordingExplanation = "Stops recording for the rest of this session and sends what was recorded.";
@@ -72,11 +86,24 @@ namespace Protokite.Playtest
             VisualElement logoRow = LogoRow(logos, logoHeight);
             if (logoRow != null)
                 Root.Add(logoRow);
-            Root.Add(ProtokitePlaytestPanel.Text(string.IsNullOrWhiteSpace(form.Title) ? "Feedback" : form.Title, 22, ProtokitePlaytestPanel.TextColour, bold: true));
+            VisualElement titleRow = new VisualElement();
+            titleRow.style.flexDirection = FlexDirection.Row;
+            titleRow.style.alignItems = Align.Center;
+            Texture2D icon = Resources.Load<Texture2D>(IconResource);
+            if (icon != null)
+            {
+                VisualElement iconImage = Logo(IconName, icon, 21);
+                iconImage.style.marginRight = 8;
+                titleRow.Add(iconImage);
+            }
+            Label title = ProtokitePlaytestPanel.Text(string.IsNullOrWhiteSpace(form.Title) ? "Feedback" : form.Title, 17.5f, TextColour, bold: true);
+            title.style.flexShrink = 1;
+            titleRow.Add(title);
+            Root.Add(titleRow);
             if (!string.IsNullOrWhiteSpace(form.Description))
             {
-                Label description = ProtokitePlaytestPanel.Text(form.Description, 13, ProtokitePlaytestPanel.HelpColour);
-                description.style.marginTop = 6;
+                Label description = ProtokitePlaytestPanel.Text(form.Description, 10, HelpColour);
+                description.style.marginTop = 4;
                 Root.Add(description);
             }
 
@@ -85,7 +112,7 @@ namespace Protokite.Playtest
             _questions.verticalScrollerVisibility = ScrollerVisibility.Hidden;
             _questions.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
             _questions.style.flexShrink = 1;
-            _questions.style.marginTop = 14;
+            _questions.style.marginTop = 13;
             _questions.RegisterCallback<FocusInEvent>(e =>
             {
                 if (e.target is VisualElement focused)
@@ -95,24 +122,25 @@ namespace Protokite.Playtest
             foreach (ProtokitePlaytestFormField field in form.Fields)
                 _questions.Add(BuildQuestion(field));
 
-            _notSent = ProtokitePlaytestPanel.Text("", 13, ProtokitePlaytestPanel.ProblemColour);
+            _notSent = ProtokitePlaytestPanel.Text("", 9, ProblemColour);
             _notSent.name = NotSentName;
-            _notSent.style.marginTop = 8;
+            _notSent.style.marginTop = 5;
             _notSent.style.display = DisplayStyle.None;
             Root.Add(_notSent);
 
             _recordingRow = new VisualElement();
-            _recordingRow.style.marginTop = 10;
+            _recordingRow.style.marginTop = 9;
+            _recordingRow.style.alignItems = Align.Center;
             Button sendRecordingButton = ActionButton(SendRecordingButtonName, SendRecordingText, SendTheRecording);
             sendRecordingButton.tooltip = SendRecordingExplanation;
             _recordingRow.Add(sendRecordingButton);
-            Label explanation = ProtokitePlaytestPanel.Text(SendRecordingExplanation, 12, ProtokitePlaytestPanel.HelpColour);
-            explanation.style.marginTop = 3;
+            Label explanation = ProtokitePlaytestPanel.Text(SendRecordingExplanation, 9, HelpColour);
+            explanation.style.marginTop = 2;
             _recordingRow.Add(explanation);
             Root.Add(_recordingRow);
-            _recordingNote = ProtokitePlaytestPanel.Text(RecordingOnItsWay, 12, ProtokitePlaytestPanel.HelpColour);
+            _recordingNote = ProtokitePlaytestPanel.Text(RecordingOnItsWay, 9, HelpColour);
             _recordingNote.name = RecordingNoteName;
-            _recordingNote.style.marginTop = 10;
+            _recordingNote.style.marginTop = 9;
             Root.Add(_recordingNote);
             UpdateRecordingRow();
             // A recording can reach a limit while the form is open, so the offer follows it.
@@ -122,7 +150,7 @@ namespace Protokite.Playtest
             buttons.style.flexDirection = FlexDirection.Row;
             buttons.style.justifyContent = Justify.FlexEnd;
             buttons.style.alignItems = Align.Center;
-            buttons.style.marginTop = 14;
+            buttons.style.marginTop = 11;
             if (footerLogo != null)
             {
                 VisualElement footer = Logo(FooterLogoName, footerLogo, footerLogoHeight);
@@ -136,7 +164,7 @@ namespace Protokite.Playtest
             closeButton.style.flexShrink = 0;
             buttons.Add(closeButton);
             Button sendButton = ActionButton(SendButtonName, "Send", () => TrySend());
-            sendButton.style.marginLeft = 10;
+            sendButton.style.marginLeft = 7;
             sendButton.style.flexShrink = 0;
             buttons.Add(sendButton);
             Root.Add(buttons);
@@ -162,17 +190,17 @@ namespace Protokite.Playtest
             row.style.justifyContent = Justify.Center;
             row.style.alignItems = Align.Center;
             row.style.flexShrink = 0;
-            row.style.paddingBottom = 14;
-            row.style.marginBottom = 16;
+            row.style.paddingBottom = 7;
+            row.style.marginBottom = 11;
             row.style.borderBottomWidth = 1;
-            row.style.borderBottomColor = ProtokitePlaytestPanel.OptionBorderColour;
+            row.style.borderBottomColor = LineColour;
             foreach (Texture2D image in logos)
             {
                 if (image == null)
                     continue;
                 VisualElement logo = Logo(LogoName(row.childCount), image, height);
-                logo.style.marginLeft = 16;
-                logo.style.marginRight = 16;
+                logo.style.marginLeft = 11;
+                logo.style.marginRight = 11;
                 row.Add(logo);
             }
             return row.childCount > 0 ? row : null;
@@ -275,22 +303,22 @@ namespace Protokite.Playtest
         private VisualElement BuildQuestion(ProtokitePlaytestFormField field)
         {
             VisualElement question = new VisualElement { name = "protokite-form-question-" + field.Id };
-            question.style.marginBottom = 14;
+            question.style.marginBottom = 12;
 
-            Label label = ProtokitePlaytestPanel.Text(field.Label + (field.Required ? " *" : ""), 14, ProtokitePlaytestPanel.TextColour, bold: true);
+            Label label = ProtokitePlaytestPanel.Text(field.Label + (field.Required ? " *" : ""), 11.5f, TextColour, bold: true);
             question.Add(label);
             if (!string.IsNullOrWhiteSpace(field.HelpText))
             {
-                Label help = ProtokitePlaytestPanel.Text(field.HelpText, 12, ProtokitePlaytestPanel.HelpColour);
+                Label help = ProtokitePlaytestPanel.Text(field.HelpText, 9, HelpColour);
                 help.style.marginTop = 2;
                 question.Add(help);
             }
 
             VisualElement answer = BuildAnswer(field);
-            answer.style.marginTop = 6;
+            answer.style.marginTop = 5;
             question.Add(answer);
 
-            Label problem = ProtokitePlaytestPanel.Text("", 12, ProtokitePlaytestPanel.ProblemColour);
+            Label problem = ProtokitePlaytestPanel.Text("", 9, ProblemColour);
             problem.name = ProblemName(field.Id);
             problem.style.marginTop = 3;
             problem.style.display = DisplayStyle.None;
@@ -308,7 +336,7 @@ namespace Protokite.Playtest
                 for (int i = 0; i < ratings.Length; i++)
                     ratings[i] = (lowest + i).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 return BuildChoices(field, ratings, index => Answers.GetRating(field.Id) == lowest + index,
-                    index => Answers.SetRating(field.Id, Answers.GetRating(field.Id) == lowest + index ? 0 : lowest + index));
+                    index => Answers.SetRating(field.Id, Answers.GetRating(field.Id) == lowest + index ? 0 : lowest + index), 29);
             }
             if (ProtokitePlaytestFormAnswers.IsKind(field, ProtokitePlaytestFormFieldTypes.Select))
             {
@@ -338,29 +366,31 @@ namespace Protokite.Playtest
             text.SetValueWithoutNotify(Answers.GetText(field.Id));
             text.style.marginLeft = 0;
             text.style.marginRight = 0;
-            text.style.height = manyLines ? 84 : 32;
+            text.style.fontSize = 9;
+            text.style.height = manyLines ? 64 : 18;
             // With no theme the box a player types into has no size or look, and a click would miss it (measured): given both here.
             VisualElement input = text.Q(className: TextField.inputUssClassName);
             if (input != null)
             {
                 input.style.flexGrow = 1;
-                input.style.backgroundColor = ProtokitePlaytestPanel.OptionColour;
-                input.style.color = ProtokitePlaytestPanel.TextColour;
-                input.style.paddingLeft = 6;
-                input.style.paddingRight = 6;
-                input.style.paddingTop = 4;
-                input.style.paddingBottom = 4;
+                input.style.backgroundColor = InputColour;
+                input.style.color = TextColour;
+                input.style.paddingLeft = 4;
+                input.style.paddingRight = 4;
+                input.style.paddingTop = 2;
+                input.style.paddingBottom = 2;
                 input.style.whiteSpace = manyLines ? WhiteSpace.Normal : WhiteSpace.NoWrap;
-                ProtokitePlaytestPanel.SetBorder(input.style, 1, ProtokitePlaytestPanel.OptionBorderColour);
-                ProtokitePlaytestPanel.SetRadius(input.style, 4);
+                ProtokitePlaytestPanel.SetBorder(input.style, 1, InputBorderColour);
+                ProtokitePlaytestPanel.SetRadius(input.style, 3);
                 text.RegisterCallback<FocusInEvent>(_ => ProtokitePlaytestPanel.SetBorder(input.style, 1, ProtokitePlaytestPanel.OptionFocusBorderColour));
-                text.RegisterCallback<FocusOutEvent>(_ => ProtokitePlaytestPanel.SetBorder(input.style, 1, ProtokitePlaytestPanel.OptionBorderColour));
+                text.RegisterCallback<FocusOutEvent>(_ => ProtokitePlaytestPanel.SetBorder(input.style, 1, InputBorderColour));
             }
             text.RegisterValueChangedCallback(change => Answers.SetText(field.Id, change.newValue));
             return text;
         }
 
-        private VisualElement BuildChoices(ProtokitePlaytestFormField field, string[] titles, Func<int, bool> isChosen, Action<int> choose)
+        // width: every choice as wide as this (a row of scores), or 0 for each as wide as its words.
+        private VisualElement BuildChoices(ProtokitePlaytestFormField field, string[] titles, Func<int, bool> isChosen, Action<int> choose, float width = 0)
         {
             VisualElement row = new VisualElement { name = AnswerName(field.Id) };
             row.style.flexDirection = FlexDirection.Row;
@@ -369,7 +399,7 @@ namespace Protokite.Playtest
             Action redraw = () =>
             {
                 for (int i = 0; i < buttons.Count; i++)
-                    buttons[i].style.backgroundColor = isChosen(i) ? ProtokitePlaytestPanel.OptionChosenColour : ProtokitePlaytestPanel.OptionColour;
+                    buttons[i].style.backgroundColor = isChosen(i) ? ProtokitePlaytestPanel.OptionChosenColour : ChoiceColour;
             };
             for (int i = 0; i < titles.Length; i++)
             {
@@ -383,8 +413,10 @@ namespace Protokite.Playtest
                 choice.clicked += pressed;
                 _pressed[choice.name] = pressed;
                 StyleButton(choice);
-                choice.style.marginRight = 6;
-                choice.style.marginBottom = 6;
+                if (width > 0)
+                    choice.style.width = width;
+                choice.style.marginRight = 4;
+                choice.style.marginBottom = 4;
                 buttons.Add(choice);
                 row.Add(choice);
             }
@@ -399,9 +431,9 @@ namespace Protokite.Playtest
                 Answers.SetChecked(field.Id, false);
             Button box = new Button { name = AnswerName(field.Id), text = "" };
             StyleButton(box);
-            box.style.width = 26;
-            box.style.height = 26;
-            Action redraw = () => box.style.backgroundColor = Answers.IsChecked(field.Id) ? ProtokitePlaytestPanel.OptionChosenColour : ProtokitePlaytestPanel.OptionColour;
+            box.style.width = 16;
+            box.style.height = 16;
+            Action redraw = () => box.style.backgroundColor = Answers.IsChecked(field.Id) ? ProtokitePlaytestPanel.OptionChosenColour : InputColour;
             Action pressed = () =>
             {
                 Answers.SetChecked(field.Id, !Answers.IsChecked(field.Id));
@@ -430,8 +462,8 @@ namespace Protokite.Playtest
             };
             _pressed[name] = pressed;
             StyleButton(button);
-            button.style.paddingLeft = 16;
-            button.style.paddingRight = 16;
+            button.style.paddingLeft = 11;
+            button.style.paddingRight = 11;
             return button;
         }
 
@@ -440,15 +472,16 @@ namespace Protokite.Playtest
         {
             button.style.marginLeft = 0;
             button.style.marginTop = 0;
-            button.style.paddingTop = 6;
-            button.style.paddingBottom = 6;
-            button.style.paddingLeft = 10;
-            button.style.paddingRight = 10;
-            button.style.color = ProtokitePlaytestPanel.TextColour;
-            button.style.fontSize = 13;
+            button.style.paddingTop = 2;
+            button.style.paddingBottom = 2;
+            button.style.paddingLeft = 7;
+            button.style.paddingRight = 7;
+            button.style.color = TextColour;
+            button.style.fontSize = 9;
+            button.style.unityTextAlign = TextAnchor.MiddleCenter;
             button.style.backgroundColor = ProtokitePlaytestPanel.OptionColour;
             ProtokitePlaytestPanel.SetBorder(button.style, 1, ProtokitePlaytestPanel.OptionBorderColour);
-            ProtokitePlaytestPanel.SetRadius(button.style, 5);
+            ProtokitePlaytestPanel.SetRadius(button.style, 3);
             button.RegisterCallback<FocusInEvent>(_ => ProtokitePlaytestPanel.SetBorder(button.style, 2, ProtokitePlaytestPanel.OptionFocusBorderColour));
             button.RegisterCallback<FocusOutEvent>(_ => ProtokitePlaytestPanel.SetBorder(button.style, 1, ProtokitePlaytestPanel.OptionBorderColour));
         }

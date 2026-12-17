@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 It is released with the Flock SDK, at the Flock SDK's version.
 
+## [1.109.0]
+
+### Changed
+- **One look for the playtest's panels.** The consent question, its "What's collected?" pop-up, the feedback form and the
+  session-ended screen are redrawn in the look the playtest has on every engine. Each is a square-cornered card about a third
+  of the screen wide (it was half), with smaller type and closer spacing. The game around the consent question and the form
+  is no longer dimmed; only what lies under the pop-up and under the session-ended screen is. The form has a paler card of
+  its own, with its icon left of the title; answers and buttons are plain grey with small corners, the answer offered first
+  still filled in yellow, and "What's collected?" is always underlined. No words, behaviour or settings change: your own
+  logos are drawn at the heights you set, as before.
+- **The session timer in the same look.** Its sizes follow the smaller type: Medium is the form title's size, 17.5 points at
+  a 1280x720 screen (it was 22), Small 13 and Large 25.5; colour, shadow and places are unchanged.
+
 ## [1.108.0]
 
 ### Added

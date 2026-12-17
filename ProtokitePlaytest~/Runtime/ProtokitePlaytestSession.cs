@@ -321,9 +321,11 @@ namespace Protokite.Playtest
                 Debug.LogWarning(LogPrefix + "The session-ended screen cannot be drawn here (batch mode, no graphics, or not playing), so the game is not paused either.");
                 return;
             }
-            _sessionEndedPanel = ProtokitePlaytestPanel.Open("Protokite Playtest Session Ended");
-            _sessionEndedPanel.Show(ProtokitePlaytestPanel.QuestionView("protokite-session-ended", "Thanks for playing", "This session has ended.",
-                new UnityEngine.UIElements.Button[0], null));
+            _sessionEndedPanel = ProtokitePlaytestPanel.Open("Protokite Playtest Session Ended", dimTheGame: true);
+            UnityEngine.UIElements.VisualElement screen = ProtokitePlaytestPanel.QuestionView("protokite-session-ended", "Thanks for playing", "This session has ended.",
+                new UnityEngine.UIElements.Button[0], null);
+            screen[screen.childCount - 1].style.marginBottom = 0;
+            _sessionEndedPanel.Show(screen);
             if (Time.timeScale != 0f)
             {
                 _timeScaleBeforeTheSessionEnded = Time.timeScale;

@@ -620,5 +620,49 @@ namespace Protokite.Playtest.Tests
         }
 
         private static void SendTheRecording(ProtokitePlaytestFormView view) => view.PressForTesting(ProtokitePlaytestFormView.SendRecordingButtonName);
+
+        // The look: sizes are points at a 1280x720 screen, colours as seen on screen.
+
+        private static void AssertColour(byte red, byte green, byte blue, Color drawn, string what)
+            => Assert.AreEqual(new Color32(red, green, blue, 255), (Color32)drawn, what);
+
+        [Test]
+        public void TheFormIsDrawnInTheSharedLook()
+        {
+            ProtokitePlaytestFormView view = View(Form(Field("title", ProtokitePlaytestFormFieldTypes.Text), Field("score", ProtokitePlaytestFormFieldTypes.Rating)), new Calls());
+
+            Label title = view.Root.Q<Label>();
+            Assert.AreEqual("How was it?", title.text);
+            Assert.AreEqual(17.5f, title.style.fontSize.value.value, 0.01f, "The title");
+            Assert.AreEqual(FontStyle.Bold, title.style.unityFontStyleAndWeight.value);
+            AssertColour(246, 247, 250, title.style.color.value, "The title's colour");
+            VisualElement icon = view.Root.Q(ProtokitePlaytestFormView.IconName);
+            Assert.IsNotNull(icon, "The form's icon");
+            Assert.AreSame(title.parent, icon.parent, "On the title's row");
+            Assert.AreSame(icon, title.parent[0], "To its left");
+            Assert.AreEqual(21f, icon.style.width.value.value);
+
+            List<Label> labels = view.Root.Query<Label>().ToList();
+            Label description = labels.Find(label => label.text == "Tell the studio.");
+            Assert.AreEqual(10f, description.style.fontSize.value.value, 0.01f, "The description");
+            AssertColour(206, 211, 221, description.style.color.value, "Its colour");
+            Label question = labels.Find(label => label.text == "Question title *");
+            Assert.AreEqual(11.5f, question.style.fontSize.value.value, 0.01f, "A question");
+            Assert.AreEqual(FontStyle.Bold, question.style.unityFontStyleAndWeight.value);
+
+            VisualElement box = view.Root.Q<TextField>(ProtokitePlaytestFormView.AnswerName("title")).Q(className: TextField.inputUssClassName);
+            AssertColour(15, 15, 15, box.style.backgroundColor.value, "The box a player types into");
+            Button score = view.Root.Q<Button>(ProtokitePlaytestFormView.ChoiceName("score", 0));
+            Assert.AreEqual(29f, score.style.width.value.value, "A score's button");
+            AssertColour(19, 19, 22, score.style.backgroundColor.value, "A score not chosen");
+
+            foreach (string name in new[] { ProtokitePlaytestFormView.CloseButtonName, ProtokitePlaytestFormView.SendButtonName })
+            {
+                Button button = view.Root.Q<Button>(name);
+                AssertColour(56, 56, 56, button.style.backgroundColor.value, name + ", a plain grey button");
+                Assert.AreEqual(3f, button.style.borderTopLeftRadius.value.value, name + "'s corners");
+                Assert.AreEqual(9f, button.style.fontSize.value.value, 0.01f, name + "'s words");
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@ using Flock.Tests.Support;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools;
+using UnityEngine.UIElements;
 
 namespace Protokite.Playtest.Tests
 {
@@ -130,6 +131,44 @@ namespace Protokite.Playtest.Tests
                 Assert.AreEqual(saved[row].Title, askedAgain[row].Title);
                 Assert.AreEqual(saved[row].Explanation, askedAgain[row].Explanation, "Every other row reads the same");
             }
+        }
+
+        // The look: sizes are points at a 1280x720 screen, colours as seen on screen.
+
+        private static void AssertColour(byte red, byte green, byte blue, Color drawn, string what)
+            => Assert.AreEqual(new Color32(red, green, blue, 255), (Color32)drawn, what);
+
+        [Test]
+        public void TheQuestionIsDrawnInTheSharedLook()
+        {
+            VisualElement question = ProtokitePlaytestConsentQuestionView.Build(null, choice => { }, () => { });
+            Assert.AreEqual(32f, question.Q<Image>(ProtokitePlaytestConsentQuestionView.QwacksLogoName).style.width.value.value, "The logo");
+
+            System.Collections.Generic.List<Label> labels = question.Query<Label>().ToList();
+            Assert.AreEqual(ProtokitePlaytestConsentQuestionView.Heading, labels[0].text);
+            Assert.AreEqual(17.5f, labels[0].style.fontSize.value.value, 0.01f, "The heading");
+            Assert.AreEqual(FontStyle.Bold, labels[0].style.unityFontStyleAndWeight.value);
+            AssertColour(235, 237, 245, labels[0].style.color.value, "The heading's colour");
+            Assert.AreEqual(ProtokitePlaytestConsentQuestionView.Introduction, labels[1].text);
+            Assert.AreEqual(10f, labels[1].style.fontSize.value.value, 0.01f, "The line under it");
+            Assert.AreEqual(FontStyle.Normal, labels[1].style.unityFontStyleAndWeight.value);
+            AssertColour(158, 166, 184, labels[1].style.color.value, "Its colour");
+
+            Button link = question.Q<Button>(ProtokitePlaytestConsentQuestionView.WhatIsCollectedLinkName);
+            Assert.AreEqual(10f, link.style.fontSize.value.value, 0.01f);
+            AssertColour(250, 194, 46, link.style.color.value, "The link, in the accent colour");
+            Assert.AreEqual(1f, link.style.borderBottomWidth.value, "Underlined, as a link is");
+
+            Button yes = question.Q<Button>(ProtokitePlaytestConsentQuestionView.ButtonName(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+            AssertColour(250, 194, 46, yes.style.backgroundColor.value, "The answer offered first, filled in the accent colour");
+            Assert.AreEqual(3f, yes.style.borderTopLeftRadius.value.value, "Its corners");
+            Assert.AreEqual(11.5f, yes.Q<Label>().style.fontSize.value.value, 0.01f);
+            Assert.AreEqual(FontStyle.Bold, yes.Q<Label>().style.unityFontStyleAndWeight.value);
+            AssertColour(18, 20, 26, yes.Q<Label>().style.color.value, "Dark words on the accent colour");
+
+            Button notNow = question.Q<Button>(ProtokitePlaytestConsentQuestionView.ButtonName(ProtokitePlaytestConsentChoice.Nothing));
+            AssertColour(56, 56, 56, notNow.style.backgroundColor.value, "The other answer, a plain grey button");
+            AssertColour(235, 237, 245, notNow.Q<Label>().style.color.value, "Light words on it");
         }
 
         // The file
