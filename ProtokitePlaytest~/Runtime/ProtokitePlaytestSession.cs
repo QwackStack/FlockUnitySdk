@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock;
@@ -61,6 +62,17 @@ namespace Protokite.Playtest
         private static Action<bool, string> _onSessionEnded;
         // The game's end once sent, until the game is told how it went: quitting waits for it.
         private static Task _gamesEnd;
+        // Session Length Minutes: when its count began and the length read then, whether it has run out, and whether the session was ended for it.
+        private static DateTime? _sessionLengthCountsFrom;
+        private static float _sessionLengthMinutes;
+        private static bool _sessionLengthRanOut;
+        private static bool _sessionEndedForTheLaunch;
+        private static ProtokitePlaytestPanel _sessionEndedPanel;
+        private static float? _timeScaleBeforeTheSessionEnded;
+        // The session timer while the length counts, what hears its hide key, and the whole seconds it shows.
+        private static ProtokitePlaytestSessionTimer _sessionTimer;
+        private static ProtokitePlaytestFormKeyWatcher _sessionTimerHideKey;
+        private static long _sessionTimerSeconds;
 
         /// <summary>Raised on the main thread when a Protokite session opens (true, once Protokite has answered its start with an id) and when it closes (false, as its end is sent). Not raised for a start that failed, or while the game quits.</summary>
         public static event Action<string, bool> PlaytestSessionChanged;
@@ -73,6 +85,18 @@ namespace Protokite.Playtest
 
         /// <summary>Where this launch's session is.</summary>
         internal static ProtokitePlaytestSessionState SessionState => _sessionState;
+
+        /// <summary>Whether Session Length Minutes has run out this launch.</summary>
+        internal static bool SessionLengthRanOut => _sessionLengthRanOut;
+
+        /// <summary>The session timer as drawn, for tests; null while it is not on screen.</summary>
+        internal static ProtokitePlaytestSessionTimer SessionTimerForTesting => _sessionTimer;
+
+        /// <summary>What listens for the session timer's hide key, for tests; null while nothing does.</summary>
+        internal static ProtokitePlaytestFormKeyWatcher SessionTimerKeyWatcherForTesting => _sessionTimerHideKey;
+
+        /// <summary>The session-ended screen as drawn, for tests; null while it is not on screen.</summary>
+        internal static UnityEngine.UIElements.VisualElement SessionEndedScreenForTesting => _sessionEndedPanel?.View;
 
         /// <summary>The open Protokite session's id; null until Protokite has started one, and once it has ended.</summary>
         public static string PlaytestSessionId => _sessionState == ProtokitePlaytestSessionState.Started ? _playtestSessionId : null;
@@ -169,6 +193,8 @@ namespace Protokite.Playtest
                 return $"session {_playtestSessionId} is ending; start the next one once EndPlaytestSession has said how the end went.";
             if (_sessionState == ProtokitePlaytestSessionState.Started)
                 return $"session {_playtestSessionId} is open; end it with EndPlaytestSession first.";
+            if (_sessionLengthRanOut)
+                return "Session Length Minutes in Protokite > Playtest > Settings has run out, so this launch starts no other session; the next launch does.";
             ProtokitePlaytestStatus status = Status;
             if (status != ProtokitePlaytestStatus.Ready)
             {
@@ -188,12 +214,133 @@ namespace Protokite.Playtest
             return _startsAutomatically.Value;
         }
 
-        private static bool SessionWanted() => _sessionAskedFor || (!_automaticSessionTried && StartsAutomatically());
+        // None once Session Length Minutes has run out: the player has been thanked, or is about to be.
+        private static bool SessionWanted() => !_sessionLengthRanOut && (_sessionAskedFor || (!_automaticSessionTried && StartsAutomatically()));
 
         // A session can start once one is wanted, the playtest is ready, the player's answer lets it collect something, and a Flock session has reached the server.
         private static bool SessionCanStart(FlockClient running)
             => _sessionState == ProtokitePlaytestSessionState.NotStarted && _configState == ProtokitePlaytestConfigState.Loaded
                && running != null && SessionWanted() && FlockSessionIdFor(running) != null && ProtokitePlaytestConsent.CollectsAnything(EffectiveConsent());
+
+        // When the status changes: the length counts once a launch, from the playtest being loaded and the consent question answered, whatever the answer.
+        private static void StartCountingTheSessionLength(ProtokitePlaytestStatus status, ProtokitePlaytestSettings settings)
+        {
+            // Not "<= 0": a length that is not a number counts nothing either.
+            if (_sessionLengthCountsFrom.HasValue || settings == null || !(settings.SessionLengthMinutes > 0f)
+                || (status != ProtokitePlaytestStatus.Ready && status != ProtokitePlaytestStatus.PlayerRefusedPlaytest))
+                return;
+            _sessionLengthCountsFrom = Now();
+            _sessionLengthMinutes = settings.SessionLengthMinutes;
+            Debug.Log(LogPrefix + $"Session Length Minutes is {_sessionLengthMinutes:0.##}: when they have passed the feedback form opens, if the playtest publishes one, and once it closes the session is ended and the session-ended screen shown until the game is closed.");
+            ShowTheSessionTimer(settings);
+        }
+
+        // From the count's start, as the settings say then, wherever something can be drawn.
+        private static void ShowTheSessionTimer(ProtokitePlaytestSettings settings)
+        {
+            if (!settings.ShowSessionTimer || !ProtokitePlaytestPanel.CanBeDrawn)
+                return;
+            _sessionTimer = ProtokitePlaytestSessionTimer.Open(settings.SessionTimerPosition, settings.SessionTimerSize, settings.SessionTimerOpacity);
+            _sessionTimerSeconds = -1;
+            ShowTheTimeLeft();
+            if (settings.SessionTimerHideKey != KeyCode.None)
+                _sessionTimerHideKey = ProtokitePlaytestFormKeyWatcher.Begin(settings.SessionTimerHideKey, "Protokite Playtest Session Timer Key", HideOrShowTheSessionTimer);
+        }
+
+        // The hide key: for the rest of the launch, nothing saved. The watcher outlives the timer to the frame's end.
+        private static void HideOrShowTheSessionTimer()
+        {
+            if (_sessionTimer != null)
+                _sessionTimer.IsShown = !_sessionTimer.IsShown;
+        }
+
+        /// <summary>Once a frame while the session timer is on screen: the time left, and at the time up the timer goes, as the form opens.</summary>
+        private static void ShowTheTimeLeft()
+        {
+            if (_sessionTimer == null)
+                return;
+            // The same reading of the clock as the time up's below, so the timer goes in the frame the form opens.
+            TimeSpan counted = Now() - _sessionLengthCountsFrom.Value;
+            if (counted.TotalMinutes >= _sessionLengthMinutes)
+            {
+                CloseTheSessionTimer();
+                return;
+            }
+            long seconds = (long)Math.Ceiling(_sessionLengthMinutes * 60.0 - counted.TotalSeconds);
+            // A new text once a second, not a new string every frame.
+            if (seconds == _sessionTimerSeconds)
+                return;
+            _sessionTimerSeconds = seconds;
+            _sessionTimer.Digits.text = SessionTimerText(seconds);
+        }
+
+        /// <summary>The time left as the session timer reads it: M:SS in Western digits, rounded up to the whole second, minutes past 59 as they are (75:00).</summary>
+        internal static string SessionTimerText(TimeSpan left) => SessionTimerText((long)Math.Ceiling(left.TotalSeconds));
+
+        private static string SessionTimerText(long seconds)
+            => (seconds / 60).ToString(CultureInfo.InvariantCulture) + ":" + (seconds % 60).ToString("00", CultureInfo.InvariantCulture);
+
+        // At the time up, and as the launch ends.
+        private static void CloseTheSessionTimer()
+        {
+            _sessionTimer?.Close();
+            _sessionTimer = null;
+            if (_sessionTimerHideKey != null)
+                UnityEngine.Object.Destroy(_sessionTimerHideKey.gameObject);
+            _sessionTimerHideKey = null;
+        }
+
+        /// <summary>Once a frame: when Session Length Minutes has run out the feedback form opens, and once no form is open the session is ended and the session-ended screen shown, once a launch.</summary>
+        private static void EndTheSessionWhenItsLengthRunsOut()
+        {
+            // Real time, so no pause, time scale or scene change holds it up. One panel at a time: a question on screen is answered first.
+            if (_sessionEndedForTheLaunch || !_sessionLengthCountsFrom.HasValue || _consentPanel != null
+                || (Now() - _sessionLengthCountsFrom.Value).TotalMinutes < _sessionLengthMinutes)
+                return;
+            if (!_sessionLengthRanOut)
+            {
+                _sessionLengthRanOut = true;
+                Debug.Log(LogPrefix + "Session Length Minutes has run out: the feedback form opens, if the playtest publishes one, and the session ends once it has closed.");
+                // A form the player already has open is theirs to finish. With none to open, the end follows at once.
+                if (_formPanel == null)
+                    OpenFeedbackForm();
+            }
+            if (_formPanel != null)
+                return;
+            _sessionEndedForTheLaunch = true;
+            if (_sessionState == ProtokitePlaytestSessionState.Started && !_sessionEnding)
+                EndPlaytestSession();
+            ShowTheSessionEndedScreen();
+        }
+
+        // Over the game until it is closed, with nothing on it to press; the game is paused under it whatever the form's own setting.
+        private static void ShowTheSessionEndedScreen()
+        {
+            if (!ProtokitePlaytestPanel.CanBeDrawn)
+            {
+                Debug.LogWarning(LogPrefix + "The session-ended screen cannot be drawn here (batch mode, no graphics, or not playing), so the game is not paused either.");
+                return;
+            }
+            _sessionEndedPanel = ProtokitePlaytestPanel.Open("Protokite Playtest Session Ended");
+            _sessionEndedPanel.Show(ProtokitePlaytestPanel.QuestionView("protokite-session-ended", "Thanks for playing", "This session has ended.",
+                new UnityEngine.UIElements.Button[0], null));
+            if (Time.timeScale != 0f)
+            {
+                _timeScaleBeforeTheSessionEnded = Time.timeScale;
+                Time.timeScale = 0f;
+            }
+            Debug.Log(LogPrefix + "The session-ended screen is on show until the game is closed.");
+        }
+
+        // As the launch ends (in the editor, a Play that stops). Only the screen's own pause is undone, as the form's.
+        private static void CloseTheSessionEndedScreen()
+        {
+            _sessionEndedPanel?.Close();
+            _sessionEndedPanel = null;
+            if (_timeScaleBeforeTheSessionEnded.HasValue && Time.timeScale == 0f)
+                Time.timeScale = _timeScaleBeforeTheSessionEnded.Value;
+            _timeScaleBeforeTheSessionEnded = null;
+        }
 
         /// <summary>Once a frame: a session the game asked to end ends once its recording has been sent, or can wait no longer for it.</summary>
         private static void EndTheSessionOnceItsRecordingIsSent()
@@ -661,6 +808,9 @@ namespace Protokite.Playtest
             _sessionEnding = false;
             _onSessionEnded = null;
             _gamesEnd = null;
+            _sessionLengthCountsFrom = null;
+            _sessionLengthRanOut = false;
+            _sessionEndedForTheLaunch = false;
         }
     }
 }

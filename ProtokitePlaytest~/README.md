@@ -217,6 +217,7 @@ debug facts as `playtest_consent` (`video_and_play_data`, `video_only`, `play_da
 | Setting | Default | |
 |---|---|---|
 | Ask The Player For Playtest Consent | on | Put the question, and collect nothing until it is answered; on a phone that records, the question about upload networks follows (below). Turn it off only where players were asked another way, or for a test run with nobody to answer; everything the playtest turns on is then collected, and each session says nobody was asked |
+| Ask For Playtest Consent On Every Launch | off | For a machine many players share (an event booth): the answer saved on the machine is not read when the game starts, so every launch puts the question, and the answer holds for that launch; the pop-up then says of the answer "Asked again every time the game starts." No effect while Ask The Player For Playtest Consent is off |
 
 A picture of the question is at
 [docs.qwacks.com/protokite/unity-package#step-5-press-play](https://docs.qwacks.com/protokite/unity-package#step-5-press-play).
@@ -631,6 +632,12 @@ then, and `ended` still hears how it went.
 | Setting | Default | |
 |---|---|---|
 | Start Session And Recording Automatically | on | The launch's first session and its recording start by themselves, and every session the game starts later gets a recording of its own. Off: neither starts until the game calls `StartPlaytestSession` and `StartVideoRecording` |
+| Session Length Minutes | 0 | 0: nothing ends a session but the game, or closing it. Above 0, once a launch: that many minutes after the playtest has loaded and the player has answered the consent question, whatever the answer, the feedback form opens if the playtest publishes one (one the player already has open is left as it is). When it closes, sent or not, the open session is ended as `EndPlaytestSession` ends it, and a screen reading "Thanks for playing" and "This session has ended." covers the paused game until it is closed: it has nothing to press, the form key opens nothing under it, and the launch starts no other session. Real time: a pause, the time scale and scene changes do not slow it |
+| Show Session Timer | on | While Session Length Minutes counts, the time left shows over the game as minutes and seconds (`M:SS`, rounded up to the whole second: five minutes start at 5:00, and minutes run past 59, as 75:00), in the panels' light text colour with a dark shadow. It goes as the time is up and the form opens. It takes no press, key or focus, leaves the cursor and the pause as your game has them, counts on over a paused game and sits under the playtest's own panels. Nothing shows without a session length, or where nothing can be drawn (batch mode). This and the four below are read as the count starts |
+| Session Timer Position | Top Center | Top Left, Top Center, Top Right, Bottom Left, Bottom Center or Bottom Right, a fixed margin in from the edges |
+| Session Timer Size | Medium | Small, Medium (the feedback form title's size) or Large |
+| Session Timer Opacity | 1 | From 0.2, faint, to 1, solid |
+| Session Timer Hide Key | None | A key that hides the timer and shows it again, for the rest of the launch; nothing is saved. Set and heard as Feedback Form Key is, also while the player types in the form, so choose a key the game and the form's text boxes do not use |
 
 **The playtest never signs a player in**, so your game must. A game with no sign-in screen of its own can sign in with this
 device, registering it the first time:

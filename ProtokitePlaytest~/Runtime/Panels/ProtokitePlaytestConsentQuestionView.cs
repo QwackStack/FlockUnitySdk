@@ -64,14 +64,26 @@ namespace Protokite.Playtest
             new Collected("Your answer", "Saved on this device for next time.")
         };
 
+        /// <summary>What the pop-up explains, in order. Asked on every launch, its last row says so: the answer is not kept for the next one.</summary>
+        internal static Collected[] WhatIsCollectedWhen(bool askedOnEveryLaunch)
+        {
+            if (!askedOnEveryLaunch)
+                return WhatIsCollected;
+            Collected[] parts = (Collected[])WhatIsCollected.Clone();
+            parts[parts.Length - 1] = new Collected(parts[parts.Length - 1].Title, "Asked again every time the game starts.");
+            return parts;
+        }
+
         /// <summary>The name a button is found by: its answer's wire spelling.</summary>
         internal static string ButtonName(ProtokitePlaytestConsentChoice choice) => "protokite-consent-" + ProtokitePlaytestConsent.ToWire(choice);
 
         /// <summary>
         /// The view, drawn on <paramref name="panel"/>; <paramref name="chosen"/> hears a deliberate answer. While the game keeps the cursor
         /// locked, a mouse press is ignored and <paramref name="pressIgnoredForALockedCursor"/> told: it lands at the centre, not where the player aimed.
+        /// <paramref name="askedOnEveryLaunch"/> is what the pop-up says of the answer: asked again, or saved for next time.
         /// </summary>
-        internal static VisualElement Build(ProtokitePlaytestPanel panel, Action<ProtokitePlaytestConsentChoice> chosen, Action pressIgnoredForALockedCursor)
+        internal static VisualElement Build(ProtokitePlaytestPanel panel, Action<ProtokitePlaytestConsentChoice> chosen, Action pressIgnoredForALockedCursor,
+            bool askedOnEveryLaunch = false)
         {
             Action<ProtokitePlaytestConsentChoice, EventBase> deliberate = ProtokitePlaytestPanel.DeliberateAnswers(chosen, () => panel.TheGameKeepsTheCursorLocked, pressIgnoredForALockedCursor);
             // A second click on Back lands on the answer under it, so a press this soon after the pop-up closes is ignored too.
@@ -92,7 +104,7 @@ namespace Protokite.Playtest
             {
                 panel.CloseOnTop();
                 answersCountFrom = Time.realtimeSinceStartupAsDouble + ProtokitePlaytestPanel.SecondsBeforeAnAnswerCounts;
-            })));
+            }, askedOnEveryLaunch)));
             VisualElement view = ProtokitePlaytestPanel.QuestionView("protokite-consent-question", Heading, Introduction, answers, null, link);
             Texture2D logo = Resources.Load<Texture2D>(QwacksLogoResource);
             if (logo != null)
@@ -112,7 +124,7 @@ namespace Protokite.Playtest
             return image;
         }
 
-        private static VisualElement BuildWhatIsCollected(Action back)
+        private static VisualElement BuildWhatIsCollected(Action back, bool askedOnEveryLaunch)
         {
             VisualElement view = new VisualElement { name = WhatIsCollectedName };
             Label heading = ProtokitePlaytestPanel.Text(WhatIsCollectedHeading, 20, ProtokitePlaytestPanel.TextColour, bold: true);
@@ -124,7 +136,7 @@ namespace Protokite.Playtest
             parts.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
             parts.style.flexShrink = 1;
             view.Add(parts);
-            foreach (Collected part in WhatIsCollected)
+            foreach (Collected part in WhatIsCollectedWhen(askedOnEveryLaunch))
             {
                 parts.Add(ProtokitePlaytestPanel.Text(part.Title, 14, ProtokitePlaytestPanel.TextColour, bold: true));
                 Label explanation = ProtokitePlaytestPanel.Text(part.Explanation, 12, ProtokitePlaytestPanel.HelpColour);
