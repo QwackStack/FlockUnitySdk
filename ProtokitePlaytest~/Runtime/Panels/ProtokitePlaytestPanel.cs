@@ -1,6 +1,10 @@
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityEngine.Rendering;
+#if UNITY_6000_1_OR_NEWER
+using FontAsset = UnityEngine.TextCore.Text.FontAsset;
+#endif
 using UnityEngine.UIElements;
 using Cursor = UnityEngine.Cursor;
 
@@ -16,6 +20,8 @@ namespace Protokite.Playtest
         internal const float SortingOrder = 30000f;
         // Runtime/Resources/ProtokitePlaytestPanelSettings.asset, which holds Runtime/Resources/ProtokitePlaytestPanelTheme.tss.
         internal const string PanelSettingsResource = "ProtokitePlaytestPanelSettings";
+        // Runtime/Resources/ProtokitePlaytestNotoNaskhArabicUI-Regular.ttf, under the SIL Open Font License beside it: the built-in font has no Arabic letters of its own.
+        internal const string ArabicFontResource = "ProtokitePlaytestNotoNaskhArabicUI-Regular";
 
         internal static readonly Color TextColour = new Color(0.92f, 0.93f, 0.96f, 1f);
         internal static readonly Color HelpColour = new Color(0.62f, 0.65f, 0.72f, 1f);
@@ -57,6 +63,119 @@ namespace Protokite.Playtest
 
         /// <summary>The view on show, or null.</summary>
         internal VisualElement View { get; private set; }
+
+        /// <summary>Whether this panel joins Arabic letters: Unity 6.1 or newer, with Project Settings > UI Toolkit > Enable Advanced Text on.</summary>
+        internal bool DrawsJoinedArabic => DrawsJoinedArabicWith(_panelSettings);
+
+        /// <summary>Whether panels on these settings join Arabic letters: they hold Unity's text-shaping data, given only while Enable Advanced Text is on (measured on 6000.3).</summary>
+        internal static bool DrawsJoinedArabicWith(PanelSettings settings)
+        {
+#if UNITY_6000_1_OR_NEWER
+            if (settings == null)
+                return false;
+            // The data is held by a field Unity does not make public; its serialized form is public, under whatever key a reference is written with.
+            Match data = Regex.Match(JsonUtility.ToJson(settings), "\"m_ICUDataAsset\":\\{\"[^\"]+\":(-?\\d+)\\}");
+            return data.Success && data.Groups[1].Value != "0";
+#else
+            return false;
+#endif
+        }
+
+        /// <summary>Draws a view in <paramref name="language"/>: Arabic right to left in Noto Naskh Arabic UI, English as built; only on a panel that <see cref="DrawsJoinedArabic"/>.</summary>
+        internal static void DrawIn(VisualElement view, ProtokitePlaytestTextLanguage language)
+        {
+#if UNITY_6000_1_OR_NEWER
+            bool arabic = language == ProtokitePlaytestTextLanguage.Arabic;
+            // A view drawn again in English loses what Arabic gave it.
+            view.style.unityTextGenerator = arabic ? new StyleEnum<TextGeneratorType>(TextGeneratorType.Advanced) : new StyleEnum<TextGeneratorType>(StyleKeyword.Null);
+            view.style.unityFontDefinition = arabic ? new StyleFontDefinition(FontDefinition.FromSDFFont(ArabicFont())) : new StyleFontDefinition(StyleKeyword.Null);
+            view.languageDirection = arabic ? LanguageDirection.RTL : LanguageDirection.Inherit;
+            if (arabic)
+                view.Query<VisualElement>().ForEach(LayOutRightToLeft);
+#endif
+        }
+
+        /// <summary>On an English drawing of a panel that joins Arabic: each text that starts right to left, such as a studio's Arabic question, keeps Arabic's drawing, or its letters come apart.</summary>
+        internal static void JoinRightToLeftTexts(VisualElement view)
+        {
+#if UNITY_6000_1_OR_NEWER
+            view.Query<TextElement>().ForEach(text =>
+            {
+                if (!StartsRightToLeft(text.text))
+                    return;
+                text.style.unityTextGenerator = new StyleEnum<TextGeneratorType>(TextGeneratorType.Advanced);
+                text.style.unityFontDefinition = new StyleFontDefinition(FontDefinition.FromSDFFont(ArabicFont()));
+                text.languageDirection = LanguageDirection.RTL;
+            });
+#endif
+        }
+
+#if UNITY_6000_1_OR_NEWER
+        private static FontAsset _arabicFont;
+
+        // Noto Naskh Arabic UI, falling back to the built-in font for the Latin letters it has none of (a studio's English, the switch's "English"). Made once a launch.
+        private static FontAsset ArabicFont()
+        {
+            if (_arabicFont != null)
+                return _arabicFont;
+            FontAsset builtIn = FontAsset.CreateFontAsset(BuiltInFont());
+            Font naskh = Resources.Load<Font>(ArabicFontResource);
+            if (naskh == null)
+                return _arabicFont = builtIn;
+            _arabicFont = FontAsset.CreateFontAsset(naskh);
+            _arabicFont.fallbackFontAssetTable = new List<FontAsset> { builtIn };
+            return _arabicFont;
+        }
+
+        // A row runs from the right, sides swap, and text starts from the right; a button keeps its words centred.
+        private static void LayOutRightToLeft(VisualElement element)
+        {
+            IStyle style = element.style;
+            if (style.flexDirection == FlexDirection.Row)
+                style.flexDirection = FlexDirection.RowReverse;
+            if (style.alignSelf == Align.FlexStart)
+                style.alignSelf = Align.FlexEnd;
+            else if (style.alignSelf == Align.FlexEnd)
+                style.alignSelf = Align.FlexStart;
+            StyleLength margin = style.marginLeft;
+            style.marginLeft = style.marginRight;
+            style.marginRight = margin;
+            StyleLength padding = style.paddingLeft;
+            style.paddingLeft = style.paddingRight;
+            style.paddingRight = padding;
+            // What a studio wrote in English reads left to right inside the mirrored panel, or its last full stop leads.
+            if (element is TextElement text && StartsLeftToRight(text.text))
+                text.languageDirection = LanguageDirection.LTR;
+            if (element is TextElement && !(element is Button))
+            {
+                TextAnchor anchor = style.unityTextAlign.keyword == StyleKeyword.Undefined ? style.unityTextAlign.value : TextAnchor.UpperLeft;
+                style.unityTextAlign = anchor == TextAnchor.MiddleLeft ? TextAnchor.MiddleRight : anchor == TextAnchor.LowerLeft ? TextAnchor.LowerRight
+                    : anchor == TextAnchor.UpperLeft ? TextAnchor.UpperRight : anchor;
+            }
+        }
+
+        // A text with a letter whose first letter is right to left; no letter at all (stars, digits, nothing) is neither.
+        private static bool StartsRightToLeft(string text)
+        {
+            foreach (char letter in text ?? "")
+            {
+                if (char.IsLetter(letter))
+                    return !StartsLeftToRight(text);
+            }
+            return false;
+        }
+
+        // The first letter decides, as Unicode's own rule does: one outside the right-to-left scripts starts left to right.
+        private static bool StartsLeftToRight(string text)
+        {
+            foreach (char letter in text ?? "")
+            {
+                if (char.IsLetter(letter))
+                    return letter < '\u0590' || (letter > '\u08FF' && letter < '\uFB1D') || letter > '\uFEFC';
+            }
+            return false;
+        }
+#endif
 
         /// <summary>Whether a panel can be drawn now: playing, not in batch mode, and with graphics.</summary>
         internal static bool CanBeDrawn

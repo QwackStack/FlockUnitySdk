@@ -211,6 +211,14 @@ script.
   (`FeedbackFormLogos`) in a row above the title, and one footer logo at the bottom left on the row of Close and Send, drawn
   smaller on a narrow screen, never the buttons: the game's `FeedbackFormFooterLogo`, else the package's Powered by Qwacks mark
   (`Runtime/Resources/ProtokitePlaytestPoweredByQwacks.png`, `ProtokitePlaytest.FooterLogoFor`).
+- **The panels' language (1.110.0)** — every word of the package's own on the four panels comes from
+  **ProtokitePlaytestPanelTexts** (`Runtime/Panels/`, English and Arabic, one `ProtokitePlaytestPanelText` key each), picked by
+  the `TextLanguage` setting; the form's switch (`ProtokitePlaytestFormView.SwitchLanguage`) draws the view again from its answers
+  and the last Send's problems in both languages, and `ProtokitePlaytest.ChooseTheFormLanguage` keeps the player's choice for the
+  launch (form and session-ended screen); the consent and upload-network questions take Text Language (`TextLanguageOf`). `ProtokitePlaytestPanel.DrawsJoinedArabic` reads whether Unity gave the panel settings
+  its text-shaping data (`m_ICUDataAsset`, only with Enable Advanced Text on, 6.1+); `ProtokitePlaytest.LanguageToDraw` falls back
+  to English with one warning a launch; `ProtokitePlaytestPanel.DrawIn` lays an Arabic view out right to left (advanced text
+  generator, Noto Naskh Arabic UI from `Runtime/Resources/` with the built-in font behind it for Latin letters, rows and sides mirrored).
 - **Feedback form (`ProtokitePlaytestFormAnswers.cs`, `ProtokitePlaytestFormSubmission.cs`, `ProtokitePlaytestForms.cs`)** —
   `ProtokitePlaytestFormAnswers` is the inert half: Protokite's own validator's rules (a required checkbox answered unticked,
   empty optional answers left out, unknown kinds as text, select trimmed and ordinal, rating 1-5), every problem in the

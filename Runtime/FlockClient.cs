@@ -766,6 +766,9 @@ namespace Flock
             }
             catch (Exception ex)
             {
+                // A sign-in that ended (sign-out, player change, shutdown) has nothing left to report.
+                if (IsSignInOver(signInNumber))
+                    return false;
                 _logger.LogError("Token refresh failed", ex);
                 return false;
             }

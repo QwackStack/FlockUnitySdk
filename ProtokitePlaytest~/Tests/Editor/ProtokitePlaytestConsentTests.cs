@@ -109,8 +109,8 @@ namespace Protokite.Playtest.Tests
         public void TheQuestionOffersEverythingThenNothingAndItsPopUpSaysItIsThePlaytestsOwn()
         {
             CollectionAssert.AreEqual(new[] { ProtokitePlaytestConsentChoice.VideoAndPlayData, ProtokitePlaytestConsentChoice.Nothing },
-                Array.ConvertAll(ProtokitePlaytestConsentQuestionView.Options, option => option.Choice));
-            string whatIsCollected = string.Join(" ", Array.ConvertAll(ProtokitePlaytestConsentQuestionView.WhatIsCollected, part => part.Title + " " + part.Explanation));
+                Array.ConvertAll(ProtokitePlaytestConsentQuestionView.OptionsIn(ProtokitePlaytestTextLanguage.English), option => option.Choice));
+            string whatIsCollected = string.Join(" ", Array.ConvertAll(ProtokitePlaytestConsentQuestionView.WhatIsCollectedIn(ProtokitePlaytestTextLanguage.English, false), part => part.Title + " " + part.Explanation));
             StringAssert.Contains("does not change any privacy choice the game asks you about", whatIsCollected);
             StringAssert.Contains("Feedback you choose to send still reaches the developers", whatIsCollected);
             StringAssert.Contains("Frame rate, memory and the levels you load", whatIsCollected, "Says what play data is");
@@ -119,8 +119,8 @@ namespace Protokite.Playtest.Tests
         [Test]
         public void AskedOnEveryLaunchThePopUpSaysTheAnswerIsAskedAgainRatherThanSaved()
         {
-            ProtokitePlaytestConsentQuestionView.Collected[] saved = ProtokitePlaytestConsentQuestionView.WhatIsCollectedWhen(false);
-            ProtokitePlaytestConsentQuestionView.Collected[] askedAgain = ProtokitePlaytestConsentQuestionView.WhatIsCollectedWhen(true);
+            ProtokitePlaytestConsentQuestionView.Collected[] saved = ProtokitePlaytestConsentQuestionView.WhatIsCollectedIn(ProtokitePlaytestTextLanguage.English, false);
+            ProtokitePlaytestConsentQuestionView.Collected[] askedAgain = ProtokitePlaytestConsentQuestionView.WhatIsCollectedIn(ProtokitePlaytestTextLanguage.English, true);
             int last = saved.Length - 1;
             Assert.AreEqual("Saved on this device for next time.", saved[last].Explanation, "As every earlier version said it");
             Assert.AreEqual("Your answer", askedAgain[last].Title);
@@ -145,11 +145,11 @@ namespace Protokite.Playtest.Tests
             Assert.AreEqual(32f, question.Q<Image>(ProtokitePlaytestConsentQuestionView.QwacksLogoName).style.width.value.value, "The logo");
 
             System.Collections.Generic.List<Label> labels = question.Query<Label>().ToList();
-            Assert.AreEqual(ProtokitePlaytestConsentQuestionView.Heading, labels[0].text);
+            Assert.AreEqual("Help the developers improve this game?", labels[0].text);
             Assert.AreEqual(17.5f, labels[0].style.fontSize.value.value, 0.01f, "The heading");
             Assert.AreEqual(FontStyle.Bold, labels[0].style.unityFontStyleAndWeight.value);
             AssertColour(235, 237, 245, labels[0].style.color.value, "The heading's colour");
-            Assert.AreEqual(ProtokitePlaytestConsentQuestionView.Introduction, labels[1].text);
+            Assert.AreEqual("We may record your screen and how the game runs while you play. Only the game's developers see it.", labels[1].text);
             Assert.AreEqual(10f, labels[1].style.fontSize.value.value, 0.01f, "The line under it");
             Assert.AreEqual(FontStyle.Normal, labels[1].style.unityFontStyleAndWeight.value);
             AssertColour(158, 166, 184, labels[1].style.color.value, "Its colour");

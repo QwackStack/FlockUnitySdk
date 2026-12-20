@@ -198,7 +198,7 @@ namespace Protokite.Playtest.Tests
         public void TheQuestionSaysAboutHowMuchMobileDataAMinuteTakes(int bitrateKbps, int megabytesAMinute)
         {
             Assert.AreEqual(megabytesAMinute, ProtokitePlaytestUploadNetwork.MegabytesAMinute(bitrateKbps));
-            StringAssert.Contains($"about {megabytesAMinute} MB of your mobile data for each minute", ProtokitePlaytestUploadNetworkQuestionView.WiFiAndMobileDataExplanation(megabytesAMinute));
+            StringAssert.Contains($"about {megabytesAMinute} MB of your mobile data for each minute", ProtokitePlaytestUploadNetworkQuestionView.WiFiAndMobileDataExplanation(megabytesAMinute, ProtokitePlaytestTextLanguage.English));
         }
 
         // The file

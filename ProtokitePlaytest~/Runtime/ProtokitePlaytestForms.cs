@@ -33,6 +33,9 @@ namespace Protokite.Playtest
         private static bool _loggedNowhereToShowTheForm;
         private static bool _warnedFormCursorHeldLocked;
         private static ProtokitePlaytestFormKeyWatcher _formKeyWatcher;
+        // The language the player switched the form to, for the rest of the launch and never saved; null keeps Text Language.
+        private static ProtokitePlaytestTextLanguage? _playersFormLanguage;
+        private static bool _warnedArabicCannotBeDrawn;
 
         private static bool _keptFormsDue = true;
         private static Task _sendingKeptForms;
@@ -98,6 +101,7 @@ namespace Protokite.Playtest
             panel.Card.style.maxHeight = UnityEngine.UIElements.Length.Percent(90);
             panel.Card.style.backgroundColor = ProtokitePlaytestFormView.CardColour;
             ProtokitePlaytestSettings settings = ProtokitePlaytestSettings.Load();
+            bool drawsArabic = panel.DrawsJoinedArabic;
             _formView = new ProtokitePlaytestFormView(form, answers,
                 filledIn => SendFromTheForm(form, gameVersionId, filledIn),
                 () => CloseFeedbackForm(),
@@ -108,7 +112,10 @@ namespace Protokite.Playtest
                 settings != null ? settings.FeedbackFormLogos : null,
                 settings != null ? settings.FeedbackFormLogoHeight : ProtokitePlaytestSettings.DefaultFeedbackFormLogoHeight,
                 FooterLogoFor(settings),
-                settings != null ? settings.FeedbackFormFooterLogoHeight : ProtokitePlaytestSettings.DefaultFeedbackFormFooterLogoHeight);
+                settings != null ? settings.FeedbackFormFooterLogoHeight : ProtokitePlaytestSettings.DefaultFeedbackFormFooterLogoHeight,
+                LanguageToDraw(FormLanguage(settings), drawsArabic),
+                // No switch where Arabic cannot be drawn: it would only offer English again.
+                drawsArabic ? ChooseTheFormLanguage : (Action<ProtokitePlaytestTextLanguage>)null);
             panel.Show(_formView.Root);
 
             if (settings != null && settings.PauseTheGameWhileTheFormIsOpen && Time.timeScale != 0f)
@@ -148,7 +155,8 @@ namespace Protokite.Playtest
                 Debug.LogWarning(LogPrefix + "The feedback form was not sent: no answers were given.");
                 return false;
             }
-            IReadOnlyList<ProtokitePlaytestFormProblem> problems = answers.FindProblems(form);
+            // English: the developer reads this in the Console, which cannot join Arabic.
+            IReadOnlyList<ProtokitePlaytestFormProblem> problems = answers.FindProblems(form, ProtokitePlaytestTextLanguage.English);
             if (problems.Count > 0)
             {
                 List<string> named = new List<string>();
@@ -175,6 +183,37 @@ namespace Protokite.Playtest
             Debug.Log(LogPrefix + "The player asked for their recording to be sent.");
             _videoRecording.StopCapturing(ProtokitePlaytestVideoStopReason.PlayerAskedToSendIt);
             return true;
+        }
+
+        /// <summary>The language the feedback form and the session-ended screen are drawn in: the player's switch this launch, else Text Language.</summary>
+        internal static ProtokitePlaytestTextLanguage FormLanguage(ProtokitePlaytestSettings settings) => _playersFormLanguage ?? TextLanguageOf(settings);
+
+        /// <summary>Text Language, English with no settings: what the consent question, the upload-network question and a game's own FindProblems are said in.</summary>
+        internal static ProtokitePlaytestTextLanguage TextLanguageOf(ProtokitePlaytestSettings settings)
+            => settings != null ? settings.TextLanguage : ProtokitePlaytestTextLanguage.English;
+
+        internal static void ChooseTheFormLanguage(ProtokitePlaytestTextLanguage language)
+        {
+            _playersFormLanguage = language;
+            Debug.Log(LogPrefix + $"The player switched the feedback form to {language} for the rest of this launch.");
+        }
+
+        /// <summary>The language a panel is drawn in: Arabic only where the panel joins its letters, else English with one warning a launch.</summary>
+        internal static ProtokitePlaytestTextLanguage LanguageToDraw(ProtokitePlaytestTextLanguage wanted, bool drawsJoinedArabic)
+        {
+            if (wanted != ProtokitePlaytestTextLanguage.Arabic || drawsJoinedArabic)
+                return wanted;
+            if (!_warnedArabicCannotBeDrawn)
+            {
+                _warnedArabicCannotBeDrawn = true;
+                Debug.LogWarning(LogPrefix + $"Text Language is Arabic, but the playtest's panels are drawn in English: Unity joins Arabic letters only on Unity 6.1 or newer (this is {Application.unityVersion}) "
+#if UNITY_6000_1_OR_NEWER
+                                 + "with Project Settings > UI Toolkit > Enable Advanced Text turned on. Turn it on, or set Text Language to English in Protokite > Playtest > Settings.");
+#else
+                                 + "with Project Settings > UI Toolkit > Enable Advanced Text turned on. Build with Unity 6.1 or newer and turn it on, or set Text Language to English in Protokite > Playtest > Settings.");
+#endif
+            }
+            return ProtokitePlaytestTextLanguage.English;
         }
 
         // The form's Send: answers Protokite would take, kept and on their way, and the form closed; or why not, shown on the form.
@@ -459,6 +498,8 @@ namespace Protokite.Playtest
             _flockKeptFormsWereSentWith = null;
             _keptFormsRetryAt = null;
             _wasReachable = null;
+            _playersFormLanguage = null;
+            _warnedArabicCannotBeDrawn = false;
         }
     }
 

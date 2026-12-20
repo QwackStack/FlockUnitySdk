@@ -212,6 +212,26 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // A refresh that cannot reach the server after its client shut down logs no error into whatever runs next; one still signed in does.
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ARefreshThatFailsLogsAnErrorOnlyWhileItsSignInLasts(bool shutDownFirst)
+        {
+            using (FlockTestClient h = FlockTestClient.Create(RefreshAnsweredBy(() =>
+            {
+                if (shutDownFirst)
+                    FlockClient.Shutdown();
+                return FlockFakeTransport.Offline();
+            })))
+            {
+                h.LoginAs("player-a");
+                FlockClient client = h.Client;
+
+                Assert.IsFalse(h.Run(() => client.TryRefreshTokenAsync(CancellationToken.None)));
+                Assert.AreEqual(!shutDownFirst, h.Logger.Logged(h.Logger.Errors, "Token refresh failed"));
+            }
+        }
+
         [Test]
         public void ARefreshAnsweredAfterASignOutSavesNothing()
         {

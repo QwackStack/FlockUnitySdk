@@ -6,6 +6,34 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 It is released with the Flock SDK, at the Flock SDK's version.
 
+## [1.110.0]
+
+### Added
+- **Start Session Timer Automatically**, a playtest setting beside Session Length Minutes, on by default: Session Length
+  Minutes counts from the moment the playtest has loaded and the player has answered the consent question, as before. Turned
+  off, nothing counts until the game calls `ProtokitePlaytest.StartSessionTimer()`, for a game whose playtest starts after a
+  menu or a tutorial. The call starts the count at once if the playtest has loaded and consent is answered, or as soon as both
+  are; it returns `false`, with one line in the log saying why, when Session Length Minutes is not a finite number above 0, when the count has
+  already started or has already run out this launch; true means the call is taken: the count starts once allowed, and never in a launch whose playtest does not load. Each launch counts once, from its own start.
+- **Text Language**, a playtest setting, English by default: the language the consent question, its "What's collected?"
+  pop-up, the feedback form's own words, the session-ended screen and, on a phone, the question about which networks
+  recordings upload on start in at every launch, whatever the machine's language. In Arabic they are laid out right to left
+  in Noto Naskh Arabic UI, which the package now carries (about 143 KB, under
+  the SIL Open Font License, `Runtime/Resources/`, so in every build that has the package) and draws only on a panel in Arabic. What you wrote yourself (the form's
+  title, questions and options, your logos) is drawn as written, and Arabic you wrote stays joined on the form in English too, and the session timer keeps Western digits.
+- **A language switch on the feedback form**, at the end of its title row, naming the other language in its own letters
+  (English or العربية). Pressing it draws the form again in that language with every answer and problem kept, for the rest of
+  the launch (never saved); the session-ended screen follows it, the consent and upload-network questions keep Text Language.
+
+### Changed
+- `ProtokitePlaytestFormAnswers.FindProblems` says each problem in Text Language (English, unchanged, by default).
+
+### Notes
+- Unity joins Arabic letters only on Unity 6.1 or newer with **Project Settings > UI Toolkit > Enable Advanced Text** turned
+  on. Elsewhere (Unity 2021.3 to 6.0, or that setting off) the panels stay in English, the form has no switch, and the log
+  warns once a launch with the version and the setting needed. Turning the setting on makes Unity carry its text-shaping data
+  (about 0.4 MB in a Windows build) in builds; text you draw yourself is unchanged unless it asks for Unity's advanced text generator.
+
 ## [1.109.0]
 
 ### Changed

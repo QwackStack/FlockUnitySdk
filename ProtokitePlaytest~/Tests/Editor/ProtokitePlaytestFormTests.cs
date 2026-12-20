@@ -616,7 +616,7 @@ namespace Protokite.Playtest.Tests
             view = View(Form(), new Calls { CanSendRecording = true });
             SendTheRecording(view);
             Assert.AreEqual(DisplayStyle.Flex, view.Root.Q<Label>(ProtokitePlaytestFormView.RecordingNoteName).style.display.value);
-            Assert.AreEqual(ProtokitePlaytestFormView.RecordingOnItsWay, view.Root.Q<Label>(ProtokitePlaytestFormView.RecordingNoteName).text);
+            Assert.AreEqual("Your video is on its way. Recording has stopped for the rest of this session.", view.Root.Q<Label>(ProtokitePlaytestFormView.RecordingNoteName).text);
         }
 
         private static void SendTheRecording(ProtokitePlaytestFormView view) => view.PressForTesting(ProtokitePlaytestFormView.SendRecordingButtonName);

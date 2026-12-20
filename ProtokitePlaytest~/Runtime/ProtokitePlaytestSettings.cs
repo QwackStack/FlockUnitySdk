@@ -31,8 +31,11 @@ namespace Protokite.Playtest
         [Tooltip("On by default: the launch's Protokite session starts once the playtest is loaded and a Flock session has started, and the screen recording once the playtest turns video on; every session the game starts later gets a recording of its own too. Off: neither starts until the game calls ProtokitePlaytest.StartPlaytestSession and ProtokitePlaytest.StartVideoRecording. Either way a game can end them (EndPlaytestSession, StopVideoRecording) and start them again in the same launch.")]
         [SerializeField] private bool startSessionAndRecordingAutomatically = true;
 
-        [Tooltip("0 by default: nothing ends a session but the game, or closing it. Above 0, once a launch: this many minutes after the playtest has loaded and the player has answered the consent question, whatever the answer, the feedback form opens if the playtest publishes one; when it closes, sent or not, the open session is ended (its recording stops and uploads) and a Thanks for playing screen covers the paused game until it is closed. Real time: a pause, the time scale and scene changes do not slow it.")]
+        [Tooltip("0 by default: nothing ends a session but the game, or closing it. Above 0, once a launch: this many minutes after the count starts (see Start Session Timer Automatically), the feedback form opens if the playtest publishes one; when it closes, sent or not, the open session is ended (its recording stops and uploads) and a Thanks for playing screen covers the paused game until it is closed. Real time: a pause, the time scale and scene changes do not slow it.")]
         [SerializeField, Min(0f)] private float sessionLengthMinutes;
+
+        [Tooltip("On by default: it counts once the playtest loads and consent is answered. Off: from ProtokitePlaytest.StartSessionTimer.")]
+        [SerializeField] private bool startSessionTimerAutomatically = true;
 
         [Tooltip("On by default: while Session Length Minutes counts, the minutes and seconds left show over the game.")]
         [SerializeField] private bool showSessionTimer = true;
@@ -48,6 +51,9 @@ namespace Protokite.Playtest
 
         [Tooltip("None by default. A key that hides the session timer and shows it again, for the rest of the launch.")]
         [SerializeField, ProtokitePlaytestKeyField] private KeyCode sessionTimerHideKey = KeyCode.None;
+
+        [Tooltip("English by default. The language the playtest's own panels start in at each launch, whatever the machine's. Arabic is drawn right to left on Unity 6.1 or newer with Project Settings > UI Toolkit > Enable Advanced Text on; elsewhere the panels stay English and the log says why.")]
+        [SerializeField] private ProtokitePlaytestTextLanguage textLanguage = ProtokitePlaytestTextLanguage.English;
 
         [Header("Player consent")]
         [Tooltip("On by default: the player is asked what this playtest may collect (yes, the screen and play data, or not now, nothing), and nothing is collected until they answer; on a phone that records, an answer that lets the screen be recorded is followed by which networks recordings may upload on (Wi-Fi only, or Wi-Fi and mobile data). The answers are kept on their machine for later launches. Turn it off only where players were asked another way, or for a test run with nobody to answer; everything the playtest turns on is then collected, and each session says nobody was asked.")]
@@ -184,8 +190,11 @@ namespace Protokite.Playtest
             set => startSessionAndRecordingAutomatically = value;
         }
 
-        /// <summary>Minutes from the playtest being loaded and the consent question answered to the feedback form opening and, once it closes, the session ending for the launch; 0 never ends it.</summary>
+        /// <summary>Minutes from the count's start to the feedback form opening and, once it closes, the session ending for the launch; 0 never ends it.</summary>
         public float SessionLengthMinutes { get => sessionLengthMinutes; set => sessionLengthMinutes = value; }
+
+        /// <summary>Whether Session Length Minutes starts counting once the playtest is loaded and the consent question answered; off, only <see cref="ProtokitePlaytest.StartSessionTimer"/> starts it.</summary>
+        public bool StartSessionTimerAutomatically { get => startSessionTimerAutomatically; set => startSessionTimerAutomatically = value; }
 
         /// <summary>Whether the time left of Session Length Minutes shows over the game while it counts.</summary>
         public bool ShowSessionTimer { get => showSessionTimer; set => showSessionTimer = value; }
@@ -201,6 +210,9 @@ namespace Protokite.Playtest
 
         /// <summary>The key that hides the session timer and shows it again for the rest of the launch; <see cref="KeyCode.None"/> for none.</summary>
         public KeyCode SessionTimerHideKey { get => sessionTimerHideKey; set => sessionTimerHideKey = value; }
+
+        /// <summary>The language the playtest's own panels start in at each launch; Arabic is drawn in English, with a warning, where Unity cannot join its letters.</summary>
+        public ProtokitePlaytestTextLanguage TextLanguage { get => textLanguage; set => textLanguage = value; }
 
         /// <summary>Whether the player is asked what this playtest may collect before anything is. An answer already given counts either way.</summary>
         public bool AskThePlayerForPlaytestConsent
@@ -289,6 +301,13 @@ namespace Protokite.Playtest
 
         /// <summary>The project's settings, or null when the project has none (which reads as playtesting off).</summary>
         public static ProtokitePlaytestSettings Load() => Resources.Load<ProtokitePlaytestSettings>(ResourceName);
+    }
+
+    /// <summary>The languages the playtest's own panels are drawn in.</summary>
+    public enum ProtokitePlaytestTextLanguage
+    {
+        English,
+        Arabic
     }
 
     /// <summary>Where the session timer sits on the screen, a small margin in from its edges.</summary>

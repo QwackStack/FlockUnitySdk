@@ -142,9 +142,9 @@ namespace Protokite.Playtest.Tests
             yield return null;
             VisualElement question = ProtokitePlaytest.ConsentQuestionForTesting;
             Assert.AreEqual(ProtokitePlaytestStatus.WaitingForPlayerConsent, ProtokitePlaytest.Status);
-            StringAssert.Contains(ProtokitePlaytestConsentQuestionView.Heading, question.Q<Label>().text);
+            StringAssert.Contains(ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ConsentHeading, ProtokitePlaytestTextLanguage.English), question.Q<Label>().text);
 
-            foreach (ProtokitePlaytestConsentQuestionView.Option option in ProtokitePlaytestConsentQuestionView.Options)
+            foreach (ProtokitePlaytestConsentQuestionView.Option option in ProtokitePlaytestConsentQuestionView.OptionsIn(ProtokitePlaytestTextLanguage.English))
             {
                 Button button = ButtonFor(option.Choice);
                 Label title = button.Q<Label>();
@@ -194,7 +194,7 @@ namespace Protokite.Playtest.Tests
             Rect back = ButtonInPanel(ProtokitePlaytestConsentQuestionView.BackName).worldBound;
             Assert.LessOrEqual(back.yMax, popUp.panel.visualTree.worldBound.yMax, "Back stays on screen, the parts above it scrolling instead");
             string said = string.Join(" ", popUp.Query<Label>().ToList().ConvertAll(label => label.text));
-            foreach (ProtokitePlaytestConsentQuestionView.Collected part in ProtokitePlaytestConsentQuestionView.WhatIsCollected)
+            foreach (ProtokitePlaytestConsentQuestionView.Collected part in ProtokitePlaytestConsentQuestionView.WhatIsCollectedIn(ProtokitePlaytestTextLanguage.English, false))
                 StringAssert.Contains(part.Explanation, said);
 
             Press(ButtonFor(ProtokitePlaytestConsentChoice.VideoAndPlayData));
@@ -358,7 +358,7 @@ namespace Protokite.Playtest.Tests
         [UnityTest]
         public IEnumerator EachButtonGivesItsOwnAnswerSavesItAndClosesTheQuestion()
         {
-            foreach (ProtokitePlaytestConsentQuestionView.Option option in ProtokitePlaytestConsentQuestionView.Options)
+            foreach (ProtokitePlaytestConsentQuestionView.Option option in ProtokitePlaytestConsentQuestionView.OptionsIn(ProtokitePlaytestTextLanguage.English))
             {
                 if (!ProtokitePlaytest.IsConsentQuestionOpen)
                     Assert.IsTrue(ProtokitePlaytest.AskForPlaytestConsent(), "Put again so the player can change their answer");
