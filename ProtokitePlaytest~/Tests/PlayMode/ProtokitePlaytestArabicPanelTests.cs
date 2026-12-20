@@ -14,10 +14,7 @@ using Object = UnityEngine.Object;
 
 namespace Protokite.Playtest.Tests
 {
-    /// <summary>
-    /// The panels with Text Language set to Arabic, as the driver draws them: right to left where Unity joins Arabic letters
-    /// (Unity 6.1 or newer, Enable Advanced Text on), English with one warning elsewhere. Needs a windowed editor.
-    /// </summary>
+    /// <summary>The panels in Arabic as the driver draws them: right to left where Unity joins Arabic letters, English with one warning elsewhere. Needs a windowed editor.</summary>
     public class ProtokitePlaytestArabicPanelTests
     {
         private const string ConfigRoute = "/game/sdk/playtest-config";
@@ -25,7 +22,8 @@ namespace Protokite.Playtest.Tests
             "{\"result\":{\"session_started_event\":\"session_started\",\"test_id\":\"t\",\"flock_game_version_id\":\"test-gvid\",\"features\":{},\"form\":"
             + "{\"id\":\"form-1\",\"test_id\":\"t\",\"game_id\":\"g\",\"title\":\"How was this playtest?\",\"description\":\"Tell the studio.\",\"is_published\":true,\"fields\":["
             + "{\"id\":\"title\",\"type\":\"text\",\"label\":\"Short title\",\"required\":true,\"help_text\":null,\"options\":[]},"
-            + "{\"id\":\"rating\",\"type\":\"rating\",\"label\":\"How was this session?\",\"required\":true,\"help_text\":null,\"options\":[]}],"
+            + "{\"id\":\"rating\",\"type\":\"rating\",\"label\":\"How was this session?\",\"required\":true,\"help_text\":null,\"options\":[]},"
+            + "{\"id\":\"again\",\"type\":\"checkbox\",\"label\":\"هل ستلعب مرة أخرى؟\",\"required\":false,\"help_text\":null,\"options\":[]}],"
             + "\"created_at\":\"2026-09-29T10:00:00\",\"updated_at\":\"2026-09-29T10:00:00\"}}}";
         // A folder named here gets a screenshot of each panel, for a person to look at.
         private static readonly string ScreenshotFolder = Environment.GetEnvironmentVariable("PROTOKITE_ARABIC_SCREENSHOTS");
@@ -180,6 +178,8 @@ namespace Protokite.Playtest.Tests
             Assert.AreEqual(Words(ProtokitePlaytestPanelText.ProblemNeeded, ProtokitePlaytestTextLanguage.Arabic),
                 form.Root.Q<Label>(ProtokitePlaytestFormView.ProblemName("title")).text);
             Assert.Less(languageSwitch.worldBound.xMin, form.Root.Q<Label>().worldBound.xMin, "Right to left: the switch ends the title row on the left");
+            VisualElement box = form.Root.Q(ProtokitePlaytestFormView.AnswerName("again"));
+            Assert.Greater(box.worldBound.center.x, form.Root.worldBound.center.x, "Right to left: a checkbox sits on the right");
 #if UNITY_6000_1_OR_NEWER
             Assert.AreEqual(LanguageDirection.LTR, form.Root.Q<Label>().languageDirection, "The studio's English title reads left to right, its question mark last");
 #endif
@@ -191,11 +191,16 @@ namespace Protokite.Playtest.Tests
             Assert.AreEqual("This one is needed.", form.Root.Q<Label>(ProtokitePlaytestFormView.ProblemName("title")).text, "The problem kept, in English");
             Button englishSwitch = form.Root.Q<Button>(ProtokitePlaytestFormView.LanguageSwitchName);
             Assert.Greater(englishSwitch.worldBound.xMin, form.Root.Q<Label>().worldBound.xMin, "Left to right again: the switch ends the title row on the right");
+            Assert.Less(form.Root.Q(ProtokitePlaytestFormView.AnswerName("again")).worldBound.center.x, form.Root.worldBound.center.x, "Left to right again: the checkbox on the left");
             Assert.Greater(englishSwitch.resolvedStyle.marginLeft, 8f, "The gap on the title's side, the switch's left");
             Assert.AreEqual(0f, englishSwitch.resolvedStyle.marginRight, 0.01f, "And none at the card's edge");
 #if UNITY_6000_1_OR_NEWER
             Assert.AreEqual(TextGeneratorType.Advanced, form.Root.Q<Button>(ProtokitePlaytestFormView.LanguageSwitchName).resolvedStyle.unityTextGenerator,
                 "The switch's Arabic letters are joined on the English form");
+            Label studiosArabic = form.Root.Query<Label>().Where(label => label.text.StartsWith("هل ستلعب")).First();
+            Assert.AreEqual(TextGeneratorType.Advanced, studiosArabic.resolvedStyle.unityTextGenerator, "The studio's Arabic question is joined on the English form");
+            Assert.AreEqual(LanguageDirection.RTL, studiosArabic.languageDirection, "And reads right to left");
+            Assert.AreNotEqual(TextGeneratorType.Advanced, form.Root.Q<Label>().resolvedStyle.unityTextGenerator, "The studio's English title keeps the standard drawing");
 #endif
             yield return Screenshot("form-switched-to-english");
             Assert.IsEmpty(_heard, "Nothing logged as an error while drawn");

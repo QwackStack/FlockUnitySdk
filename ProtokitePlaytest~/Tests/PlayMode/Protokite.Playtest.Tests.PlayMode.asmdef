@@ -21,6 +21,12 @@
     "defineConstraints": [
         "UNITY_INCLUDE_TESTS"
     ],
-    "versionDefines": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.test-framework",
+            "expression": "1.5.0",
+            "define": "PROTOKITE_TEST_FRAMEWORK_1_5_OR_LATER"
+        }
+    ],
     "noEngineReferences": false
 }

@@ -155,7 +155,8 @@ namespace Protokite.Playtest
                 Debug.LogWarning(LogPrefix + "The feedback form was not sent: no answers were given.");
                 return false;
             }
-            IReadOnlyList<ProtokitePlaytestFormProblem> problems = answers.FindProblems(form);
+            // English: the developer reads this in the Console, which cannot join Arabic.
+            IReadOnlyList<ProtokitePlaytestFormProblem> problems = answers.FindProblems(form, ProtokitePlaytestTextLanguage.English);
             if (problems.Count > 0)
             {
                 List<string> named = new List<string>();
@@ -206,7 +207,11 @@ namespace Protokite.Playtest
             {
                 _warnedArabicCannotBeDrawn = true;
                 Debug.LogWarning(LogPrefix + $"Text Language is Arabic, but the playtest's panels are drawn in English: Unity joins Arabic letters only on Unity 6.1 or newer (this is {Application.unityVersion}) "
+#if UNITY_6000_1_OR_NEWER
                                  + "with Project Settings > UI Toolkit > Enable Advanced Text turned on. Turn it on, or set Text Language to English in Protokite > Playtest > Settings.");
+#else
+                                 + "with Project Settings > UI Toolkit > Enable Advanced Text turned on. Build with Unity 6.1 or newer and turn it on, or set Text Language to English in Protokite > Playtest > Settings.");
+#endif
             }
             return ProtokitePlaytestTextLanguage.English;
         }

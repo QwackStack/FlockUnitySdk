@@ -185,20 +185,18 @@ namespace Protokite.Playtest
             return true;
         }
 
-        /// <summary>
-        /// Starts Session Length Minutes counting, for a game that turned off Start Session Timer Automatically: now if the playtest is
-        /// loaded and the consent question answered, else as soon as both are. False, saying why in the log, when Session Length Minutes
-        /// is not above 0, or its count already started or ran out this launch. Main thread only.
-        /// </summary>
+        /// <summary>Starts Session Length Minutes counting now, or once the playtest is loaded and consent answered; false, saying why in the log, when there is no length or it already started or ran out; true means taken, never counting in a launch whose playtest does not load. Main thread only.</summary>
         public static bool StartSessionTimer()
         {
             ProtokitePlaytestSettings settings = ProtokitePlaytestSettings.Load();
-            string whyNot = settings == null || !(settings.SessionLengthMinutes > 0f)
-                ? "Session Length Minutes is not above 0, so there is nothing to count. Set it in Protokite > Playtest > Settings."
+            string whyNot = !HasSessionLength(settings)
+                ? "Session Length Minutes is not a number above 0, so there is nothing to count. Set it in Protokite > Playtest > Settings."
                 : _sessionLengthRanOut
                     ? "Session Length Minutes has already run out this launch: the session ends once the feedback form closes, if it has not already; the next launch counts again."
                     : _sessionLengthCountsFrom.HasValue
-                        ? "it is already counting (once a launch); the next launch counts again."
+                        ? settings.StartSessionTimerAutomatically
+                            ? "it is already counting, because Start Session Timer Automatically is on and starts it once consent is answered. To start it from the game, turn that setting off in Protokite > Playtest > Settings."
+                            : "it is already counting (once a launch): call it once, at the moment the session's time should start."
                         : null;
             if (whyNot != null)
             {
@@ -249,11 +247,14 @@ namespace Protokite.Playtest
             => _sessionState == ProtokitePlaytestSessionState.NotStarted && _configState == ProtokitePlaytestConfigState.Loaded
                && running != null && SessionWanted() && FlockSessionIdFor(running) != null && ProtokitePlaytestConsent.CollectsAnything(EffectiveConsent());
 
+        // Above 0 and finite: a length that is not a number fails the comparison, and an infinite one never comes.
+        private static bool HasSessionLength(ProtokitePlaytestSettings settings)
+            => settings != null && settings.SessionLengthMinutes > 0f && !float.IsInfinity(settings.SessionLengthMinutes);
+
         // When the status changes, and at StartSessionTimer: the length counts once a launch, from the playtest being loaded and the consent question answered, whatever the answer; with the setting off, only once the game asked.
         private static void StartCountingTheSessionLength(ProtokitePlaytestStatus status, ProtokitePlaytestSettings settings)
         {
-            // Not "<= 0": a length that is not a number counts nothing either.
-            if (_sessionLengthCountsFrom.HasValue || settings == null || !(settings.SessionLengthMinutes > 0f)
+            if (_sessionLengthCountsFrom.HasValue || !HasSessionLength(settings)
                 || !(settings.StartSessionTimerAutomatically || _sessionTimerAskedFor)
                 || (status != ProtokitePlaytestStatus.Ready && status != ProtokitePlaytestStatus.PlayerRefusedPlaytest))
                 return;

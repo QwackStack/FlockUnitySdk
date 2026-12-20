@@ -1111,11 +1111,38 @@ namespace Protokite.Playtest.Tests
         [TestCase(0f)]
         [TestCase(-1f)]
         [TestCase(float.NaN)]
+        [TestCase(float.PositiveInfinity)]
         public void WithNoLengthToCountTheCallIsRefusedAndSaysHowToSetOne(float minutes)
         {
             _settings.Settings.SessionLengthMinutes = minutes;
-            LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not above 0.*Protokite > Playtest > Settings"));
+            LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not a number above 0.*Protokite > Playtest > Settings"));
             Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
+        }
+
+        [TestCase(float.NaN)]
+        [TestCase(float.PositiveInfinity)]
+        public void ALengthThatIsNotAFiniteNumberCountsNothingAtTheAnswer(float minutes)
+        {
+            _settings.Settings.SessionLengthMinutes = minutes;
+            using (ThePlaytestLoads())
+            {
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+                // Counting, a call would say it already counts; not counting, it says there is no length.
+                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not a number above 0"));
+                Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
+            }
+        }
+
+        [Test]
+        public void WithTheSettingOnACallOnceItCountsNamesTheSettingToTurnOff()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            using (ThePlaytestLoads())
+            {
+                LogAssert.Expect(LogType.Warning, new Regex("it is already counting, because Start Session Timer Automatically is on.*turn that setting off in Protokite > Playtest > Settings"));
+                Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
+            }
         }
 
         [Test]
@@ -1127,7 +1154,7 @@ namespace Protokite.Playtest.Tests
             using (ThePlaytestLoads())
             {
                 Assert.IsTrue(ProtokitePlaytest.StartSessionTimer());
-                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: it is already counting"));
+                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: it is already counting \\(once a launch\\): call it once"));
                 Assert.IsFalse(ProtokitePlaytest.StartSessionTimer(), "Called twice: the second changes nothing");
 
                 _now = _now.AddMinutes(10);

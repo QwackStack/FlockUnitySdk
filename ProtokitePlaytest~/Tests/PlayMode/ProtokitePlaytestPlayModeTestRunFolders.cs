@@ -22,6 +22,7 @@ public class ProtokitePlaytestPlayModeTestRunFolders
 {
     private string _feedbackForms;
 
+#if PROTOKITE_TEST_FRAMEWORK_1_5_OR_LATER // UnityOneTimeSetUp came in Unity Test Framework 1.5.0; CI's older leg has no saved sign-in to wait for
     // The project's own client, started as Play Mode starts, refreshes its saved sign-in; with the server down its error would land in the first test's setup.
     [UnityOneTimeSetUp]
     public IEnumerator LetTheProjectsClientEndItsRestore()
@@ -33,6 +34,7 @@ public class ProtokitePlaytestPlayModeTestRunFolders
             yield return null;
         LogAssert.ignoreFailingMessages = false;
     }
+#endif
 
     [OneTimeSetUp]
     public void UseTestFolders()

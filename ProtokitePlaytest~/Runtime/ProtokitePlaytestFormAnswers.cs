@@ -77,7 +77,7 @@ namespace Protokite.Playtest
         /// <summary>Whether anything was recorded for this question, which is not the same as it holding something.</summary>
         public bool IsAnswered(string fieldId) => Find(fieldId) != null;
 
-        /// <summary>Every question Protokite would turn this form away over, all at once and in the studio's order, each said in Text Language; empty means it would be taken.</summary>
+        /// <summary>Every question Protokite would turn this form away over, all at once and in the studio's order, each said in Text Language; empty means it would be taken. Main thread only.</summary>
         public IReadOnlyList<ProtokitePlaytestFormProblem> FindProblems(ProtokitePlaytestForm form)
         {
             // Text Language even where Unity cannot join Arabic: the English fallback is the package's panels' alone, as the game's own interface draws these.

@@ -136,10 +136,7 @@ namespace Protokite.Playtest
                 // At the far end of the title row, naming the other language in its own letters.
                 Button languageSwitch = ActionButton(LanguageSwitchName, Text(ProtokitePlaytestPanelText.LanguageSwitch), SwitchLanguage);
                 languageSwitch.style.flexShrink = 0;
-                // "العربية" on an English form needs Arabic's drawing too, or its letters come apart.
-                if (Language == ProtokitePlaytestTextLanguage.English)
-                    ProtokitePlaytestPanel.DrawIn(languageSwitch, ProtokitePlaytestTextLanguage.Arabic);
-                // After that drawing, which mirrors sides: the gap stays on the title's side (an Arabic form mirrors it with the row).
+                // The gap on the title's side; an Arabic form mirrors it with the row.
                 languageSwitch.style.marginLeft = 12;
                 titleRow.Add(languageSwitch);
             }
@@ -214,6 +211,9 @@ namespace Protokite.Playtest
 
             ShowWhatTheLastSendFound();
             ProtokitePlaytestPanel.DrawIn(Root, Language);
+            // A switch is shown only on a panel that joins Arabic: in English there, "العربية" and a studio's Arabic still need Arabic's drawing.
+            if (_languageChosen != null && Language == ProtokitePlaytestTextLanguage.English)
+                ProtokitePlaytestPanel.JoinRightToLeftTexts(Root);
         }
 
         // The form in the other language, every answer and problem kept; for the rest of the launch, as whoever built the form is told.
@@ -491,6 +491,8 @@ namespace Protokite.Playtest
             StyleButton(box);
             box.style.width = 16;
             box.style.height = 16;
+            // Set here so the right-to-left pass, which mirrors what code set, puts the box on the right in Arabic.
+            box.style.alignSelf = Align.FlexStart;
             Action redraw = () => box.style.backgroundColor = Answers.IsChecked(field.Id) ? ProtokitePlaytestPanel.OptionChosenColour : InputColour;
             Action pressed = () =>
             {

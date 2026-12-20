@@ -80,7 +80,7 @@ namespace Protokite.Playtest.Tests
             ["StartSessionTimer()"] = () =>
             {
                 ProtokitePlaytestSettings.Load().SessionLengthMinutes = 0f;
-                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not above 0"));
+                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not a number above 0"));
                 Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
             },
             ["EndPlaytestSession(Action`2)"] = () =>

@@ -67,29 +67,21 @@ namespace Protokite.Playtest
         /// <summary>Whether this panel joins Arabic letters: Unity 6.1 or newer, with Project Settings > UI Toolkit > Enable Advanced Text on.</summary>
         internal bool DrawsJoinedArabic => DrawsJoinedArabicWith(_panelSettings);
 
-        /// <summary>
-        /// Whether panels on these settings join Arabic letters. Unity's advanced text generator, the only one that does, runs for a panel
-        /// whose settings hold Unity's text-shaping data, which Unity gives them only while Enable Advanced Text is on (measured on 6000.3:
-        /// in the editor as the settings load, in a player as built).
-        /// </summary>
+        /// <summary>Whether panels on these settings join Arabic letters: they hold Unity's text-shaping data, given only while Enable Advanced Text is on (measured on 6000.3).</summary>
         internal static bool DrawsJoinedArabicWith(PanelSettings settings)
         {
 #if UNITY_6000_1_OR_NEWER
             if (settings == null)
                 return false;
-            // The data is held by a field Unity does not make public; its serialized form is public.
-            Match data = Regex.Match(JsonUtility.ToJson(settings), "\"m_ICUDataAsset\":\\{\"instanceID\":(-?\\d+)\\}");
+            // The data is held by a field Unity does not make public; its serialized form is public, under whatever key a reference is written with.
+            Match data = Regex.Match(JsonUtility.ToJson(settings), "\"m_ICUDataAsset\":\\{\"[^\"]+\":(-?\\d+)\\}");
             return data.Success && data.Groups[1].Value != "0";
 #else
             return false;
 #endif
         }
 
-        /// <summary>
-        /// Draws a view built in <paramref name="language"/>: in Arabic, laid out right to left (every row and side mirrored, text from the
-        /// right) in Noto Naskh Arabic UI through the advanced text generator; in English as it is built. Only for a panel that
-        /// <see cref="DrawsJoinedArabic"/>, which never holds below Unity 6.1.
-        /// </summary>
+        /// <summary>Draws a view in <paramref name="language"/>: Arabic right to left in Noto Naskh Arabic UI, English as built; only on a panel that <see cref="DrawsJoinedArabic"/>.</summary>
         internal static void DrawIn(VisualElement view, ProtokitePlaytestTextLanguage language)
         {
 #if UNITY_6000_1_OR_NEWER
@@ -100,6 +92,21 @@ namespace Protokite.Playtest
             view.languageDirection = arabic ? LanguageDirection.RTL : LanguageDirection.Inherit;
             if (arabic)
                 view.Query<VisualElement>().ForEach(LayOutRightToLeft);
+#endif
+        }
+
+        /// <summary>On an English drawing of a panel that joins Arabic: each text that starts right to left, such as a studio's Arabic question, keeps Arabic's drawing, or its letters come apart.</summary>
+        internal static void JoinRightToLeftTexts(VisualElement view)
+        {
+#if UNITY_6000_1_OR_NEWER
+            view.Query<TextElement>().ForEach(text =>
+            {
+                if (!StartsRightToLeft(text.text))
+                    return;
+                text.style.unityTextGenerator = new StyleEnum<TextGeneratorType>(TextGeneratorType.Advanced);
+                text.style.unityFontDefinition = new StyleFontDefinition(FontDefinition.FromSDFFont(ArabicFont()));
+                text.languageDirection = LanguageDirection.RTL;
+            });
 #endif
         }
 
@@ -145,6 +152,17 @@ namespace Protokite.Playtest
                 style.unityTextAlign = anchor == TextAnchor.MiddleLeft ? TextAnchor.MiddleRight : anchor == TextAnchor.LowerLeft ? TextAnchor.LowerRight
                     : anchor == TextAnchor.UpperLeft ? TextAnchor.UpperRight : anchor;
             }
+        }
+
+        // A text with a letter whose first letter is right to left; no letter at all (stars, digits, nothing) is neither.
+        private static bool StartsRightToLeft(string text)
+        {
+            foreach (char letter in text ?? "")
+            {
+                if (char.IsLetter(letter))
+                    return !StartsLeftToRight(text);
+            }
+            return false;
         }
 
         // The first letter decides, as Unicode's own rule does: one outside the right-to-left scripts starts left to right.
