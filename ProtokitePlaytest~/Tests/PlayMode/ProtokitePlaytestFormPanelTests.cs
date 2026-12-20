@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.IO;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Flock;
 using Flock.Http;
 using Flock.Tests.Support;
@@ -20,6 +21,8 @@ namespace Protokite.Playtest.Tests
     {
         private const string ConfigRoute = "/game/sdk/playtest-config";
         private const string FormRoute = "/game/sdk/feedback-form";
+        private const string StartRoute = "/game/sdk/playtest-session";
+        private const string EndRoute = "/end";
 
         private const string FormJson =
             "{\"id\":\"form-1\",\"test_id\":\"t\",\"game_id\":\"g\",\"title\":\"How was this playtest?\",\"description\":\"Tell the studio.\",\"is_published\":true,\"fields\":["
@@ -39,6 +42,12 @@ namespace Protokite.Playtest.Tests
         private string _oldUrl;
         private KeyCode _oldKey;
         private bool _oldPause;
+        private float _oldSessionLength;
+        private bool _oldShowTimer;
+        private ProtokitePlaytestSessionTimerPosition _oldTimerPosition;
+        private ProtokitePlaytestSessionTimerSize _oldTimerSize;
+        private float _oldTimerOpacity;
+        private KeyCode _oldTimerHideKey;
         private Texture2D[] _oldLogos;
         private Texture2D _oldFooterLogo;
         private string _folder;
@@ -65,6 +74,12 @@ namespace Protokite.Playtest.Tests
             _oldUrl = _settings.ProtokiteApiUrl;
             _oldKey = _settings.FeedbackFormKey;
             _oldPause = _settings.PauseTheGameWhileTheFormIsOpen;
+            _oldSessionLength = _settings.SessionLengthMinutes;
+            _oldShowTimer = _settings.ShowSessionTimer;
+            _oldTimerPosition = _settings.SessionTimerPosition;
+            _oldTimerSize = _settings.SessionTimerSize;
+            _oldTimerOpacity = _settings.SessionTimerOpacity;
+            _oldTimerHideKey = _settings.SessionTimerHideKey;
             _oldLogos = _settings.FeedbackFormLogos;
             _oldFooterLogo = _settings.FeedbackFormFooterLogo;
             _timeScaleBefore = Time.timeScale;
@@ -72,6 +87,12 @@ namespace Protokite.Playtest.Tests
             _settings.ProtokiteApiUrl = "http://protokite.test";
             _settings.FeedbackFormKey = KeyCode.F9;
             _settings.PauseTheGameWhileTheFormIsOpen = false;
+            _settings.SessionLengthMinutes = 0f;
+            _settings.ShowSessionTimer = true;
+            _settings.SessionTimerPosition = ProtokitePlaytestSessionTimerPosition.TopCenter;
+            _settings.SessionTimerSize = ProtokitePlaytestSessionTimerSize.Medium;
+            _settings.SessionTimerOpacity = 1f;
+            _settings.SessionTimerHideKey = KeyCode.None;
             _settings.FeedbackFormLogos = new Texture2D[0];
             _settings.FeedbackFormFooterLogo = null;
             _consent = new ProtokitePlaytestConsentForPlayModeTests(_settings);
@@ -101,6 +122,7 @@ namespace Protokite.Playtest.Tests
             ProtokitePlaytest.DeviceIdFilePathForTesting = null;
             ProtokitePlaytest.RecordingsFolderForTesting = null;
             ProtokitePlaytest.FeedbackFormsFolderForTesting = _formsBefore;
+            ProtokitePlaytest.ClockForTesting = null;
             _consent?.Dispose();
             _consent = null;
             if (_settings != null)
@@ -109,6 +131,12 @@ namespace Protokite.Playtest.Tests
                 _settings.ProtokiteApiUrl = _oldUrl;
                 _settings.FeedbackFormKey = _oldKey;
                 _settings.PauseTheGameWhileTheFormIsOpen = _oldPause;
+                _settings.SessionLengthMinutes = _oldSessionLength;
+                _settings.ShowSessionTimer = _oldShowTimer;
+                _settings.SessionTimerPosition = _oldTimerPosition;
+                _settings.SessionTimerSize = _oldTimerSize;
+                _settings.SessionTimerOpacity = _oldTimerOpacity;
+                _settings.SessionTimerHideKey = _oldTimerHideKey;
                 _settings.FeedbackFormLogos = _oldLogos;
                 _settings.FeedbackFormFooterLogo = _oldFooterLogo;
             }
@@ -507,6 +535,290 @@ namespace Protokite.Playtest.Tests
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
             }
+        }
+
+        // Session Length Minutes
+
+        private DateTime _now;
+
+        // The length is counted on the clock the waiting forms use, which a test sets; the driver reads it every frame.
+        private void SetASessionLength(float minutes)
+        {
+            _now = new DateTime(2026, 12, 25, 10, 0, 0, DateTimeKind.Utc);
+            ProtokitePlaytest.ClockForTesting = () => _now;
+            _settings.SessionLengthMinutes = minutes;
+            Time.timeScale = 1f;
+        }
+
+        private static IEnumerator Frames(int count = 3)
+        {
+            for (int frame = 0; frame < count; frame++)
+                yield return null;
+        }
+
+        [UnityTest]
+        public IEnumerator WhenTheSessionLengthRunsOutTheFormOpensAndClosingItEndsTheSessionAndShowsTheSessionEndedScreen()
+        {
+            SetASessionLength(10f);
+            _flock = FlockTestClient.Create(new FlockFakeTransport()
+                .On(EndRoute, FlockFakeTransport.Status(204, ""))
+                .On(StartRoute, FlockFakeTransport.Ok("{\"result\":{\"session_id\":\"pk-1\"}}"))
+                .On(FormRoute, FlockFakeTransport.Ok(Stored))
+                .On(ConfigRoute, FlockFakeTransport.Ok(Config(true)))
+                .On("/analytics/sessions", FlockFakeTransport.Ok("{\"session_id\":\"01K5SRVSESSION000000000001\"}")));
+            _flock.Client.Analytics.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult();
+            _flock.Run(() => _flock.Client.Analytics.StartSessionAsync());
+            yield return Until(() => ProtokitePlaytest.PlaytestSessionId == "pk-1", "The launch's session starts");
+
+            _now = _now.AddMinutes(9);
+            yield return Frames();
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen, "Not before its time");
+
+            _now = _now.AddMinutes(1);
+            yield return Frames();
+            Assert.IsTrue(ProtokitePlaytest.IsFeedbackFormOpen, "Opened by the playtest, with no key pressed");
+            Assert.IsNull(ProtokitePlaytest.SessionEndedScreenForTesting, "Not until the form closes");
+            Assert.AreEqual("pk-1", ProtokitePlaytest.PlaytestSessionId, "The session stays open for the form's answers");
+            Assert.AreEqual(1f, Time.timeScale, "The form pauses only by its own setting, which is off");
+
+            ProtokitePlaytest.CloseFeedbackForm();
+            yield return Frames();
+            VisualElement screen = ProtokitePlaytest.SessionEndedScreenForTesting;
+            Assert.IsNotNull(screen, "Closed without sending, the session ends all the same");
+            CollectionAssert.AreEqual(new[] { "Thanks for playing", "This session has ended." }, screen.Query<Label>().ToList().ConvertAll(label => label.text));
+            Assert.IsNull(screen.Q<Button>(), "Nothing closes it but closing the game");
+            Assert.AreEqual(0f, Time.timeScale, "The game is paused under it, whatever the form's setting");
+            yield return Until(() => _flock.Transport.CountTo(EndRoute) == 1, "The session's end is sent");
+            Assert.IsNull(ProtokitePlaytest.PlaytestSessionId);
+
+            ProtokitePlaytest.FormKeyWatcherForTesting?.Heard(EventType.KeyDown, KeyCode.F9);
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen, "The form key does nothing under the screen");
+            Assert.IsFalse(ProtokitePlaytest.OpenFeedbackForm());
+            Assert.IsFalse(ProtokitePlaytest.AskForPlaytestConsent(), "And no question is put over it");
+            _now = _now.AddHours(1);
+            yield return Frames();
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen, "Once a launch");
+            Assert.AreSame(screen, ProtokitePlaytest.SessionEndedScreenForTesting);
+        }
+
+        [UnityTest]
+        public IEnumerator AFormThePlayerHasOpenWhenTheLengthRunsOutIsTheirsToFinishAndIsNotOpenedAgain()
+        {
+            SetASessionLength(10f);
+            yield return ThePlaytestLoads();
+            Assert.IsTrue(ProtokitePlaytest.OpenFeedbackForm());
+            ProtokitePlaytestFormView theirs = ProtokitePlaytest.FeedbackFormForTesting;
+
+            _now = _now.AddMinutes(10);
+            yield return Frames();
+            Assert.AreSame(theirs, ProtokitePlaytest.FeedbackFormForTesting, "Left as the player has it");
+            Assert.IsNull(ProtokitePlaytest.SessionEndedScreenForTesting);
+
+            ProtokitePlaytest.CloseFeedbackForm();
+            yield return Frames();
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen, "Not put in front of them a second time");
+            Assert.IsNotNull(ProtokitePlaytest.SessionEndedScreenForTesting);
+        }
+
+        [UnityTest]
+        public IEnumerator AQuestionOnScreenWhenTheLengthRunsOutIsAnsweredBeforeTheFormOpens()
+        {
+            SetASessionLength(10f);
+            yield return ThePlaytestLoads();
+            Assert.IsTrue(ProtokitePlaytest.AskForPlaytestConsent(), "Precondition: the game puts the question again");
+
+            _now = _now.AddMinutes(10);
+            yield return Frames();
+            Assert.IsTrue(ProtokitePlaytest.IsConsentQuestionOpen, "One panel at a time");
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen);
+            Assert.IsNull(ProtokitePlaytest.SessionEndedScreenForTesting);
+
+            Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+            yield return Frames();
+            Assert.IsTrue(ProtokitePlaytest.IsFeedbackFormOpen, "The form waited for the answer, and opens whatever it is");
+        }
+
+        [UnityTest]
+        public IEnumerator WithNoFormTheSessionEndedScreenShowsAsTheLengthRunsOutAndANewLaunchIsNotLeftPaused()
+        {
+            SetASessionLength(10f);
+            yield return ThePlaytestLoads(withForm: false);
+
+            _now = _now.AddMinutes(10);
+            yield return Frames();
+            Assert.IsNotNull(ProtokitePlaytest.SessionEndedScreenForTesting);
+            Assert.AreEqual(0f, Time.timeScale);
+
+            // A second Play with domain reload off.
+            ProtokitePlaytest.ResetForNewLaunch();
+            Assert.IsNull(ProtokitePlaytest.SessionEndedScreenForTesting);
+            Assert.AreEqual(1f, Time.timeScale, "Only the screen's own pause is undone, as the form's");
+            Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut);
+        }
+
+        // The session timer on screen
+
+        [UnityTest]
+        public IEnumerator TheSessionTimerShowsTheTimeLeftFromTheCountsStartStaysOverTheFormAndGoesAsTheTimeIsUp()
+        {
+            SetASessionLength(5f);
+            yield return Frames();
+            Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting, "Not before the count starts");
+            yield return ThePlaytestLoads();
+            yield return Frames();
+            ProtokitePlaytestSessionTimer timer = ProtokitePlaytest.SessionTimerForTesting;
+            Assert.IsNotNull(timer, "Shown by default from the count's start");
+            Assert.AreEqual("5:00", timer.Digits.text);
+            Assert.IsTrue(timer.IsShown);
+            Assert.IsNull(ProtokitePlaytest.SessionTimerKeyWatcherForTesting, "No hide key by default, so none is listened for");
+            // The default place, size and opacity: the top centre, the feedback form title's size, solid.
+            Rect screen = timer.Root.worldBound;
+            Rect digits = timer.Digits.worldBound;
+            Assert.AreEqual(screen.center.x, digits.center.x, 2f, "Centred");
+            Assert.Less(digits.yMin - screen.yMin, 20f, "At the top");
+            Assert.AreEqual(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Medium), timer.Digits.resolvedStyle.fontSize);
+            Assert.AreEqual(1f, timer.Root.resolvedStyle.opacity);
+
+            _now = _now.AddSeconds(1);
+            yield return Frames();
+            Assert.AreEqual("4:59", timer.Digits.text);
+
+            Assert.IsTrue(ProtokitePlaytest.OpenFeedbackForm(), "The player opens the form");
+            _now = _now.AddSeconds(60);
+            yield return Frames();
+            Assert.AreSame(timer, ProtokitePlaytest.SessionTimerForTesting, "Still counting while the player's form is open");
+            Assert.AreEqual("3:59", timer.Digits.text);
+            Assert.Less(timer.SortingOrder, ProtokitePlaytestPanel.SortingOrder, "Under the playtest's panels, so it never covers them");
+            ProtokitePlaytest.CloseFeedbackForm();
+
+            _now = _now.AddSeconds(238.5);
+            yield return Frames();
+            Assert.AreEqual("0:01", timer.Digits.text, "Rounded up to the whole second");
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen);
+
+            _now = _now.AddSeconds(0.5);
+            yield return Frames();
+            Assert.IsTrue(ProtokitePlaytest.IsFeedbackFormOpen, "The time is up");
+            Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting, "The timer goes as the form opens");
+            Assert.IsNull(timer.Root.panel, "Taken off the screen");
+            ProtokitePlaytest.CloseFeedbackForm();
+            yield return Frames();
+            Assert.IsNotNull(ProtokitePlaytest.SessionEndedScreenForTesting);
+            Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting, "And not back over the session-ended screen");
+        }
+
+        [UnityTest]
+        public IEnumerator TheSessionTimerTakesNoPressAndNoFocusLeavesTheCursorAndThePauseAsTheyAreAndCountsOverAPausedGame()
+        {
+            SetASessionLength(10f);
+            bool cursorVisibleBefore = Cursor.visible;
+            try
+            {
+                Cursor.visible = false;
+                bool cursorVisible = Cursor.visible;
+                yield return ThePlaytestLoads();
+                yield return Frames();
+                ProtokitePlaytestSessionTimer timer = ProtokitePlaytest.SessionTimerForTesting;
+                Assert.IsNotNull(timer);
+                Assert.IsNull(timer.Root.panel.Pick(timer.Digits.worldBound.center), "A press on the digits goes through to the game");
+                Assert.IsFalse(timer.Root.focusable || timer.Digits.focusable, "Nothing in it takes focus");
+                Assert.IsNull(timer.Root.panel.focusController.focusedElement);
+                Assert.AreEqual(cursorVisible, Cursor.visible, "The cursor is left as the game has it");
+
+                Time.timeScale = 0f;
+                _now = _now.AddMinutes(1);
+                yield return Frames();
+                Assert.AreEqual("9:00", timer.Digits.text, "Counted over a paused game");
+                Assert.AreEqual(0f, Time.timeScale, "The pause stays the game's");
+                Time.timeScale = 1f;
+            }
+            finally
+            {
+                Cursor.visible = cursorVisibleBefore;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TheSessionTimerSitsWhereTheSettingsPutItAtTheSizeAndOpacityTheyGive()
+        {
+            SetASessionLength(75f);
+            _settings.SessionTimerPosition = ProtokitePlaytestSessionTimerPosition.BottomRight;
+            _settings.SessionTimerSize = ProtokitePlaytestSessionTimerSize.Large;
+            _settings.SessionTimerOpacity = 0.5f;
+            yield return ThePlaytestLoads();
+            yield return Frames();
+            ProtokitePlaytestSessionTimer timer = ProtokitePlaytest.SessionTimerForTesting;
+            Assert.IsNotNull(timer);
+            Assert.AreEqual("75:00", timer.Digits.text, "Minutes run past 59");
+            Rect screen = timer.Root.worldBound;
+            Rect digits = timer.Digits.worldBound;
+            Assert.Less(screen.xMax - digits.xMax, 20f, "At the right");
+            Assert.Greater(digits.xMin - screen.xMin, screen.width / 2f);
+            Assert.Less(screen.yMax - digits.yMax, 20f, "At the bottom");
+            Assert.AreEqual(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Large), timer.Digits.resolvedStyle.fontSize);
+            Assert.AreEqual(0.5f, timer.Root.resolvedStyle.opacity, 0.001f);
+        }
+
+        [UnityTest]
+        public IEnumerator TheHideKeyHidesTheSessionTimerAndShowsItAgainForTheRestOfTheLaunch()
+        {
+            SetASessionLength(10f);
+            _settings.SessionTimerHideKey = KeyCode.F8;
+            yield return ThePlaytestLoads();
+            yield return Frames();
+            ProtokitePlaytestSessionTimer timer = ProtokitePlaytest.SessionTimerForTesting;
+            ProtokitePlaytestFormKeyWatcher hideKey = ProtokitePlaytest.SessionTimerKeyWatcherForTesting;
+            Assert.IsNotNull(timer);
+            Assert.IsNotNull(hideKey, "Listened for while the timer counts");
+            Assert.IsTrue(timer.IsShown);
+
+            hideKey.Heard(EventType.KeyDown, KeyCode.F8);
+            Assert.IsFalse(timer.IsShown, "Hidden");
+            hideKey.Heard(EventType.KeyDown, KeyCode.F8);
+            Assert.IsFalse(timer.IsShown, "A held key is one press");
+            hideKey.Heard(EventType.KeyUp, KeyCode.F8);
+            _now = _now.AddMinutes(1);
+            yield return Frames();
+            Assert.IsFalse(timer.IsShown, "Stays hidden");
+            Assert.AreEqual("9:00", timer.Digits.text, "And still counts");
+            Assert.IsFalse(ProtokitePlaytest.IsFeedbackFormOpen, "The hide key is not the form key");
+
+            hideKey.Heard(EventType.KeyDown, KeyCode.F8);
+            Assert.IsTrue(timer.IsShown, "Shown again");
+            hideKey.Heard(EventType.KeyUp, KeyCode.F8);
+            hideKey.Heard(EventType.KeyDown, KeyCode.F8);
+            Assert.IsFalse(timer.IsShown);
+
+            // A second Play with domain reload off: nothing hidden or listened for is kept.
+            ProtokitePlaytest.ResetForNewLaunch();
+            Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting);
+            Assert.IsNull(ProtokitePlaytest.SessionTimerKeyWatcherForTesting);
+            yield return null;
+            Assert.IsNull(timer.Root.panel, "Taken off the screen");
+        }
+
+        [UnityTest]
+        public IEnumerator WithNoSessionLengthOrShowSessionTimerOffNoTimerShowsAndNoHideKeyIsListenedFor()
+        {
+            SetASessionLength(0f);
+            _settings.SessionTimerHideKey = KeyCode.F8;
+            yield return ThePlaytestLoads();
+            yield return Frames();
+            Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting, "No length, no timer");
+            Assert.IsNull(ProtokitePlaytest.SessionTimerKeyWatcherForTesting);
+
+            // A second Play with domain reload off, with the timer switched off.
+            ProtokitePlaytest.ResetForNewLaunch();
+            _settings.SessionLengthMinutes = 10f;
+            _settings.ShowSessionTimer = false;
+            ProtokitePlaytestDriver.StartWithTheGame();
+            yield return Until(() => ProtokitePlaytest.Status == ProtokitePlaytestStatus.Ready, "The playtest loads again");
+            yield return Frames();
+            Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting, "Show Session Timer off");
+            Assert.IsNull(ProtokitePlaytest.SessionTimerKeyWatcherForTesting, "Nothing to hide, so no key to hear");
+            _now = _now.AddMinutes(10);
+            yield return Frames();
+            Assert.IsTrue(ProtokitePlaytest.IsFeedbackFormOpen, "The length runs out all the same");
         }
     }
 }

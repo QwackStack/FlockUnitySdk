@@ -85,7 +85,12 @@ namespace Protokite.Playtest
         private static ProtokitePlaytestConsentChoice SavedConsent()
         {
             if (!_savedConsent.HasValue)
-                _savedConsent = new ProtokitePlaytestConsentFile(ConsentFilePath).Read();
+            {
+                // Asked on every launch (a machine many players share), the answer the last player saved is not this player's.
+                _savedConsent = AsksOnEveryLaunch(ProtokitePlaytestSettings.Load())
+                    ? ProtokitePlaytestConsentChoice.NotAnswered
+                    : new ProtokitePlaytestConsentFile(ConsentFilePath).Read();
+            }
             return _savedConsent.Value;
         }
 
@@ -101,6 +106,10 @@ namespace Protokite.Playtest
         }
 
         private static bool AsksThePlayer(ProtokitePlaytestSettings settings) => settings == null || settings.AskThePlayerForPlaytestConsent;
+
+        // Only in a build that asks at all: with the question off, an answer already given still counts.
+        private static bool AsksOnEveryLaunch(ProtokitePlaytestSettings settings)
+            => settings != null && settings.AskThePlayerForPlaytestConsent && settings.AskForPlaytestConsentOnEveryLaunch;
 
         // The playtest's config is this build's and the playtest still collects: the question has something to be about.
         private static bool PlaytestIsLoaded(ProtokitePlaytestStatus status)
@@ -149,7 +158,8 @@ namespace Protokite.Playtest
             if (_consentPanel == null)
             {
                 // One panel at a time: the question opens once the feedback form closes, so neither puts back a cursor the other freed.
-                if (_formPanel != null)
+                // And never over the session-ended screen.
+                if (_formPanel != null || _sessionEndedForTheLaunch)
                     return;
                 if (!ProtokitePlaytestPanel.CanBeDrawn)
                 {
@@ -163,7 +173,8 @@ namespace Protokite.Playtest
             _questionOnScreen = wanted;
             if (wanted == PlaytestQuestion.Consent)
             {
-                panel.Show(ProtokitePlaytestConsentQuestionView.Build(panel, choice => SetPlaytestConsent(choice), WarnThatTheGameHoldsTheCursorLocked));
+                panel.Show(ProtokitePlaytestConsentQuestionView.Build(panel, choice => SetPlaytestConsent(choice), WarnThatTheGameHoldsTheCursorLocked,
+                    AsksOnEveryLaunch(ProtokitePlaytestSettings.Load())));
                 Debug.Log(LogPrefix + "The playtest's consent question is on screen; nothing is collected until the player answers it.");
             }
             else

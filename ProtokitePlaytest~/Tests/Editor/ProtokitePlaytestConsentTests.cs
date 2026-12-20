@@ -115,6 +115,23 @@ namespace Protokite.Playtest.Tests
             StringAssert.Contains("Frame rate, memory and the levels you load", whatIsCollected, "Says what play data is");
         }
 
+        [Test]
+        public void AskedOnEveryLaunchThePopUpSaysTheAnswerIsAskedAgainRatherThanSaved()
+        {
+            ProtokitePlaytestConsentQuestionView.Collected[] saved = ProtokitePlaytestConsentQuestionView.WhatIsCollectedWhen(false);
+            ProtokitePlaytestConsentQuestionView.Collected[] askedAgain = ProtokitePlaytestConsentQuestionView.WhatIsCollectedWhen(true);
+            int last = saved.Length - 1;
+            Assert.AreEqual("Saved on this device for next time.", saved[last].Explanation, "As every earlier version said it");
+            Assert.AreEqual("Your answer", askedAgain[last].Title);
+            Assert.AreEqual("Asked again every time the game starts.", askedAgain[last].Explanation, "The answer is not read at the next launch, so the pop-up does not say it is kept for it");
+            Assert.AreEqual(saved.Length, askedAgain.Length);
+            for (int row = 0; row < last; row++)
+            {
+                Assert.AreEqual(saved[row].Title, askedAgain[row].Title);
+                Assert.AreEqual(saved[row].Explanation, askedAgain[row].Explanation, "Every other row reads the same");
+            }
+        }
+
         // The file
 
         [Test]
@@ -253,6 +270,34 @@ namespace Protokite.Playtest.Tests
                 Assert.AreEqual(ProtokitePlaytestConsentChoice.Nothing, ProtokitePlaytest.PlaytestConsent);
                 Assert.AreEqual(ProtokitePlaytestStatus.PlayerRefusedPlaytest, ProtokitePlaytest.Status, "The setting decides whether the question is put, never whether an answer counts");
             }
+        }
+
+        [Test]
+        public void AskedOnEveryLaunchTheSavedAnswerIsNotReadAndAnAnswerHoldsForItsLaunch()
+        {
+            _settings.Settings.AskForPlaytestConsentOnEveryLaunch = true;
+            Assert.IsTrue(new ProtokitePlaytestConsentFile(_settings.ConsentFilePath).Save(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+            using (FlockWithConfig())
+            {
+                Assert.AreEqual(ProtokitePlaytestConsentChoice.NotAnswered, ProtokitePlaytest.PlayersConsentAnswer, "The last player's answer is not this player's");
+                Assert.AreEqual(ProtokitePlaytestStatus.WaitingForPlayerConsent, ProtokitePlaytest.Status);
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+                ProtokitePlaytest.Refresh();
+                Assert.AreEqual(ProtokitePlaytestStatus.PlayerRefusedPlaytest, ProtokitePlaytest.Status, "Their own answer holds for the launch");
+            }
+            ProtokitePlaytest.ResetForNewLaunch();
+            using (FlockWithConfig())
+                Assert.AreEqual(ProtokitePlaytestStatus.WaitingForPlayerConsent, ProtokitePlaytest.Status, "The next launch asks again");
+        }
+
+        [Test]
+        public void AskingOnEveryLaunchChangesNothingInABuildThatDoesNotAsk()
+        {
+            _settings.Settings.AskForPlaytestConsentOnEveryLaunch = true;
+            _settings.Settings.AskThePlayerForPlaytestConsent = false;
+            Assert.IsTrue(new ProtokitePlaytestConsentFile(_settings.ConsentFilePath).Save(ProtokitePlaytestConsentChoice.Nothing));
+            using (FlockWithConfig())
+                Assert.AreEqual(ProtokitePlaytestStatus.PlayerRefusedPlaytest, ProtokitePlaytest.Status, "An answer already given still counts, as the question is never put");
         }
 
         [Test]

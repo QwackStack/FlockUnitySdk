@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 It is released with the Flock SDK, at the Flock SDK's version.
 
+## [1.108.0]
+
+### Added
+- **Session Length Minutes**, a playtest setting, 0 (off) by default, for an event booth or any playtest of a fixed length.
+  Above 0, that many minutes after the playtest has loaded and the player has answered the consent question (whatever the
+  answer), the feedback form opens by itself if the playtest publishes one; a form the player already has open is left as it
+  is. When the form closes, sent or not, the open session is ended with the playtest's own end (the recording stops and
+  uploads, then the end is sent) and a screen reading "Thanks for playing" and "This session has ended." covers the game, which
+  is paused under it whatever Pause The Game While The Form Is Open says. The screen has nothing to press and stays until the
+  game is closed; the form key opens nothing under it, and the launch starts no other session. The minutes are real time (a
+  pause, the time scale and scene changes do not slow them), counted by the playtest itself, once a launch. With no published
+  form the session ends as the minutes run out.
+- **A session timer the player sees**: while Session Length Minutes counts, the time left shows over the game as minutes and
+  seconds (`M:SS`, Western digits, rounded up to the whole second, so five minutes start at 5:00 and minutes run past 59 as
+  75:00), in the panels' light text colour with a dark shadow, no box and no words; it goes as the time is up and the form
+  opens. It takes no press, key or focus, leaves the cursor and the pause as the game has them, counts on over a paused game
+  and sits under the playtest's own panels. Where nothing can be drawn (batch mode) nothing is. Five playtest settings beside
+  Session Length Minutes, read as the count starts: **Show Session Timer** (on), **Session Timer Position** (Top Center; also
+  Top Left, Top Right, Bottom Left, Bottom Center, Bottom Right, a fixed margin in from the edges), **Session Timer Size**
+  (Medium, the feedback form title's size; also Small and Large), **Session Timer Opacity** (1; down to 0.2) and **Session
+  Timer Hide Key** (None; a key that hides the timer and shows it again for the rest of the launch, set with Detect Key as the
+  form key is, and heard the same way; nothing is saved).
+- **Ask For Playtest Consent On Every Launch**, a playtest setting, off by default, for a machine many players share. On, the
+  answer saved on the machine is not read when the game starts, so every launch puts the consent question and its answer holds
+  for that launch only; the "What's collected?" pop-up then says of the answer "Asked again every time the game starts." in
+  place of "Saved on this device for next time." It changes nothing while Ask The Player For Playtest Consent is off.
+
 ## [1.107.0]
 
 ### Added

@@ -63,6 +63,7 @@ namespace Protokite.Playtest.Tests
             ProtokitePlaytest.RecordingsFolderForTesting = null;
             ProtokitePlaytest.VideoEncoderForTesting = null;
             ProtokitePlaytest.VideoFrameSourceForTesting = null;
+            ProtokitePlaytest.ClockForTesting = null;
             _settings.Dispose();
             FlockHttpClient.Configure(TimeSpan.FromSeconds(30));
             Assert.IsTrue(passEnded, "The finishing pass ended before its folder is deleted");
@@ -904,6 +905,209 @@ namespace Protokite.Playtest.Tests
                 while (Time.realtimeSinceStartup < until)
                     yield return null;
                 Assert.AreEqual(sentWhileWaiting, transport.CountTo(EndRoute), "Once quitting gives up, its retries stop");
+            }
+        }
+
+        // Session Length Minutes. Nothing is drawn outside Play Mode, so no form opens here and the end follows the length at once.
+
+        private DateTime _now;
+
+        // The length is counted on the clock the waiting forms use, which a test sets.
+        private void UseATestClock()
+        {
+            _now = new DateTime(2026, 12, 25, 10, 0, 0, DateTimeKind.Utc);
+            ProtokitePlaytest.ClockForTesting = () => _now;
+        }
+
+        [UnityTest]
+        public IEnumerator WithNoSessionLengthNothingEndsTheSession()
+        {
+            UseATestClock();
+            using (FlockTestClient flock = FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1")))))
+            {
+                StartAFlockSession(flock);
+                yield return TheStartSettles();
+
+                _now = _now.AddDays(1);
+                yield return ForAWhile(0.3f);
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "0 counts nothing");
+                Assert.AreEqual("pk-1", ProtokitePlaytest.PlaytestSessionId);
+                Assert.AreEqual(0, flock.Transport.CountTo(EndRoute));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TheSessionIsEndedOnceWhenItsLengthRunsOutAndTheLaunchStartsNoOther()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            using (FlockTestClient flock = FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1")))))
+            {
+                StartAFlockSession(flock);
+                yield return TheStartSettles();
+
+                _now = _now.AddMinutes(9);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Not before its time");
+                Assert.AreEqual("pk-1", ProtokitePlaytest.PlaytestSessionId);
+
+                _now = _now.AddMinutes(1);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut);
+                Assert.IsNull(ProtokitePlaytest.PlaytestSessionId, "Ended by the playtest's own end call");
+                float until = Time.realtimeSinceStartup + 5f;
+                while (flock.Transport.CountTo(EndRoute) == 0 && Time.realtimeSinceStartup < until)
+                    yield return null;
+                StringAssert.Contains("/pk-1/end", flock.Transport.LastTo(EndRoute).Url);
+
+                LogAssert.Expect(LogType.Warning, new Regex("No Protokite session was started: Session Length Minutes .* has run out"));
+                Assert.IsFalse(ProtokitePlaytest.StartPlaytestSession(), "The launch's session time is used up");
+                _now = _now.AddHours(1);
+                yield return ForAWhile(0.3f);
+                Assert.AreEqual(1, flock.Transport.CountTo(EndRoute), "Ended once");
+                // The end's address holds the start's, so the starts are what is left.
+                Assert.AreEqual(1, flock.Transport.CountTo(StartRoute) - flock.Transport.CountTo(EndRoute), "And no other session started");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ASessionNotStartedWhenTheLengthRunsOutNeverStarts()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            using (FlockTestClient flock = FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1")))))
+            {
+                ProtokitePlaytest.Refresh();
+                ProtokitePlaytest.Refresh();
+                Assert.AreEqual(ProtokitePlaytestStatus.Ready, ProtokitePlaytest.Status, "Precondition: loaded, with no Flock session on the server yet");
+                _now = _now.AddMinutes(10);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut, "Counted from the playtest being ready, not from the session");
+
+                StartAFlockSession(flock);
+                yield return ForAWhile(0.3f);
+                Assert.AreEqual(0, flock.Transport.CountTo(StartRoute), "The player has been thanked: nothing starts under the session-ended screen");
+            }
+        }
+
+        [Test]
+        public void TheSessionLengthCountsFromThePlayersAnswerWhateverItIs()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            _settings.Settings.AskThePlayerForPlaytestConsent = true;
+            using (FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1")))))
+            {
+                ProtokitePlaytest.Refresh();
+                ProtokitePlaytest.Refresh();
+                Assert.AreEqual(ProtokitePlaytestStatus.WaitingForPlayerConsent, ProtokitePlaytest.Status, "Precondition: the question waits for its answer");
+                _now = _now.AddMinutes(30);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Nothing is counted while the question waits");
+
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+                _now = _now.AddMinutes(9);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut);
+                _now = _now.AddMinutes(1);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut, "Counted for a player who answered not now as well");
+            }
+        }
+
+        // The session timer: the time left of Session Length Minutes on screen. Drawn in Play Mode only (the panel tests).
+
+        [Test]
+        public void TheSessionTimerReadsTheMinutesAndSecondsLeftRoundedUpToTheWholeSecond()
+        {
+            Assert.AreEqual("5:00", ProtokitePlaytest.SessionTimerText(TimeSpan.FromMinutes(5)), "Five minutes start at 5:00");
+            Assert.AreEqual("5:00", ProtokitePlaytest.SessionTimerText(TimeSpan.FromSeconds(299.2)));
+            Assert.AreEqual("4:59", ProtokitePlaytest.SessionTimerText(TimeSpan.FromSeconds(299)));
+            Assert.AreEqual("1:01", ProtokitePlaytest.SessionTimerText(TimeSpan.FromSeconds(60.5)));
+            Assert.AreEqual("0:09", ProtokitePlaytest.SessionTimerText(TimeSpan.FromSeconds(9)));
+            Assert.AreEqual("0:01", ProtokitePlaytest.SessionTimerText(TimeSpan.FromMilliseconds(1)), "The last moment still reads a second");
+            Assert.AreEqual("75:00", ProtokitePlaytest.SessionTimerText(TimeSpan.FromMinutes(75)), "Minutes run past 59");
+            System.Globalization.CultureInfo before = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("ar-SA");
+                Assert.AreEqual("12:34", ProtokitePlaytest.SessionTimerText(new TimeSpan(0, 12, 34)), "Western digits whatever the machine's language");
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = before;
+            }
+        }
+
+        [Test]
+        public void TheFiveSessionTimerSettingsSitBesideSessionLengthEachWithItsDefaultAndAOneLineTooltip()
+        {
+            ProtokitePlaytestSettings settings = ScriptableObject.CreateInstance<ProtokitePlaytestSettings>();
+            try
+            {
+                Assert.IsTrue(settings.ShowSessionTimer, "Shown by default");
+                Assert.AreEqual(ProtokitePlaytestSessionTimerPosition.TopCenter, settings.SessionTimerPosition);
+                Assert.AreEqual(ProtokitePlaytestSessionTimerSize.Medium, settings.SessionTimerSize);
+                Assert.AreEqual(1f, settings.SessionTimerOpacity);
+                Assert.AreEqual(KeyCode.None, settings.SessionTimerHideKey, "No key by default");
+                settings.SessionTimerOpacity = 0f;
+                Assert.AreEqual(0.2f, settings.SessionTimerOpacity, "Never fainter than 0.2");
+                settings.SessionTimerOpacity = 3f;
+                Assert.AreEqual(1f, settings.SessionTimerOpacity);
+
+                // In the order the Inspector draws them under Protokite > Playtest > Settings.
+                string[] beside = { "sessionLengthMinutes", "showSessionTimer", "sessionTimerPosition", "sessionTimerSize", "sessionTimerOpacity", "sessionTimerHideKey" };
+                System.Collections.Generic.List<string> drawn = new System.Collections.Generic.List<string>();
+                UnityEditor.SerializedProperty property = new UnityEditor.SerializedObject(settings).GetIterator();
+                for (bool enter = true; property.NextVisible(enter); enter = false)
+                    drawn.Add(property.name);
+                int at = drawn.IndexOf(beside[0]);
+                Assert.GreaterOrEqual(at, 0, "Session Length Minutes is drawn");
+                CollectionAssert.AreEqual(beside, drawn.GetRange(at, Math.Min(beside.Length, drawn.Count - at)));
+                for (int index = 1; index < beside.Length; index++)
+                {
+                    System.Reflection.FieldInfo field = typeof(ProtokitePlaytestSettings).GetField(beside[index], System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    TooltipAttribute tooltip = (TooltipAttribute)Attribute.GetCustomAttribute(field, typeof(TooltipAttribute));
+                    Assert.IsNotNull(tooltip, beside[index] + " has a tooltip");
+                    StringAssert.DoesNotContain("\n", tooltip.tooltip);
+                    Assert.LessOrEqual(tooltip.tooltip.Length, 120, beside[index] + "'s tooltip is one line");
+                }
+                UnityEngine.RangeAttribute range = (UnityEngine.RangeAttribute)Attribute.GetCustomAttribute(typeof(ProtokitePlaytestSettings).GetField("sessionTimerOpacity",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic), typeof(UnityEngine.RangeAttribute));
+                Assert.AreEqual(0.2f, range.min, "Opacity is a slider from 0.2");
+                Assert.AreEqual(1f, range.max);
+                Assert.IsNotNull(Attribute.GetCustomAttribute(typeof(ProtokitePlaytestSettings).GetField("sessionTimerHideKey",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic), typeof(ProtokitePlaytestKeyFieldAttribute)),
+                    "The hide key is set as the form key is, with Detect Key");
+
+                Assert.AreEqual(22f, ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Medium), "Medium is the feedback form title's size");
+                Assert.Less(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Small), 22f);
+                Assert.Greater(ProtokitePlaytestSessionTimer.FontSizeFor(ProtokitePlaytestSessionTimerSize.Large), 22f);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(settings);
+            }
+        }
+
+        [Test]
+        public void WhereNothingCanBeDrawnNoSessionTimerIsAndNoHideKeyIsListenedFor()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            _settings.Settings.SessionTimerHideKey = KeyCode.F8;
+            using (FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1")))))
+            {
+                ProtokitePlaytest.Refresh();
+                ProtokitePlaytest.Refresh();
+                Assert.AreEqual(ProtokitePlaytestStatus.Ready, ProtokitePlaytest.Status, "Precondition: the length counts");
+                _now = _now.AddMinutes(1);
+                ProtokitePlaytest.Refresh();
+                Assert.IsNull(ProtokitePlaytest.SessionTimerForTesting, "Outside Play Mode, as in batch mode, nothing is drawn");
+                Assert.IsNull(ProtokitePlaytest.SessionTimerKeyWatcherForTesting);
+                _now = _now.AddMinutes(9);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut, "The length runs out all the same");
             }
         }
 

@@ -66,11 +66,11 @@ namespace Protokite.Playtest
         /// <summary>Whether the feedback form is on screen now.</summary>
         public static bool IsFeedbackFormOpen => _formPanel != null;
 
-        /// <summary>Opens the feedback form over the game, with any answers left unsent this launch; false when there is none to open, one is open, the consent question is on screen, or nothing can be drawn. Main thread only.</summary>
+        /// <summary>Opens the feedback form over the game, with any answers left unsent this launch; false when there is none to open, one is open, the consent question is on screen, Session Length Minutes has ended the session, or nothing can be drawn. Main thread only.</summary>
         public static bool OpenFeedbackForm()
         {
             ProtokitePlaytestForm form = FeedbackForm;
-            if (form == null || _formPanel != null)
+            if (form == null || _formPanel != null || _sessionEndedForTheLaunch)
                 return false;
             if (_consentPanel != null)
             {
@@ -462,23 +462,26 @@ namespace Protokite.Playtest
     }
 
     /// <summary>
-    /// Hears the form key, also while a text field has focus (measured in players): through the Input Manager where the game has it,
-    /// and otherwise through Unity's immediate-mode GUI, which costs a game on the Input Manager 64 bytes a frame (measured). Alive
-    /// only while there is a form to open.
+    /// Hears the form key, or the session timer's hide key, also while a text field has focus (measured in players): through the Input
+    /// Manager where the game has it, and otherwise through Unity's immediate-mode GUI, which costs a game on the Input Manager 64 bytes
+    /// a frame (measured). Alive only while there is a form to open, or a timer to hide.
     /// </summary>
     [AddComponentMenu("")]
     internal sealed class ProtokitePlaytestFormKeyWatcher : MonoBehaviour
     {
         private bool _held;
+        private Action _pressed;
 
         internal KeyCode Key;
 
-        internal static ProtokitePlaytestFormKeyWatcher Begin(KeyCode key)
+        /// <summary>Starts hearing <paramref name="key"/>; each press does <paramref name="pressed"/>, the form key's open and close by default.</summary>
+        internal static ProtokitePlaytestFormKeyWatcher Begin(KeyCode key, string name = "Protokite Playtest Form Key", Action pressed = null)
         {
-            GameObject host = new GameObject("Protokite Playtest Form Key") { hideFlags = HideFlags.HideInHierarchy };
+            GameObject host = new GameObject(name) { hideFlags = HideFlags.HideInHierarchy };
             DontDestroyOnLoad(host);
             ProtokitePlaytestFormKeyWatcher watcher = host.AddComponent<ProtokitePlaytestFormKeyWatcher>();
             watcher.Key = key;
+            watcher._pressed = pressed ?? new Action(ProtokitePlaytest.HandleFeedbackFormKey);
             // No layout pass: nothing is drawn, only key presses are read.
             watcher.useGUILayout = false;
             return watcher;
@@ -488,7 +491,7 @@ namespace Protokite.Playtest
         private void Update()
         {
             if (Input.GetKeyDown(Key))
-                ProtokitePlaytest.HandleFeedbackFormKey();
+                _pressed();
         }
 #else
         private void OnGUI()
@@ -507,7 +510,7 @@ namespace Protokite.Playtest
             if (type == EventType.KeyDown && !_held)
             {
                 _held = true;
-                ProtokitePlaytest.HandleFeedbackFormKey();
+                _pressed();
             }
             else if (type == EventType.KeyUp)
             {

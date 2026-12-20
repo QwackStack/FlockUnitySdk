@@ -208,6 +208,30 @@ namespace Protokite.Playtest.Tests
         }
 
         [UnityTest]
+        public IEnumerator AskedOnEveryLaunchThePopUpSaysTheAnswerIsAskedAgain()
+        {
+            bool before = _settings.AskForPlaytestConsentOnEveryLaunch;
+            try
+            {
+                // A new launch with the setting on: the question is put again, built for it.
+                _settings.AskForPlaytestConsentOnEveryLaunch = true;
+                ProtokitePlaytest.ResetForNewLaunch();
+                yield return Until(() => ProtokitePlaytest.IsConsentQuestionOpen, "The question is put in the new launch");
+                yield return ReadTheQuestion();
+                Press(ButtonInPanel(ProtokitePlaytestConsentQuestionView.WhatIsCollectedLinkName));
+                yield return null;
+
+                string said = string.Join(" ", WhatIsCollectedOnScreen().Query<Label>().ToList().ConvertAll(label => label.text));
+                StringAssert.Contains("Asked again every time the game starts.", said);
+                StringAssert.DoesNotContain("Saved on this device for next time.", said);
+            }
+            finally
+            {
+                _settings.AskForPlaytestConsentOnEveryLaunch = before;
+            }
+        }
+
+        [UnityTest]
         public IEnumerator BackShutsThePopUpAndAnAnswerStraightAfterIsNotTaken()
         {
             yield return ReadTheQuestion();
