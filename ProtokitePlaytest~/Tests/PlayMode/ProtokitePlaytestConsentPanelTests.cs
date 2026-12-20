@@ -232,6 +232,24 @@ namespace Protokite.Playtest.Tests
         }
 
         [UnityTest]
+        public IEnumerator TheQuestionIsASquareCardOnTheGameAsItIsAndOnlyThePopUpDimsWhatIsUnderIt()
+        {
+            yield return ReadTheQuestion();
+            VisualElement card = ProtokitePlaytest.ConsentQuestionForTesting.parent;
+            Assert.AreEqual(413f, card.layout.width, 1f, "The card's width, in points at a 1280x720 screen");
+            Assert.AreEqual(19f, card.resolvedStyle.paddingLeft, 0.5f);
+            Assert.AreEqual(0f, card.resolvedStyle.borderTopLeftRadius, "Square corners");
+            Assert.AreEqual(new Color32(10, 13, 18, 245), (Color32)card.resolvedStyle.backgroundColor, "The card's colour");
+            Assert.AreEqual(0f, card.parent.resolvedStyle.backgroundColor.a, "The game around the question is not dimmed");
+
+            Press(ButtonInPanel(ProtokitePlaytestConsentQuestionView.WhatIsCollectedLinkName));
+            yield return null;
+            VisualElement popUpCard = WhatIsCollectedOnScreen().parent;
+            Assert.AreEqual(373f, popUpCard.layout.width, 1f, "The pop-up's card is the narrower one");
+            Assert.AreEqual(0.6f, popUpCard.parent.resolvedStyle.backgroundColor.a, 0.01f, "The question under the pop-up is dimmed");
+        }
+
+        [UnityTest]
         public IEnumerator BackShutsThePopUpAndAnAnswerStraightAfterIsNotTaken()
         {
             yield return ReadTheQuestion();
@@ -306,7 +324,7 @@ namespace Protokite.Playtest.Tests
             Assert.IsNotNull(logo, "The package carries the logo, so the question draws it");
             Assert.AreSame(logo, question[0], "It is the first thing on the question, above the heading");
             Assert.IsNotNull(logo.image, "With its image");
-            Assert.AreEqual(48f, logo.layout.width, 1.5f, "At its own size, give or take the panel's scaling");
+            Assert.AreEqual(32f, logo.layout.width, 1.5f, "At its own size, give or take the panel's scaling");
             Assert.AreEqual(question.layout.width / 2f, logo.layout.center.x, 1f, "Centred");
         }
 

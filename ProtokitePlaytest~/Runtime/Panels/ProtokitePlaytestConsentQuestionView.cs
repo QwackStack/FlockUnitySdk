@@ -117,18 +117,18 @@ namespace Protokite.Playtest
         {
             Image image = new Image { name = QwacksLogoName, image = logo, scaleMode = ScaleMode.ScaleToFit };
             image.pickingMode = PickingMode.Ignore;
-            image.style.width = 48;
-            image.style.height = 48;
+            image.style.width = 32;
+            image.style.height = 32;
             image.style.alignSelf = Align.Center;
-            image.style.marginBottom = 12;
+            image.style.marginBottom = 8;
             return image;
         }
 
         private static VisualElement BuildWhatIsCollected(Action back, bool askedOnEveryLaunch)
         {
             VisualElement view = new VisualElement { name = WhatIsCollectedName };
-            Label heading = ProtokitePlaytestPanel.Text(WhatIsCollectedHeading, 20, ProtokitePlaytestPanel.TextColour, bold: true);
-            heading.style.marginBottom = 14;
+            Label heading = ProtokitePlaytestPanel.Text(WhatIsCollectedHeading, 16.5f, ProtokitePlaytestPanel.TextColour, bold: true);
+            heading.style.marginBottom = 9;
             view.Add(heading);
             // Scrolled on a short screen, with Back below it always in sight; with no theme a scroll bar would draw unstyled.
             ScrollView parts = new ScrollView(ScrollViewMode.Vertical);
@@ -138,14 +138,14 @@ namespace Protokite.Playtest
             view.Add(parts);
             foreach (Collected part in WhatIsCollectedWhen(askedOnEveryLaunch))
             {
-                parts.Add(ProtokitePlaytestPanel.Text(part.Title, 14, ProtokitePlaytestPanel.TextColour, bold: true));
-                Label explanation = ProtokitePlaytestPanel.Text(part.Explanation, 12, ProtokitePlaytestPanel.HelpColour);
-                explanation.style.marginTop = 2;
-                explanation.style.marginBottom = 12;
+                parts.Add(ProtokitePlaytestPanel.Text(part.Title, 10.5f, ProtokitePlaytestPanel.TextColour, bold: true));
+                Label explanation = ProtokitePlaytestPanel.Text(part.Explanation, 9, ProtokitePlaytestPanel.HelpColour);
+                explanation.style.marginTop = 1;
+                explanation.style.marginBottom = 7;
                 parts.Add(explanation);
             }
             Button backButton = ProtokitePlaytestPanel.AnswerButton(BackName, "Back", null, _ => back());
-            backButton.style.marginTop = 6;
+            backButton.style.marginTop = 4;
             backButton.style.marginBottom = 0;
             view.Add(backButton);
             return view;
