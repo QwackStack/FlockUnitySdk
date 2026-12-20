@@ -171,17 +171,20 @@ namespace Protokite.Playtest
 
             ProtokitePlaytestPanel panel = _consentPanel;
             _questionOnScreen = wanted;
+            ProtokitePlaytestSettings settings = ProtokitePlaytestSettings.Load();
+            // Text Language always: the player's switch on the form changes the form alone.
+            ProtokitePlaytestTextLanguage language = LanguageToDraw(TextLanguageOf(settings), panel.DrawsJoinedArabic);
             if (wanted == PlaytestQuestion.Consent)
             {
                 panel.Show(ProtokitePlaytestConsentQuestionView.Build(panel, choice => SetPlaytestConsent(choice), WarnThatTheGameHoldsTheCursorLocked,
-                    AsksOnEveryLaunch(ProtokitePlaytestSettings.Load())));
+                    AsksOnEveryLaunch(settings), language));
                 Debug.Log(LogPrefix + "The playtest's consent question is on screen; nothing is collected until the player answers it.");
             }
             else
             {
-                int megabytesAMinute = ProtokitePlaytestUploadNetwork.MegabytesAMinute(ProtokitePlaytestVideoSettings.From(ProtokitePlaytestSettings.Load()).BitrateKbps);
+                int megabytesAMinute = ProtokitePlaytestUploadNetwork.MegabytesAMinute(ProtokitePlaytestVideoSettings.From(settings).BitrateKbps);
                 panel.Show(ProtokitePlaytestUploadNetworkQuestionView.Build(choice => SetPlaytestUploadNetwork(choice), megabytesAMinute,
-                    () => panel.TheGameKeepsTheCursorLocked, WarnThatTheGameHoldsTheCursorLocked));
+                    () => panel.TheGameKeepsTheCursorLocked, WarnThatTheGameHoldsTheCursorLocked, language));
                 Debug.Log(LogPrefix + "The playtest asks the player which networks recordings may upload on; the screen is recorded meanwhile, and the Protokite session starts once they answer.");
             }
         }

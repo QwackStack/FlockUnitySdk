@@ -569,6 +569,26 @@ Forms waiting to be sent are kept in `ProtokitePlaytest/FeedbackForms` under the
 with no API key in them. In the editor, **Open Feedback Form** in **Protokite > Playtest > Setup Checks And Test Video** opens it
 in Play Mode.
 
+## The panels' language
+
+**Text Language** in **Protokite > Playtest > Settings**, English by default, is the language the consent question, its
+"What's collected?" pop-up, the feedback form's own words, the session-ended screen and, on a phone, the question about which
+networks recordings upload on start in at every launch, whatever the machine's language. Arabic is laid out right to left, in the
+Noto Naskh Arabic UI font the package carries (under the SIL Open Font License, beside it in `Runtime/Resources/`). What you
+wrote yourself, the form's title, questions and options, is drawn as you wrote it, and the session timer keeps Western digits. `FindProblems` says each problem in Text Language too, Arabic included where
+Unity cannot join Arabic letters: the English fallback below covers the playtest's own panels only, and your own interface
+draws those messages, in its own way.
+
+The feedback form has a switch at the end of its title row naming the other language in its own letters (English or
+العربية): pressing it draws the form again in that language, every answer and problem kept, for the rest of the launch. It is
+never saved; the session-ended screen follows it, and the consent and upload-network questions keep Text Language.
+
+Unity joins Arabic letters only on **Unity 6.1 or newer** with **Project Settings > UI Toolkit > Enable Advanced Text** on.
+Elsewhere the panels are drawn in English, the form has no switch, and the Console warns once a launch:
+`Text Language is Arabic, but the playtest's panels are drawn in English: …`. Turning the setting on makes Unity carry its
+text-shaping data (about 0.4 MB in a Windows build) in builds; text you draw yourself is unchanged unless it asks for Unity's advanced text
+generator.
+
 ## Sessions
 
 A Protokite session is a stretch of play, as it shows on the playtest's **Sessions** page in Protokite. By default each launch
@@ -593,6 +613,7 @@ on the main thread:
 | `StartVideoRecording()` | Starts recording the screen; it may start before the session and then goes to the next one started. True when it started, or starts within a few frames (while the recordings earlier launches left are gone through, or a test video gives way; a failure then is in the Console). False when the playtest is not ready, does not turn video on, or the player's answer does not allow the screen; when one is recording or about to start; when a session is ending; when the last recording is still being written or uploaded; or when there is no room on disk |
 | `StopVideoRecording()` | Stops the recording; it uploads once its file is finished. False, with nothing logged, when none is recording |
 | `EndPlaytestSession(ended)` | Ends the session: a recording still running stops, is uploaded to this session, and the end goes once the upload has an answer. `ended(bool endedOk, string whyNot)` hears how it went. False when none is open, one is still starting, or one is already ending |
+| `StartSessionTimer()` | Starts counting **Session Length Minutes** with **Start Session Timer Automatically** off: at once if the playtest has loaded and the player has answered the consent question, otherwise as soon as both are true. False when Session Length Minutes is not above 0, it is already counting, or it has already run out this launch (the session then ends once the feedback form closes, if it has not already); the next launch counts again |
 | `PlaytestSessionChanged` | An event, raised on the main thread with `(string sessionId, bool started)`: `true` once Protokite has started a session (`PlaytestSessionId` is set), `false` as a session's end is sent (whether Protokite took it is `ended`'s to say). Not raised for a start that failed, or while the game quits; a handler that throws is logged |
 
 The start and end calls say in the Console why they returned false. One session and one recording run at a time, and a launch may hold
@@ -632,7 +653,8 @@ then, and `ended` still hears how it went.
 | Setting | Default | |
 |---|---|---|
 | Start Session And Recording Automatically | on | The launch's first session and its recording start by themselves, and every session the game starts later gets a recording of its own. Off: neither starts until the game calls `StartPlaytestSession` and `StartVideoRecording` |
-| Session Length Minutes | 0 | 0: nothing ends a session but the game, or closing it. Above 0, once a launch: that many minutes after the playtest has loaded and the player has answered the consent question, whatever the answer, the feedback form opens if the playtest publishes one (one the player already has open is left as it is). When it closes, sent or not, the open session is ended as `EndPlaytestSession` ends it, and a screen reading "Thanks for playing" and "This session has ended." covers the paused game until it is closed: it has nothing to press, the form key opens nothing under it, and the launch starts no other session. Real time: a pause, the time scale and scene changes do not slow it |
+| Session Length Minutes | 0 | 0: nothing ends a session but the game, or closing it. Above 0, once a launch: that many minutes after the count starts (below), the feedback form opens if the playtest publishes one (one the player already has open is left as it is). When it closes, sent or not, the open session is ended as `EndPlaytestSession` ends it, and a screen reading "Thanks for playing" and "This session has ended." covers the paused game until it is closed: it has nothing to press, the form key opens nothing under it, and the launch starts no other session. Real time: a pause, the time scale and scene changes do not slow it |
+| Start Session Timer Automatically | on | Session Length Minutes counts from the moment the playtest has loaded and the player has answered the consent question, whatever the answer. Off: nothing counts until the game calls `StartSessionTimer()` (after a menu or a tutorial, say), and then from the call, or from the load and the answer if they come later |
 | Show Session Timer | on | While Session Length Minutes counts, the time left shows over the game as minutes and seconds (`M:SS`, rounded up to the whole second: five minutes start at 5:00, and minutes run past 59, as 75:00), in the panels' light text colour with a dark shadow. It goes as the time is up and the form opens. It takes no press, key or focus, leaves the cursor and the pause as your game has them, counts on over a paused game and sits under the playtest's own panels. Nothing shows without a session length, or where nothing can be drawn (batch mode). This and the four below are read as the count starts |
 | Session Timer Position | Top Center | Top Left, Top Center, Top Right, Bottom Left, Bottom Center or Bottom Right, a fixed margin in from the edges |
 | Session Timer Size | Medium | Small, Medium (the feedback form title's size) or Large |

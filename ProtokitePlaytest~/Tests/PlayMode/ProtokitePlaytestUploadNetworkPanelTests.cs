@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using Flock;
 using Flock.Http;
 using Flock.Tests.Support;
@@ -21,6 +22,8 @@ namespace Protokite.Playtest.Tests
             "{\"result\":{\"session_started_event\":\"session_started\",\"test_id\":\"asked\",\"flock_game_version_id\":\"test-gvid\",\"features\":{\"video_recording\":true},\"form\":null}}";
         private const string NetworkQuestionName = "protokite-upload-network-question";
         private const string ConsentQuestionName = "protokite-consent-question";
+        // A folder named here gets a screenshot of the question in Arabic, for a person to look at.
+        private static readonly string ScreenshotFolder = Environment.GetEnvironmentVariable("PROTOKITE_ARABIC_SCREENSHOTS");
 
         private ProtokitePlaytestSettings _settings;
         private bool _wasEnabled;
@@ -28,6 +31,7 @@ namespace Protokite.Playtest.Tests
         private bool _recordedOnAndroidBefore;
         private int _androidBitrateBefore;
         private int _windowsBitrateBefore;
+        private ProtokitePlaytestTextLanguage _oldLanguage;
         private string _folder;
         private ProtokitePlaytestConsentForPlayModeTests _answers;
         private FlockTestClient _flock;
@@ -54,6 +58,8 @@ namespace Protokite.Playtest.Tests
             _recordedOnAndroidBefore = _settings.RecordVideoOnAndroid;
             _androidBitrateBefore = _settings.AndroidVideoBitrateKbps;
             _windowsBitrateBefore = _settings.VideoBitrateKbps;
+            _oldLanguage = _settings.TextLanguage;
+            _settings.TextLanguage = ProtokitePlaytestTextLanguage.English;
             _settings.PlaytestingEnabled = true;
             _settings.ProtokiteApiUrl = "http://protokite.test";
             _settings.RecordVideoOnAndroid = true;
@@ -106,6 +112,7 @@ namespace Protokite.Playtest.Tests
                 _settings.RecordVideoOnAndroid = _recordedOnAndroidBefore;
                 _settings.AndroidVideoBitrateKbps = _androidBitrateBefore;
                 _settings.VideoBitrateKbps = _windowsBitrateBefore;
+                _settings.TextLanguage = _oldLanguage;
             }
             Assert.IsTrue(passEnded, "The finishing pass ended before its folder is deleted");
             try
@@ -126,6 +133,9 @@ namespace Protokite.Playtest.Tests
         }
 
         private static string QuestionOnScreen() => ProtokitePlaytest.ConsentQuestionForTesting?.name;
+
+        private static string Words(ProtokitePlaytestPanelText text, ProtokitePlaytestTextLanguage language = ProtokitePlaytestTextLanguage.English)
+            => ProtokitePlaytestPanelTexts.Get(text, language);
 
         private static IEnumerator Until(Func<bool> done, string what, float seconds = 5f)
         {
@@ -192,12 +202,12 @@ namespace Protokite.Playtest.Tests
             Assert.AreEqual(ProtokitePlaytestConsentChoice.VideoAndPlayData, ProtokitePlaytest.PlayersConsentAnswer, "The consent answer is saved at once");
 
             VisualElement question = ProtokitePlaytest.ConsentQuestionForTesting;
-            StringAssert.Contains(ProtokitePlaytestUploadNetworkQuestionView.Heading, question.Q<Label>().text);
+            StringAssert.Contains(Words(ProtokitePlaytestPanelText.UploadNetworkHeading), question.Q<Label>().text);
             Assert.AreSame(question, question.focusController?.focusedElement, "Nothing is selected, so the game's Submit key answers nothing");
             Button wifiOnly = ButtonNamed(ProtokitePlaytestUploadNetworkQuestionView.ButtonName(ProtokitePlaytestUploadNetworkChoice.WiFiOnly));
             Button mobileData = ButtonNamed(ProtokitePlaytestUploadNetworkQuestionView.ButtonName(ProtokitePlaytestUploadNetworkChoice.WiFiAndMobileData));
-            Assert.AreEqual(ProtokitePlaytestUploadNetworkQuestionView.WiFiOnlyTitle, wifiOnly.Q<Label>().text);
-            Assert.AreEqual(ProtokitePlaytestUploadNetworkQuestionView.WiFiAndMobileDataTitle, mobileData.Q<Label>().text);
+            Assert.AreEqual(Words(ProtokitePlaytestPanelText.WiFiOnlyTitle), wifiOnly.Q<Label>().text);
+            Assert.AreEqual(Words(ProtokitePlaytestPanelText.WiFiAndMobileDataTitle), mobileData.Q<Label>().text);
             StringAssert.Contains("about 30 MB of your mobile data", mobileData.Query<Label>().Last().text, "The cost said at the phone's own bitrate, 4000 kbps");
             Assert.Greater(wifiOnly.layout.width, 100f, "The button is laid out, not collapsed");
 
@@ -207,6 +217,28 @@ namespace Protokite.Playtest.Tests
             Assert.AreEqual(ProtokitePlaytestUploadNetworkChoice.WiFiOnly, ProtokitePlaytest.PlayersUploadNetworkAnswer);
             StringAssert.Contains("\"playtest_upload_network\":\"wifi_only\"", File.ReadAllText(_answers.UploadNetworkFilePath));
             Assert.IsEmpty(_heardWhileOnScreen, "Changing question logged: " + string.Join(" | ", _heardWhileOnScreen));
+        }
+
+        [UnityTest]
+        public IEnumerator TheQuestionAboutNetworksFollowsTextLanguageArabicWhereUnityJoinsItsLettersAndEnglishElsewhere()
+        {
+            bool joined = ProtokitePlaytestPanel.DrawsJoinedArabicWith(Resources.Load<PanelSettings>(ProtokitePlaytestPanel.PanelSettingsResource));
+            ProtokitePlaytestTextLanguage drawn = joined ? ProtokitePlaytestTextLanguage.Arabic : ProtokitePlaytestTextLanguage.English;
+            _settings.TextLanguage = ProtokitePlaytestTextLanguage.Arabic;
+            if (!joined)
+                LogAssert.Expect(LogType.Warning, new Regex("Text Language is Arabic, but the playtest's panels are drawn in English: .*Project Settings > UI Toolkit > Enable Advanced Text"));
+            yield return AnswerConsent(ProtokitePlaytestConsentChoice.VideoAndPlayData);
+            yield return Until(() => QuestionOnScreen() == NetworkQuestionName, "The question about networks follows");
+            for (int frame = 0; frame < 5; frame++)
+                yield return null;
+            VisualElement question = ProtokitePlaytest.ConsentQuestionForTesting;
+            Label heading = question.Q<Label>();
+            Assert.AreEqual(Words(ProtokitePlaytestPanelText.UploadNetworkHeading, drawn), heading.text);
+            Button mobileData = ButtonNamed(ProtokitePlaytestUploadNetworkQuestionView.ButtonName(ProtokitePlaytestUploadNetworkChoice.WiFiAndMobileData));
+            Assert.AreEqual(Words(ProtokitePlaytestPanelText.WiFiAndMobileDataExplanation, drawn).Replace("{0}", "30"), mobileData.Query<Label>().Last().text);
+            Assert.AreEqual(joined ? TextAnchor.UpperRight : TextAnchor.UpperLeft, heading.resolvedStyle.unityTextAlign, "The heading reads from the " + (joined ? "right" : "left"));
+            yield return ProtokitePlaytestPanelScreenshot.Take(ScreenshotFolder, "upload-network" + (joined ? "-advanced-text-on" : "-advanced-text-off") + ".png");
+            Assert.IsEmpty(_heardWhileOnScreen, "Nothing logged as an error while drawn: " + string.Join(" | ", _heardWhileOnScreen));
         }
 
         [UnityTest]

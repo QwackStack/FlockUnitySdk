@@ -77,6 +77,12 @@ namespace Protokite.Playtest.Tests
                 LogAssert.Expect(LogType.Warning, new Regex("No Protokite session was started: the playtest is not ready. Playtesting is set up and waiting for the Flock SDK"));
                 Assert.IsFalse(ProtokitePlaytest.StartPlaytestSession());
             },
+            ["StartSessionTimer()"] = () =>
+            {
+                ProtokitePlaytestSettings.Load().SessionLengthMinutes = 0f;
+                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not above 0"));
+                Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
+            },
             ["EndPlaytestSession(Action`2)"] = () =>
             {
                 LogAssert.Expect(LogType.Warning, new Regex("No Protokite session was ended: none is open"));

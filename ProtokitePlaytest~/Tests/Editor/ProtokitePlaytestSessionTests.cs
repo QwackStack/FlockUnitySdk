@@ -1015,6 +1015,164 @@ namespace Protokite.Playtest.Tests
             }
         }
 
+        // When the count starts: by itself (Start Session Timer Automatically, on by default), or at the game's StartSessionTimer.
+
+        // Loaded, and ready with no consent asked; a Flock client that never starts a session, so only the length is in play.
+        private static FlockTestClient ThePlaytestLoads()
+        {
+            FlockTestClient flock = FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1"))));
+            ProtokitePlaytest.Refresh();
+            ProtokitePlaytest.Refresh();
+            Assert.AreEqual(ProtokitePlaytestStatus.Ready, ProtokitePlaytest.Status, "Precondition: the playtest is loaded");
+            return flock;
+        }
+
+        [Test]
+        public void WithTheSettingOnTheCountStartsByItselfAndTheCallFindsItCounting()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            Assert.IsTrue(_settings.Settings.StartSessionTimerAutomatically, "On by default");
+            using (ThePlaytestLoads())
+            {
+                _now = _now.AddMinutes(10);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut, "Counted from the playtest being ready, as before the setting");
+            }
+        }
+
+        [Test]
+        public void WithTheSettingOnACallBeforeTheCountStartsIsTakenAndTheCountStillWaitsForTheLoad()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            Assert.IsTrue(ProtokitePlaytest.StartSessionTimer(), "Nothing counts yet, so the call is taken");
+            _now = _now.AddMinutes(30);
+            using (ThePlaytestLoads())
+            {
+                _now = _now.AddMinutes(9);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Counted from the load, never from the call before it");
+                _now = _now.AddMinutes(1);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut);
+            }
+        }
+
+        [Test]
+        public void WithTheSettingOffNothingCountsUntilTheGameCallsThenItCountsFromTheCall()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            _settings.Settings.StartSessionTimerAutomatically = false;
+            using (ThePlaytestLoads())
+            {
+                _now = _now.AddMinutes(30);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Nothing counts until the game asks");
+
+                Assert.IsTrue(ProtokitePlaytest.StartSessionTimer());
+                _now = _now.AddMinutes(9);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Counted from the call");
+                _now = _now.AddMinutes(1);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut);
+            }
+        }
+
+        [Test]
+        public void ACallBeforeTheConsentAnswerWaitsForItThenCounts()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            _settings.Settings.StartSessionTimerAutomatically = false;
+            _settings.Settings.AskThePlayerForPlaytestConsent = true;
+            using (FlockTestClient.Create(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1")))))
+            {
+                ProtokitePlaytest.Refresh();
+                ProtokitePlaytest.Refresh();
+                Assert.AreEqual(ProtokitePlaytestStatus.WaitingForPlayerConsent, ProtokitePlaytest.Status, "Precondition: the question waits");
+                Assert.IsTrue(ProtokitePlaytest.StartSessionTimer(), "Taken, to start once the player answers");
+                _now = _now.AddMinutes(30);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Nothing counts while the question waits");
+
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+                _now = _now.AddMinutes(9);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "Counted from the answer");
+                _now = _now.AddMinutes(1);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut);
+            }
+        }
+
+        [TestCase(0f)]
+        [TestCase(-1f)]
+        [TestCase(float.NaN)]
+        public void WithNoLengthToCountTheCallIsRefusedAndSaysHowToSetOne(float minutes)
+        {
+            _settings.Settings.SessionLengthMinutes = minutes;
+            LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes is not above 0.*Protokite > Playtest > Settings"));
+            Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
+        }
+
+        [Test]
+        public void ACallWhileItCountsOrOnceItRanOutIsRefused()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            _settings.Settings.StartSessionTimerAutomatically = false;
+            using (ThePlaytestLoads())
+            {
+                Assert.IsTrue(ProtokitePlaytest.StartSessionTimer());
+                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: it is already counting"));
+                Assert.IsFalse(ProtokitePlaytest.StartSessionTimer(), "Called twice: the second changes nothing");
+
+                _now = _now.AddMinutes(10);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut, "Still counted from the first call");
+                LogAssert.Expect(LogType.Warning, new Regex("The session timer was not started: Session Length Minutes has already run out this launch"));
+                Assert.IsFalse(ProtokitePlaytest.StartSessionTimer());
+            }
+        }
+
+        [Test]
+        public void ANewLaunchForgetsTheCallAndCountsAgain()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            _settings.Settings.StartSessionTimerAutomatically = false;
+            Assert.IsTrue(ProtokitePlaytest.StartSessionTimer(), "Asked for before the playtest loads");
+            ProtokitePlaytest.ResetForNewLaunch();
+            using (ThePlaytestLoads())
+            {
+                _now = _now.AddMinutes(30);
+                ProtokitePlaytest.Refresh();
+                Assert.IsFalse(ProtokitePlaytest.SessionLengthRanOut, "The last launch's call is not this one's");
+                Assert.IsTrue(ProtokitePlaytest.StartSessionTimer(), "And this launch can start its own");
+            }
+        }
+
+        [Test]
+        public void StartSessionTimerAutomaticallySitsUnderSessionLengthOnByDefault()
+        {
+            ProtokitePlaytestSettings settings = ScriptableObject.CreateInstance<ProtokitePlaytestSettings>();
+            try
+            {
+                Assert.IsTrue(settings.StartSessionTimerAutomatically);
+                System.Reflection.FieldInfo field = typeof(ProtokitePlaytestSettings).GetField("startSessionTimerAutomatically", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                TooltipAttribute tooltip = (TooltipAttribute)Attribute.GetCustomAttribute(field, typeof(TooltipAttribute));
+                StringAssert.Contains("ProtokitePlaytest.StartSessionTimer", tooltip.tooltip);
+                Assert.AreEqual("Start Session Timer Automatically", UnityEditor.ObjectNames.NicifyVariableName(field.Name));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(settings);
+            }
+        }
+
         // The session timer: the time left of Session Length Minutes on screen. Drawn in Play Mode only (the panel tests).
 
         [Test]
@@ -1056,7 +1214,7 @@ namespace Protokite.Playtest.Tests
                 Assert.AreEqual(1f, settings.SessionTimerOpacity);
 
                 // In the order the Inspector draws them under Protokite > Playtest > Settings.
-                string[] beside = { "sessionLengthMinutes", "showSessionTimer", "sessionTimerPosition", "sessionTimerSize", "sessionTimerOpacity", "sessionTimerHideKey" };
+                string[] beside = { "sessionLengthMinutes", "startSessionTimerAutomatically", "showSessionTimer", "sessionTimerPosition", "sessionTimerSize", "sessionTimerOpacity", "sessionTimerHideKey" };
                 System.Collections.Generic.List<string> drawn = new System.Collections.Generic.List<string>();
                 UnityEditor.SerializedProperty property = new UnityEditor.SerializedObject(settings).GetIterator();
                 for (bool enter = true; property.NextVisible(enter); enter = false)

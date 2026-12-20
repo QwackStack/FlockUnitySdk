@@ -5,6 +5,17 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.110.0]
+
+Released together with the Protokite Playtest package's choice of when the session timer starts and its panels in Arabic,
+the phone's question about upload networks among them.
+
+### Fixed
+
+- A sign-in refresh that could not reach the server after its client was shut down, signed out or switched player logged
+  "Token refresh failed" as an error into whatever ran next; a sign-in that has ended now reports nothing, as a refusal
+  answered after it already did.
+
 ## [1.109.0]
 
 No changes to the Flock SDK: this version is released together with the Protokite Playtest package's one look for its

@@ -67,6 +67,8 @@ namespace Protokite.Playtest
         private static float _sessionLengthMinutes;
         private static bool _sessionLengthRanOut;
         private static bool _sessionEndedForTheLaunch;
+        // The game called StartSessionTimer: the count starts as the automatic one would, setting on or off.
+        private static bool _sessionTimerAskedFor;
         private static ProtokitePlaytestPanel _sessionEndedPanel;
         private static float? _timeScaleBeforeTheSessionEnded;
         // The session timer while the length counts, what hears its hide key, and the whole seconds it shows.
@@ -183,6 +185,31 @@ namespace Protokite.Playtest
             return true;
         }
 
+        /// <summary>
+        /// Starts Session Length Minutes counting, for a game that turned off Start Session Timer Automatically: now if the playtest is
+        /// loaded and the consent question answered, else as soon as both are. False, saying why in the log, when Session Length Minutes
+        /// is not above 0, or its count already started or ran out this launch. Main thread only.
+        /// </summary>
+        public static bool StartSessionTimer()
+        {
+            ProtokitePlaytestSettings settings = ProtokitePlaytestSettings.Load();
+            string whyNot = settings == null || !(settings.SessionLengthMinutes > 0f)
+                ? "Session Length Minutes is not above 0, so there is nothing to count. Set it in Protokite > Playtest > Settings."
+                : _sessionLengthRanOut
+                    ? "Session Length Minutes has already run out this launch: the session ends once the feedback form closes, if it has not already; the next launch counts again."
+                    : _sessionLengthCountsFrom.HasValue
+                        ? "it is already counting (once a launch); the next launch counts again."
+                        : null;
+            if (whyNot != null)
+            {
+                Debug.LogWarning(LogPrefix + "The session timer was not started: " + whyNot);
+                return false;
+            }
+            _sessionTimerAskedFor = true;
+            StartCountingTheSessionLength(Status, settings);
+            return true;
+        }
+
         // Why StartPlaytestSession cannot start one now, or null; playersChoice when the player's answer is why.
         private static string WhyASessionCannotStart(out bool playersChoice)
         {
@@ -222,11 +249,12 @@ namespace Protokite.Playtest
             => _sessionState == ProtokitePlaytestSessionState.NotStarted && _configState == ProtokitePlaytestConfigState.Loaded
                && running != null && SessionWanted() && FlockSessionIdFor(running) != null && ProtokitePlaytestConsent.CollectsAnything(EffectiveConsent());
 
-        // When the status changes: the length counts once a launch, from the playtest being loaded and the consent question answered, whatever the answer.
+        // When the status changes, and at StartSessionTimer: the length counts once a launch, from the playtest being loaded and the consent question answered, whatever the answer; with the setting off, only once the game asked.
         private static void StartCountingTheSessionLength(ProtokitePlaytestStatus status, ProtokitePlaytestSettings settings)
         {
             // Not "<= 0": a length that is not a number counts nothing either.
             if (_sessionLengthCountsFrom.HasValue || settings == null || !(settings.SessionLengthMinutes > 0f)
+                || !(settings.StartSessionTimerAutomatically || _sessionTimerAskedFor)
                 || (status != ProtokitePlaytestStatus.Ready && status != ProtokitePlaytestStatus.PlayerRefusedPlaytest))
                 return;
             _sessionLengthCountsFrom = Now();
@@ -322,9 +350,13 @@ namespace Protokite.Playtest
                 return;
             }
             _sessionEndedPanel = ProtokitePlaytestPanel.Open("Protokite Playtest Session Ended", dimTheGame: true);
-            UnityEngine.UIElements.VisualElement screen = ProtokitePlaytestPanel.QuestionView("protokite-session-ended", "Thanks for playing", "This session has ended.",
+            // In the form's language: the player's switch, if they used it, holds here too.
+            ProtokitePlaytestTextLanguage language = LanguageToDraw(FormLanguage(ProtokitePlaytestSettings.Load()), _sessionEndedPanel.DrawsJoinedArabic);
+            UnityEngine.UIElements.VisualElement screen = ProtokitePlaytestPanel.QuestionView("protokite-session-ended",
+                ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.SessionEndedTitle, language), ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.SessionEndedText, language),
                 new UnityEngine.UIElements.Button[0], null);
             screen[screen.childCount - 1].style.marginBottom = 0;
+            ProtokitePlaytestPanel.DrawIn(screen, language);
             _sessionEndedPanel.Show(screen);
             if (Time.timeScale != 0f)
             {
@@ -813,6 +845,7 @@ namespace Protokite.Playtest
             _sessionLengthCountsFrom = null;
             _sessionLengthRanOut = false;
             _sessionEndedForTheLaunch = false;
+            _sessionTimerAskedFor = false;
         }
     }
 }

@@ -77,8 +77,16 @@ namespace Protokite.Playtest
         /// <summary>Whether anything was recorded for this question, which is not the same as it holding something.</summary>
         public bool IsAnswered(string fieldId) => Find(fieldId) != null;
 
-        /// <summary>Every question Protokite would turn this form away over, all at once and in the studio's order; empty means it would be taken.</summary>
+        /// <summary>Every question Protokite would turn this form away over, all at once and in the studio's order, each said in Text Language; empty means it would be taken.</summary>
         public IReadOnlyList<ProtokitePlaytestFormProblem> FindProblems(ProtokitePlaytestForm form)
+        {
+            // Text Language even where Unity cannot join Arabic: the English fallback is the package's panels' alone, as the game's own interface draws these.
+            ProtokitePlaytestSettings settings = ProtokitePlaytestSettings.Load();
+            return FindProblems(form, ProtokitePlaytest.TextLanguageOf(settings));
+        }
+
+        /// <summary>The same, each problem said in <paramref name="language"/>.</summary>
+        internal IReadOnlyList<ProtokitePlaytestFormProblem> FindProblems(ProtokitePlaytestForm form, ProtokitePlaytestTextLanguage language)
         {
             List<ProtokitePlaytestFormProblem> problems = new List<ProtokitePlaytestFormProblem>();
             if (form == null)
@@ -91,19 +99,20 @@ namespace Protokite.Playtest
                 if (empty)
                 {
                     if (field.Required)
-                        problems.Add(new ProtokitePlaytestFormProblem(field.Id, "This one is needed."));
+                        problems.Add(new ProtokitePlaytestFormProblem(field.Id, ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ProblemNeeded, language)));
                     continue;
                 }
                 if (IsKind(field, ProtokitePlaytestFormFieldTypes.Rating))
                 {
                     if (answer.Rating < ProtokitePlaytestRatings.Lowest || answer.Rating > ProtokitePlaytestRatings.Highest)
-                        problems.Add(new ProtokitePlaytestFormProblem(field.Id, $"Choose a rating from {ProtokitePlaytestRatings.Lowest} to {ProtokitePlaytestRatings.Highest}."));
+                        problems.Add(new ProtokitePlaytestFormProblem(field.Id,
+                            ProtokitePlaytestPanelTexts.Format(ProtokitePlaytestPanelText.ProblemRating, language, ProtokitePlaytestRatings.Lowest, ProtokitePlaytestRatings.Highest)));
                 }
                 else if (IsKind(field, ProtokitePlaytestFormFieldTypes.Select))
                 {
                     // Trimmed and letter for letter, as Protokite compares it.
                     if (!Contains(field.Options, answer.Text.Trim()))
-                        problems.Add(new ProtokitePlaytestFormProblem(field.Id, "Choose one of the options given."));
+                        problems.Add(new ProtokitePlaytestFormProblem(field.Id, ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ProblemOption, language)));
                 }
             }
             return problems;

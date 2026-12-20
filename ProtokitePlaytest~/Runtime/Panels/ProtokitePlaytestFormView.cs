@@ -21,6 +21,7 @@ namespace Protokite.Playtest
         internal const string LogoRowName = "protokite-form-logos";
         internal const string FooterLogoName = "protokite-form-footer-logo";
         internal const string IconName = "protokite-form-icon";
+        internal const string LanguageSwitchName = "protokite-form-language";
 
         /// <summary>The name <see cref="Resources.Load(string)"/> finds the form's icon under, drawn left of its title.</summary>
         internal const string IconResource = "ProtokitePlaytestFormIcon";
@@ -35,10 +36,6 @@ namespace Protokite.Playtest
         private static readonly Color InputBorderColour = new Color32(52, 53, 53, 255);
         private static readonly Color ChoiceColour = new Color32(19, 19, 22, 255);
 
-        internal const string SendRecordingText = "Upload your recording";
-        internal const string SendRecordingExplanation = "Stops recording for the rest of this session and sends what was recorded.";
-        internal const string RecordingOnItsWay = "Your video is on its way. Recording has stopped for the rest of this session.";
-
         private readonly ProtokitePlaytestForm _form;
         private readonly Func<ProtokitePlaytestFormAnswers, string> _send;
         private readonly Action _close;
@@ -46,14 +43,23 @@ namespace Protokite.Playtest
         private readonly Func<bool> _sendRecording;
         private readonly Func<bool> _theGameKeepsTheCursorLocked;
         private readonly Action _pressIgnoredForALockedCursor;
+        private readonly IReadOnlyList<Texture2D> _logos;
+        private readonly float _logoHeight;
+        private readonly Texture2D _footerLogo;
+        private readonly float _footerLogoHeight;
+        private readonly Action<ProtokitePlaytestTextLanguage> _languageChosen;
         private readonly double _shownAt;
         private readonly Dictionary<string, Label> _problemLabels = new Dictionary<string, Label>(StringComparer.Ordinal);
         private readonly Dictionary<string, Action> _pressed = new Dictionary<string, Action>(StringComparer.Ordinal);
-        private readonly Label _notSent;
-        private readonly VisualElement _recordingRow;
-        private readonly Label _recordingNote;
-        private readonly ScrollView _questions;
+        private Label _notSent;
+        private VisualElement _recordingRow;
+        private Label _recordingNote;
+        private ScrollView _questions;
         private bool _askedForTheRecording;
+        private bool _recordingOnItsWay;
+        // What the last Send found, kept so the form drawn again in the other language shows the same: its problems in both languages, and why it was not sent (null: the problems).
+        private IReadOnlyList<ProtokitePlaytestFormProblem>[] _problemsShown;
+        private string _whyNotSent;
 
         /// <summary>
         /// The view over <paramref name="answers"/>. <paramref name="send"/> hears answers Protokite would take and says why they could
@@ -61,11 +67,14 @@ namespace Protokite.Playtest
         /// button is ignored and <paramref name="pressIgnoredForALockedCursor"/> told: it lands at the centre, not where the player aimed.
         /// <paramref name="logos"/> are drawn in a row above the title, each <paramref name="logoHeight"/> points tall; none, no row.
         /// <paramref name="footerLogo"/> is drawn at the bottom left, on the row of Close and Send, <paramref name="footerLogoHeight"/> points tall.
+        /// Drawn in <paramref name="language"/>; with <paramref name="languageChosen"/>, a switch at the end of the title row draws it again in the other
+        /// language, keeping every answer and problem, and tells it the language chosen.
         /// </summary>
         internal ProtokitePlaytestFormView(ProtokitePlaytestForm form, ProtokitePlaytestFormAnswers answers, Func<ProtokitePlaytestFormAnswers, string> send,
             Action close, Func<bool> canSendRecording, Func<bool> sendRecording, Func<bool> theGameKeepsTheCursorLocked, Action pressIgnoredForALockedCursor,
             IReadOnlyList<Texture2D> logos = null, float logoHeight = ProtokitePlaytestSettings.DefaultFeedbackFormLogoHeight,
-            Texture2D footerLogo = null, float footerLogoHeight = ProtokitePlaytestSettings.DefaultFeedbackFormFooterLogoHeight)
+            Texture2D footerLogo = null, float footerLogoHeight = ProtokitePlaytestSettings.DefaultFeedbackFormFooterLogoHeight,
+            ProtokitePlaytestTextLanguage language = ProtokitePlaytestTextLanguage.English, Action<ProtokitePlaytestTextLanguage> languageChosen = null)
         {
             _form = form;
             Answers = answers;
@@ -75,15 +84,37 @@ namespace Protokite.Playtest
             _sendRecording = sendRecording;
             _theGameKeepsTheCursorLocked = theGameKeepsTheCursorLocked;
             _pressIgnoredForALockedCursor = pressIgnoredForALockedCursor;
+            _logos = logos;
+            _logoHeight = logoHeight;
+            _footerLogo = footerLogo;
+            _footerLogoHeight = footerLogoHeight;
+            _languageChosen = languageChosen;
+            Language = language;
             _shownAt = Time.realtimeSinceStartupAsDouble;
 
             Root = new VisualElement { name = "protokite-form" };
-            Root.style.flexShrink = 1;
-            Root.style.flexDirection = FlexDirection.Column;
             // Escape in a text field puts back what it held when it was focused (measured): here it is kept from the field.
             Root.RegisterCallback<KeyDownEvent>(KeepEscapeFromTheTextField, TrickleDown.TrickleDown);
+            Draw();
+            // A recording can reach a limit while the form is open, so the offer follows it.
+            Root.schedule.Execute(UpdateRecordingRow).Every(500);
+        }
 
-            VisualElement logoRow = LogoRow(logos, logoHeight);
+        /// <summary>The language the form is drawn in now.</summary>
+        internal ProtokitePlaytestTextLanguage Language { get; private set; }
+
+        private string Text(ProtokitePlaytestPanelText text) => ProtokitePlaytestPanelTexts.Get(text, Language);
+
+        // Everything under Root, from the answers and what the last Send found; again when the player switches language.
+        private void Draw()
+        {
+            Root.Clear();
+            Root.style.flexShrink = 1;
+            Root.style.flexDirection = FlexDirection.Column;
+            _problemLabels.Clear();
+            _pressed.Clear();
+
+            VisualElement logoRow = LogoRow(_logos, _logoHeight);
             if (logoRow != null)
                 Root.Add(logoRow);
             VisualElement titleRow = new VisualElement();
@@ -96,13 +127,26 @@ namespace Protokite.Playtest
                 iconImage.style.marginRight = 8;
                 titleRow.Add(iconImage);
             }
-            Label title = ProtokitePlaytestPanel.Text(string.IsNullOrWhiteSpace(form.Title) ? "Feedback" : form.Title, 17.5f, TextColour, bold: true);
+            Label title = ProtokitePlaytestPanel.Text(string.IsNullOrWhiteSpace(_form.Title) ? Text(ProtokitePlaytestPanelText.FormTitle) : _form.Title, 17.5f, TextColour, bold: true);
             title.style.flexShrink = 1;
+            title.style.flexGrow = 1;
             titleRow.Add(title);
-            Root.Add(titleRow);
-            if (!string.IsNullOrWhiteSpace(form.Description))
+            if (_languageChosen != null)
             {
-                Label description = ProtokitePlaytestPanel.Text(form.Description, 10, HelpColour);
+                // At the far end of the title row, naming the other language in its own letters.
+                Button languageSwitch = ActionButton(LanguageSwitchName, Text(ProtokitePlaytestPanelText.LanguageSwitch), SwitchLanguage);
+                languageSwitch.style.flexShrink = 0;
+                // "العربية" on an English form needs Arabic's drawing too, or its letters come apart.
+                if (Language == ProtokitePlaytestTextLanguage.English)
+                    ProtokitePlaytestPanel.DrawIn(languageSwitch, ProtokitePlaytestTextLanguage.Arabic);
+                // After that drawing, which mirrors sides: the gap stays on the title's side (an Arabic form mirrors it with the row).
+                languageSwitch.style.marginLeft = 12;
+                titleRow.Add(languageSwitch);
+            }
+            Root.Add(titleRow);
+            if (!string.IsNullOrWhiteSpace(_form.Description))
+            {
+                Label description = ProtokitePlaytestPanel.Text(_form.Description, 10, HelpColour);
                 description.style.marginTop = 4;
                 Root.Add(description);
             }
@@ -119,7 +163,7 @@ namespace Protokite.Playtest
                     _questions.ScrollTo(focused);
             });
             Root.Add(_questions);
-            foreach (ProtokitePlaytestFormField field in form.Fields)
+            foreach (ProtokitePlaytestFormField field in _form.Fields)
                 _questions.Add(BuildQuestion(field));
 
             _notSent = ProtokitePlaytestPanel.Text("", 9, ProblemColour);
@@ -131,43 +175,55 @@ namespace Protokite.Playtest
             _recordingRow = new VisualElement();
             _recordingRow.style.marginTop = 9;
             _recordingRow.style.alignItems = Align.Center;
-            Button sendRecordingButton = ActionButton(SendRecordingButtonName, SendRecordingText, SendTheRecording);
-            sendRecordingButton.tooltip = SendRecordingExplanation;
+            Button sendRecordingButton = ActionButton(SendRecordingButtonName, Text(ProtokitePlaytestPanelText.UploadRecording), SendTheRecording);
+            sendRecordingButton.tooltip = Text(ProtokitePlaytestPanelText.UploadRecordingExplanation);
             _recordingRow.Add(sendRecordingButton);
-            Label explanation = ProtokitePlaytestPanel.Text(SendRecordingExplanation, 9, HelpColour);
+            Label explanation = ProtokitePlaytestPanel.Text(Text(ProtokitePlaytestPanelText.UploadRecordingExplanation), 9, HelpColour);
             explanation.style.marginTop = 2;
             _recordingRow.Add(explanation);
             Root.Add(_recordingRow);
-            _recordingNote = ProtokitePlaytestPanel.Text(RecordingOnItsWay, 9, HelpColour);
+            _recordingNote = ProtokitePlaytestPanel.Text(Text(ProtokitePlaytestPanelText.RecordingOnItsWay), 9, HelpColour);
             _recordingNote.name = RecordingNoteName;
             _recordingNote.style.marginTop = 9;
+            _recordingNote.style.display = _recordingOnItsWay ? DisplayStyle.Flex : DisplayStyle.None;
             Root.Add(_recordingNote);
             UpdateRecordingRow();
-            // A recording can reach a limit while the form is open, so the offer follows it.
-            Root.schedule.Execute(UpdateRecordingRow).Every(500);
 
             VisualElement buttons = new VisualElement();
             buttons.style.flexDirection = FlexDirection.Row;
             buttons.style.justifyContent = Justify.FlexEnd;
             buttons.style.alignItems = Align.Center;
             buttons.style.marginTop = 11;
-            if (footerLogo != null)
+            if (_footerLogo != null)
             {
-                VisualElement footer = Logo(FooterLogoName, footerLogo, footerLogoHeight);
+                VisualElement footer = Logo(FooterLogoName, _footerLogo, _footerLogoHeight);
                 // Takes the row's free space on its left, so Close and Send stay at the right; on a narrow screen it is drawn smaller, never the buttons.
                 footer.style.marginRight = StyleKeyword.Auto;
                 footer.style.flexShrink = 1;
                 footer.style.minWidth = 0;
                 buttons.Add(footer);
             }
-            Button closeButton = ActionButton(CloseButtonName, "Close", () => _close());
+            Button closeButton = ActionButton(CloseButtonName, Text(ProtokitePlaytestPanelText.Close), () => _close());
             closeButton.style.flexShrink = 0;
             buttons.Add(closeButton);
-            Button sendButton = ActionButton(SendButtonName, "Send", () => TrySend());
+            Button sendButton = ActionButton(SendButtonName, Text(ProtokitePlaytestPanelText.Send), () => TrySend());
             sendButton.style.marginLeft = 7;
             sendButton.style.flexShrink = 0;
             buttons.Add(sendButton);
             Root.Add(buttons);
+
+            ShowWhatTheLastSendFound();
+            ProtokitePlaytestPanel.DrawIn(Root, Language);
+        }
+
+        // The form in the other language, every answer and problem kept; for the rest of the launch, as whoever built the form is told.
+        private void SwitchLanguage()
+        {
+            Language = ProtokitePlaytestPanelTexts.Other(Language);
+            Draw();
+            // The pressed switch went with the old drawing, so focus goes back to the form.
+            Root.Focus();
+            _languageChosen(Language);
         }
 
         /// <summary>The whole form, for the panel to show.</summary>
@@ -240,7 +296,17 @@ namespace Protokite.Playtest
 
         private IReadOnlyList<ProtokitePlaytestFormProblem> TrySend()
         {
-            IReadOnlyList<ProtokitePlaytestFormProblem> problems = Answers.FindProblems(_form);
+            _problemsShown = new[] { Answers.FindProblems(_form, ProtokitePlaytestTextLanguage.English), Answers.FindProblems(_form, ProtokitePlaytestTextLanguage.Arabic) };
+            IReadOnlyList<ProtokitePlaytestFormProblem> problems = _problemsShown[(int)Language];
+            _whyNotSent = problems.Count == 0 ? _send(Answers) : null;
+            ShowWhatTheLastSendFound();
+            return problems;
+        }
+
+        // Each problem under its question, and the note under the questions, in the language drawn.
+        private void ShowWhatTheLastSendFound()
+        {
+            IReadOnlyList<ProtokitePlaytestFormProblem> problems = _problemsShown?[(int)Language] ?? new ProtokitePlaytestFormProblem[0];
             HashSet<string> withProblems = new HashSet<string>(StringComparer.Ordinal);
             foreach (ProtokitePlaytestFormProblem problem in problems)
             {
@@ -256,29 +322,21 @@ namespace Protokite.Playtest
                 if (!withProblems.Contains(label.Key))
                     label.Value.style.display = DisplayStyle.None;
             }
-            if (problems.Count > 0)
-            {
-                ShowNotSent("Some answers need a look: see the notes above, then send again.");
-                return problems;
-            }
-            string whyNot = _send(Answers);
-            if (whyNot != null)
-                ShowNotSent("Your report could not be sent: " + whyNot);
-            return problems;
+            _notSent.text = _whyNotSent == null ? Text(ProtokitePlaytestPanelText.ProblemsNote)
+                : ProtokitePlaytestPanelTexts.Format(ProtokitePlaytestPanelText.NotSent, Language, Isolated(_whyNotSent, Language));
+            _notSent.style.display = problems.Count > 0 || _whyNotSent != null ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
-        private void ShowNotSent(string text)
-        {
-            _notSent.text = text;
-            _notSent.style.display = DisplayStyle.Flex;
-        }
+        // In Arabic the reason, English as the package writes it, is isolated (its first strong letter decides), so its full stop stays last; only the advanced text generator draws Arabic.
+        internal static string Isolated(string text, ProtokitePlaytestTextLanguage language)
+            => language == ProtokitePlaytestTextLanguage.Arabic ? "\u2068" + text + "\u2069" : text;
 
         private void SendTheRecording()
         {
             // Remembered here: one recording a launch, so asking twice could only send the same video again. The note only when sending began.
             _askedForTheRecording = true;
-            bool began = _sendRecording();
-            _recordingNote.style.display = began ? DisplayStyle.Flex : DisplayStyle.None;
+            _recordingOnItsWay = _sendRecording();
+            _recordingNote.style.display = _recordingOnItsWay ? DisplayStyle.Flex : DisplayStyle.None;
             _recordingRow.style.display = DisplayStyle.None;
         }
 

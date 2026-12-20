@@ -34,12 +34,8 @@ namespace Protokite.Playtest
             }
         }
 
-        internal const string Heading = "Help the developers improve this game?";
-        internal const string Introduction = "We may record your screen and how the game runs while you play. Only the game's developers see it.";
-        internal const string WhatIsCollectedLink = "What's collected?";
         internal const string WhatIsCollectedLinkName = "protokite-consent-what-is-collected-link";
         internal const string WhatIsCollectedName = "protokite-consent-what-is-collected";
-        internal const string WhatIsCollectedHeading = "What's collected";
         internal const string BackName = "protokite-consent-back";
         internal const string QwacksLogoName = "protokite-consent-qwacks-logo";
 
@@ -47,31 +43,26 @@ namespace Protokite.Playtest
         internal const string QwacksLogoResource = "ProtokitePlaytestQwacksLogo";
 
         /// <summary>The two answers in the order offered: everything, then nothing. Read by the buttons and the tests alike.</summary>
-        internal static readonly Option[] Options =
+        internal static Option[] OptionsIn(ProtokitePlaytestTextLanguage language) => new[]
         {
-            new Option(ProtokitePlaytestConsentChoice.VideoAndPlayData, "Yes, help the developers"),
-            new Option(ProtokitePlaytestConsentChoice.Nothing, "Not now")
-        };
-
-        /// <summary>What the pop-up explains, in order.</summary>
-        internal static readonly Collected[] WhatIsCollected =
-        {
-            new Collected("Your screen", "A video of your screen while you play, if this game records one."),
-            new Collected("How the game runs", "Frame rate, memory and the levels you load."),
-            new Collected("Who sees it", "Only the game's developers, to find what to fix."),
-            new Collected("Not now", "Nothing is recorded or sent. Feedback you choose to send still reaches the developers."),
-            new Collected("Your other choices", "This does not change any privacy choice the game asks you about."),
-            new Collected("Your answer", "Saved on this device for next time.")
+            new Option(ProtokitePlaytestConsentChoice.VideoAndPlayData, ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ConsentYes, language)),
+            new Option(ProtokitePlaytestConsentChoice.Nothing, ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ConsentNotNow, language))
         };
 
         /// <summary>What the pop-up explains, in order. Asked on every launch, its last row says so: the answer is not kept for the next one.</summary>
-        internal static Collected[] WhatIsCollectedWhen(bool askedOnEveryLaunch)
+        internal static Collected[] WhatIsCollectedIn(ProtokitePlaytestTextLanguage language, bool askedOnEveryLaunch)
         {
-            if (!askedOnEveryLaunch)
-                return WhatIsCollected;
-            Collected[] parts = (Collected[])WhatIsCollected.Clone();
-            parts[parts.Length - 1] = new Collected(parts[parts.Length - 1].Title, "Asked again every time the game starts.");
-            return parts;
+            Collected Part(ProtokitePlaytestPanelText title, ProtokitePlaytestPanelText explanation)
+                => new Collected(ProtokitePlaytestPanelTexts.Get(title, language), ProtokitePlaytestPanelTexts.Get(explanation, language));
+            return new[]
+            {
+                Part(ProtokitePlaytestPanelText.ScreenTitle, ProtokitePlaytestPanelText.ScreenExplanation),
+                Part(ProtokitePlaytestPanelText.HowItRunsTitle, ProtokitePlaytestPanelText.HowItRunsExplanation),
+                Part(ProtokitePlaytestPanelText.WhoSeesItTitle, ProtokitePlaytestPanelText.WhoSeesItExplanation),
+                Part(ProtokitePlaytestPanelText.NotNowTitle, ProtokitePlaytestPanelText.NotNowExplanation),
+                Part(ProtokitePlaytestPanelText.OtherChoicesTitle, ProtokitePlaytestPanelText.OtherChoicesExplanation),
+                Part(ProtokitePlaytestPanelText.AnswerTitle, askedOnEveryLaunch ? ProtokitePlaytestPanelText.AnswerAskedOnEveryLaunch : ProtokitePlaytestPanelText.AnswerKept)
+            };
         }
 
         /// <summary>The name a button is found by: its answer's wire spelling.</summary>
@@ -80,16 +71,16 @@ namespace Protokite.Playtest
         /// <summary>
         /// The view, drawn on <paramref name="panel"/>; <paramref name="chosen"/> hears a deliberate answer. While the game keeps the cursor
         /// locked, a mouse press is ignored and <paramref name="pressIgnoredForALockedCursor"/> told: it lands at the centre, not where the player aimed.
-        /// <paramref name="askedOnEveryLaunch"/> is what the pop-up says of the answer: asked again, or saved for next time.
+        /// <paramref name="askedOnEveryLaunch"/> is what the pop-up says of the answer: asked again, or saved for next time. Drawn in <paramref name="language"/>.
         /// </summary>
         internal static VisualElement Build(ProtokitePlaytestPanel panel, Action<ProtokitePlaytestConsentChoice> chosen, Action pressIgnoredForALockedCursor,
-            bool askedOnEveryLaunch = false)
+            bool askedOnEveryLaunch = false, ProtokitePlaytestTextLanguage language = ProtokitePlaytestTextLanguage.English)
         {
             Action<ProtokitePlaytestConsentChoice, EventBase> deliberate = ProtokitePlaytestPanel.DeliberateAnswers(chosen, () => panel.TheGameKeepsTheCursorLocked, pressIgnoredForALockedCursor);
             // A second click on Back lands on the answer under it, so a press this soon after the pop-up closes is ignored too.
             double answersCountFrom = 0;
             List<Button> answers = new List<Button>();
-            foreach (Option option in Options)
+            foreach (Option option in OptionsIn(language))
             {
                 ProtokitePlaytestConsentChoice choice = option.Choice;
                 answers.Add(ProtokitePlaytestPanel.AnswerButton(ButtonName(choice), option.Title, null, press =>
@@ -100,15 +91,18 @@ namespace Protokite.Playtest
                         ProtokitePlaytestPanel.RefusePress(press);
                 }, offeredFirst: answers.Count == 0));
             }
-            Button link = ProtokitePlaytestPanel.LinkButton(WhatIsCollectedLinkName, WhatIsCollectedLink, () => panel.ShowOnTop(BuildWhatIsCollected(() =>
-            {
-                panel.CloseOnTop();
-                answersCountFrom = Time.realtimeSinceStartupAsDouble + ProtokitePlaytestPanel.SecondsBeforeAnAnswerCounts;
-            }, askedOnEveryLaunch)));
-            VisualElement view = ProtokitePlaytestPanel.QuestionView("protokite-consent-question", Heading, Introduction, answers, null, link);
+            Button link = ProtokitePlaytestPanel.LinkButton(WhatIsCollectedLinkName, ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.WhatIsCollectedLink, language),
+                () => panel.ShowOnTop(BuildWhatIsCollected(() =>
+                {
+                    panel.CloseOnTop();
+                    answersCountFrom = Time.realtimeSinceStartupAsDouble + ProtokitePlaytestPanel.SecondsBeforeAnAnswerCounts;
+                }, askedOnEveryLaunch, language)));
+            VisualElement view = ProtokitePlaytestPanel.QuestionView("protokite-consent-question", ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ConsentHeading, language),
+                ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.ConsentExplanation, language), answers, null, link);
             Texture2D logo = Resources.Load<Texture2D>(QwacksLogoResource);
             if (logo != null)
                 view.Insert(0, QwacksLogo(logo));
+            ProtokitePlaytestPanel.DrawIn(view, language);
             return view;
         }
 
@@ -124,10 +118,10 @@ namespace Protokite.Playtest
             return image;
         }
 
-        private static VisualElement BuildWhatIsCollected(Action back, bool askedOnEveryLaunch)
+        private static VisualElement BuildWhatIsCollected(Action back, bool askedOnEveryLaunch, ProtokitePlaytestTextLanguage language)
         {
             VisualElement view = new VisualElement { name = WhatIsCollectedName };
-            Label heading = ProtokitePlaytestPanel.Text(WhatIsCollectedHeading, 16.5f, ProtokitePlaytestPanel.TextColour, bold: true);
+            Label heading = ProtokitePlaytestPanel.Text(ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.WhatIsCollectedTitle, language), 16.5f, ProtokitePlaytestPanel.TextColour, bold: true);
             heading.style.marginBottom = 9;
             view.Add(heading);
             // Scrolled on a short screen, with Back below it always in sight; with no theme a scroll bar would draw unstyled.
@@ -136,7 +130,7 @@ namespace Protokite.Playtest
             parts.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
             parts.style.flexShrink = 1;
             view.Add(parts);
-            foreach (Collected part in WhatIsCollectedWhen(askedOnEveryLaunch))
+            foreach (Collected part in WhatIsCollectedIn(language, askedOnEveryLaunch))
             {
                 parts.Add(ProtokitePlaytestPanel.Text(part.Title, 10.5f, ProtokitePlaytestPanel.TextColour, bold: true));
                 Label explanation = ProtokitePlaytestPanel.Text(part.Explanation, 9, ProtokitePlaytestPanel.HelpColour);
@@ -144,10 +138,11 @@ namespace Protokite.Playtest
                 explanation.style.marginBottom = 7;
                 parts.Add(explanation);
             }
-            Button backButton = ProtokitePlaytestPanel.AnswerButton(BackName, "Back", null, _ => back());
+            Button backButton = ProtokitePlaytestPanel.AnswerButton(BackName, ProtokitePlaytestPanelTexts.Get(ProtokitePlaytestPanelText.Back, language), null, _ => back());
             backButton.style.marginTop = 4;
             backButton.style.marginBottom = 0;
             view.Add(backButton);
+            ProtokitePlaytestPanel.DrawIn(view, language);
             return view;
         }
     }
