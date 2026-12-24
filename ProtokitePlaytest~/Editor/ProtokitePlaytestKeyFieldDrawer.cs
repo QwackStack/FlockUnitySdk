@@ -183,7 +183,8 @@ namespace Protokite.Playtest.Editor
                 GUIUtility.keyboardControl = 0;
         }
 
+        // GetHashCode, not GetInstanceID (a compile error on Unity 6000.6) or GetEntityId (not in 2021.3).
         private static string WhichField(SerializedProperty property) =>
-            property.serializedObject.targetObject.GetInstanceID() + "/" + property.propertyPath;
+            property.serializedObject.targetObject.GetHashCode() + "/" + property.propertyPath;
     }
 }

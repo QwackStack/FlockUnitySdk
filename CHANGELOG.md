@@ -5,6 +5,18 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.110.1]
+
+Released together with the Protokite Playtest package's fixes for Unity 6.5 and newer.
+
+### Fixed
+
+- The SDK's netcode support did not compile on Unity 6.5 or newer in a project with Netcode for GameObjects 2.x (seen
+  on 6000.6.7f1). From Unity 6.5 Unity Transport is built into the editor and numbered 6.x (6.6.0 on Unity 6000.6), a
+  number the SDK took for Unity Transport 1.x, so it named 1.x's `NetworkEndPoint`. Unity Transport 2.0.0 or newer is
+  now read as the 2.x API whatever its number. Until you update, adding `FLOCK_UNITY_TRANSPORT_2` to **Project
+  Settings > Player > Scripting Define Symbols** has the same effect.
+
 ## [1.110.0]
 
 Released together with the Protokite Playtest package's choice of when the session timer starts and its panels in Arabic,

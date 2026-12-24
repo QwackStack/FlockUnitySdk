@@ -24,7 +24,7 @@
         },
         {
             "name": "com.unity.transport",
-            "expression": "[2.0.0,3.0.0)",
+            "expression": "2.0.0",
             "define": "FLOCK_UNITY_TRANSPORT_2"
         }
     ],
