@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 It is released with the Flock SDK, at the Flock SDK's version.
 
+## [1.110.1]
+
+### Fixed
+- The package did not compile on Unity 6000.6 (seen on 6000.6.7f1): heavy analytics kept the active scene's handle as
+  an `int`, and the drawer of the settings' key fields called `Object.GetInstanceID()`. Unity turned both into compile
+  errors, the second from Unity 6.5 by its upgrade guide. Nothing changes on older editors.
+
 ## [1.110.0]
 
 ### Added

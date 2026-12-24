@@ -21,7 +21,8 @@ namespace Protokite.Playtest
         private static ProfilerRecorder _memoryRecorder;
         private static readonly List<SceneLoad> _sceneLoadsWaitingForTheirFrame = new List<SceneLoad>();
         private static string _currentSceneName;
-        private static int _activeSceneHandle;
+        // The scene itself, not its handle: Unity 6.6 made the handle a SceneHandle that no longer converts to int.
+        private static Scene _activeScene;
         private static bool _warnedHeavyAnalyticsWithoutFlockAnalytics;
 
         // Written on the main thread each frame; read by RecordPlaytestEvent from any thread.
@@ -116,7 +117,7 @@ namespace Protokite.Playtest
             _measuringPerformance = true;
             // A new timeline each start drops the window a stop cut short, which would read as a short stretch of play.
             _performanceTimeline = new ProtokitePlaytestPerformanceTimeline(ReadHitchFrameTimeMs, ReadMemoryUsedBytes);
-            _activeSceneHandle = 0;
+            _activeScene = default;
             FollowTheActiveScene();
             if (MemoryUsedBytesForTesting == null)
                 _memoryRecorder = ProfilerRecorder.StartNew(ProfilerCategory.Memory, "System Used Memory");
@@ -150,9 +151,9 @@ namespace Protokite.Playtest
         private static void FollowTheActiveScene()
         {
             Scene active = SceneManager.GetActiveScene();
-            if (active.handle == _activeSceneHandle)
+            if (active == _activeScene)
                 return;
-            _activeSceneHandle = active.handle;
+            _activeScene = active;
             _currentSceneName = active.name;
         }
 
