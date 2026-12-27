@@ -22,7 +22,13 @@ namespace Flock.Providers
     // A joining player's token rides in front of the game's own connection bytes: a marker, the token's length, the token.
     internal static class FlockJoinTokenPayload
     {
-        private static readonly byte[] Marker = { (byte)'F', (byte)'L', (byte)'K', (byte)'J', 1 };
+        // Netcode for GameObjects 2.x and 3.x let each other connect, then fail on the first scene: a number of its own makes a host refuse the other.
+#if FLOCK_NETCODE_3
+        private const byte Number = 2;
+#else
+        private const byte Number = 1;
+#endif
+        private static readonly byte[] Marker = { (byte)'F', (byte)'L', (byte)'K', (byte)'J', Number };
         private const int LengthBytes = 2;
 
         internal static byte[] Wrap(string token, byte[] gameData)
@@ -38,6 +44,13 @@ namespace Flock.Providers
             if (gameLength > 0)
                 Buffer.BlockCopy(gameData, 0, payload, header + tokenBytes.Length, gameLength);
             return payload;
+        }
+
+        // True for a payload whose Flock join token carries the other number, so from a game on the other side of Netcode for GameObjects 3.0.
+        internal static bool IsFromAnotherNetcode(byte[] payload)
+        {
+            int last = Marker.Length - 1;
+            return payload != null && payload.Length > last && payload[last] != Number && payload.Take(last).SequenceEqual(Marker.Take(last));
         }
 
         // False for a payload with no join token in front: a player that did not connect through StartNetcodeAsync.
@@ -169,7 +182,7 @@ namespace Flock.Providers
             }
             if (!FlockJoinTokenPayload.TryRead(request.Payload, out string token, out byte[] gameData))
             {
-                Refuse(response, FlockNetcodeRefusedReason.NoJoinToken);
+                Refuse(response, FlockJoinTokenPayload.IsFromAnotherNetcode(request.Payload) ? FlockNetcodeRefusedReason.OtherNetcodeVersion : FlockNetcodeRefusedReason.NoJoinToken);
                 return;
             }
             response.Pending = true;

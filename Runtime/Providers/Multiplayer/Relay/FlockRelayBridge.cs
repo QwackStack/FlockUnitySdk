@@ -388,6 +388,7 @@ namespace Flock.Providers
             Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
+                FlockSockets.KeepItsPortToItself(socket);
                 socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
                 if (!_learnsTheNetcode)
                     socket.Connect(new IPEndPoint(IPAddress.Loopback, netcodePort));
@@ -482,6 +483,7 @@ namespace Flock.Providers
             try
             {
                 _socket.Close();
+                FlockSockets.KeepItsPortToItself(fresh);
                 fresh.Bind(new IPEndPoint(IPAddress.Loopback, Port));
             }
             catch (Exception)

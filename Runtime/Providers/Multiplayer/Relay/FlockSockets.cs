@@ -35,6 +35,7 @@ namespace Flock.Providers
             {
                 try
                 {
+                    KeepItsPortToItself(dualStack);
                     dualStack.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
                     return dualStack;
                 }
@@ -170,6 +171,7 @@ namespace Flock.Providers
                         throw new SocketException((int)SocketError.AddressFamilyNotSupported);
                     dualStack = new UdpClient(AddressFamily.InterNetworkV6);
                     dualStack.Client.DualMode = true;
+                    KeepItsPortToItself(dualStack.Client);
                     return dualStack;
                 }
                 catch (Exception refused) when (IsRefusal(refused))
@@ -178,7 +180,22 @@ namespace Flock.Providers
                     _dualStackRefused = true;
                 }
             }
-            return new UdpClient(AddressFamily.InterNetwork);
+            UdpClient ipv4 = new UdpClient(AddressFamily.InterNetwork);
+            KeepItsPortToItself(ipv4.Client);
+            return ipv4;
+        }
+
+        /// <summary>Called on a UDP socket before it is bound, so no other socket is given its port. Everywhere but Windows, Unity makes each socket with its address reusable, and Linux (Android too) can give two such sockets one port: one of them then never hears what is sent to it.</summary>
+        internal static void KeepItsPortToItself(Socket socket)
+        {
+            try
+            {
+                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+            }
+            catch (SocketException)
+            {
+                // A platform that does not take the option: the socket works as it did, and a shared port is rare.
+            }
         }
 
         /// <summary><paramref name="address"/> as <paramref name="socket"/> sends to it: in its IPv6 form on a dual-stack socket.</summary>
@@ -206,6 +223,7 @@ namespace Flock.Providers
             Socket ipv4 = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             try
             {
+                KeepItsPortToItself(ipv4);
                 ipv4.Bind(new IPEndPoint(IPAddress.Any, 0));
             }
             catch

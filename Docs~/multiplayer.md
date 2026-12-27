@@ -28,9 +28,9 @@ Then make a queue for each mode under **Multiplayer → Matchmaking** (see [Matc
 
 In Unity:
 
-1. Install **Netcode for GameObjects** 1.x or 2.x. Flock's netcode support is its own assembly and compiles only when one
+1. Install **Netcode for GameObjects** 1.x, 2.x or 3.x. Flock's netcode support is its own assembly and compiles only when one
    of them is installed. Every player of a game must use the same major version. Verified on Unity 2021.3 with Netcode
-   1.14 and on Unity 6000.3 with Netcode 2.13.
+   1.14, on Unity 6000.3 with Netcode 2.13 and on Unity 6000.7 with Netcode 3.2.
 2. In **Flock > Settings**, **Advanced Settings** tab, **Multiplayer** card, set **Party Refresh Seconds**: how often the
    SDK reads the player's party in the background (10 by default; 0 turns it off). In code it is
    `FlockInitConfig.PartyRefreshInterval`.
@@ -623,8 +623,8 @@ public static class Connect
 | `Refused` | The host refused this player; `RefusedReason` says why. |
 | `RelayFailed` | The relay was needed and could not be used; `RelayFailureReason` says why. |
 | `HostNeverPublished` | The host did not say where to reach it within `WaitForHost`. |
-| `CouldNotConnect` | The host did not answer. |
-| `CouldNotStart` | Netcode for GameObjects refused to start, such as when the port is in use. |
+| `CouldNotConnect` | The host did not answer, or its netcode turned this player away without a reason. |
+| `CouldNotStart` | Netcode for GameObjects refused to start, such as when the port is in use, or a network prefab or the player prefab has a `GhostObject` (see [Limits today](#limits-today)). |
 | `SessionEnded` | The session ended while waiting. |
 | `NotDirect` | The host published a connection of its own kind; see [Other networking](#other-networking). |
 | `Restarted` | The game started the netcode again before this start ended, and the newer start took over. |
@@ -749,10 +749,17 @@ public static class HostWithBanList
 }
 ```
 
-A refused player's `RefusedReason` is one of `FlockNetcodeRefusedReason`'s: `no_join_token`, `join_token_invalid`,
-`already_connected`, `flock_unreachable`, `session_ended`, `not_host`, `refused_by_the_game` or `game_check_failed`.
+A refused player's `RefusedReason` is one of `FlockNetcodeRefusedReason`'s: `no_join_token`,
+`other_netcode_version`, `join_token_invalid`, `already_connected`, `flock_unreachable`, `session_ended`, `not_host`,
+`refused_by_the_game` or `game_check_failed`.
 Both ends of a game must run Flock SDK 1.77.0 or later, and the same major version of Netcode for GameObjects: a host
 refuses players on an older Flock SDK, or on another major version of Netcode.
+
+After you move a game from Netcode 2.x to 3.x, a player still on the old build is refused with `other_netcode_version`: tell
+them to update. A 2.x host whose build has a Flock SDK before 1.112.0 answers `no_join_token` to a player on Netcode 3.x
+instead. Between Netcode 1.x and a later version, or when the two builds' network prefabs or netcode settings differ, the
+player's start ends as `CouldNotConnect`. To keep two builds apart, give the new one a Game Version of its own: a session takes only players on its host's Game Version unless the host passes
+`sameVersionOnly: false`, and a queue does the same when it is set to "Same game version only".
 
 ### When the host changes
 
@@ -862,6 +869,8 @@ and a relayed player telling the host its relay address (once for each address).
 
 - **No dedicated servers.** A player hosts every session.
 - **A host cannot remove a player, and a session's data is set once** when it is created.
-- **Netcode for GameObjects 1.x and 2.x only.** Other networking uses the session's published connection and join token
+- **Netcode for GameObjects 1.x, 2.x and 3.x only.** Other networking uses the session's published connection and join token
   directly; see [Other networking](#other-networking).
+- **No hybrid mode in Netcode 3.x.** With a `GhostObject` on any network prefab or the player prefab, `StartNetcodeAsync` stops
+  the netcode and ends as `CouldNotStart`: Netcode then uses a transport of its own, which Flock cannot give players the address of.
 - **Web players** can use parties, matchmaking and sessions, but not the relay: a browser cannot open the UDP or TCP connections it needs.

@@ -406,6 +406,8 @@ namespace Flock.Tests.PlayMode
             List<KeyValuePair<string, int>> heard = new List<KeyValuePair<string, int>>();
             yield return Heard(netcode, "before", heard);
             int port = heard[0].Value;
+            using (Socket sharing = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+                Assert.Throws<SocketException>(() => sharing.Bind(new IPEndPoint(IPAddress.Loopback, port)), "The peer's loopback port is its own while the bridge is open");
 
             bridge.Close();
             Assert.AreEqual(0, bridge.PeersForTesting);
