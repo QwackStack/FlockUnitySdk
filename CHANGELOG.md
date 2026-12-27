@@ -5,6 +5,18 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.111.1]
+
+### Fixed
+
+- **Saves and events waiting on the device were dropped by a build with another game's version.** When the Game Version ID
+  belongs to another game than the API key, the server refuses every request with `game_version.game_version_not_found`, and the
+  SDK took that as a refusal of what was sent. Queued player data writes, analytics events, logs and session ends now stay on the
+  device and are sent once the build has the right version: such a refusal spends none of a queued write's 50 tries.
+- `Notification.CancelAllScheduledAsync` no longer takes that same refusal for "already cancelled": it throws it, and the
+  notifications this install scheduled stay listed.
+- The fix given for `game_version.game_version_not_found` now also names a version of another game than the API key.
+
 ## [1.111.0]
 
 Released together with the Protokite Playtest package, whose Arabic panels were checked on Unity 6000.6.

@@ -930,6 +930,30 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // The server refuses another game's version before it reads the write, so it says nothing about the write.
+        [Test]
+        public void Flush_WhileTheGameVersionIsAnotherGames_KeepsEveryWriteHoweverLong()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(404, "game_version.game_version_not_found"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                EnqueueTwoOfflineUpdates(h);
+                h.SetReachable(true);
+
+                for (int i = 0; i < 110; i++)
+                    h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+                Assert.AreEqual(110, transport.CountTo(FlockEndpoints.CommandUpdatePlayerData), "One send a flush: the first write is kept, the second waits behind it.");
+
+                // Control: a 404 about the write itself is final at once, for both.
+                transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(404, "game_command.player_data_not_found"));
+                h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+                Assert.AreEqual(112, transport.CountTo(FlockEndpoints.CommandUpdatePlayerData), "Both writes were still there");
+                Assert.AreEqual(0, ReplayRemaining(h, transport));
+            }
+        }
+
         // ---- A write reports the leaderboards that turned its score away; the cached row does not keep them ----
         [Test]
         public void UpdatePlayerDataField_ReportsTheLeaderboardsThatRefusedIt()

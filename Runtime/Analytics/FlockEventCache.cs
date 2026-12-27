@@ -365,7 +365,7 @@ namespace Flock.Analytics
                 _logger?.LogDebug($"Pending events flush deferred (unreadable response): {ex.Message}");
                 return FlushOutcome.DeferUnanswered;
             }
-            catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode))
+            catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion)
             {
                 bool refusedForItsContent = ex.StatusCode == 400 || ex.StatusCode == 413 || ex.StatusCode == 422;
                 if (refusedForItsContent && batch.Count > 1)

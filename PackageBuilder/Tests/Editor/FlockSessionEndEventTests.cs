@@ -344,6 +344,25 @@ namespace Flock.Tests.Editor
             Assert.IsTrue(Ends(transport).Last().Url.Contains(ServerSessionId));
         }
 
+        // A 404 about anything else drops the end: Sdk_AnEndedLaunchsSessionRegisteredEarlier_WhoseEndReadsAsNotFound_IsDroppedAtOnce.
+        [Test]
+        public void AnEndRefusedBecauseTheGameVersionIsNotFoundIsKeptAndSentLater()
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            SignInAndStart("player-a");
+            _end = () => FlockFakeTransport.Coded(404, "game_version.game_version_not_found");
+            _h.Run(() => _h.Client.Analytics.EndSessionAsync());
+            Flush();
+            int refused = Ends(transport).Count;
+            Assert.Greater(refused, 0, "Control: the end was sent and refused");
+
+            _end = () => FlockFakeTransport.Ok("{\"ok\":true}");
+            Flush();
+            Assert.AreEqual(refused + 1, Ends(transport).Count, "Sent again once the version is found");
+            Flush();
+            Assert.AreEqual(refused + 1, Ends(transport).Count, "And only once");
+        }
+
         [Test]
         public void TheSessionsLengthIsRoundedToWholeSeconds()
         {

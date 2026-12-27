@@ -35,6 +35,9 @@ namespace Flock.Exceptions
         /// <summary>Typed form of <see cref="Code"/> for readable checks/switches; <see cref="FlockErrorCode.Unknown"/> when there was no code or this SDK version doesn't recognize it.</summary>
         public FlockErrorCode ErrorCode => FlockErrorCodes.Parse(Code);
 
+        // Another game's version than the API key's: refused before the server reads what was sent, so it says nothing about that.
+        internal bool IsAboutTheGameVersion => ErrorCode == FlockErrorCode.GameVersionGameVersionNotFound;
+
         /// <summary>Composed from <see cref="Operation"/>, the server's reason, the code/status tag and <see cref="Hint"/> so one console line names both the problem and the fix.</summary>
         public override string Message => ComposeMessage();
 
