@@ -21,7 +21,7 @@ namespace Flock.Tests.PlayMode
 
         internal FakeStunServer()
         {
-            _socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            _socket = FakeRelayServer.ServerOn(new IPEndPoint(IPAddress.Loopback, 0));
             Port = ((IPEndPoint)_socket.Client.LocalEndPoint).Port;
             _thread = new Thread(Serve) { IsBackground = true, Name = "Fake STUN server" };
             _thread.Start();

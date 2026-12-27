@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
+using Flock.Providers;
 
 namespace Flock.Tests.PlayMode
 {
@@ -129,9 +130,9 @@ namespace Flock.Tests.PlayMode
             // One port on both loopbacks, so a login's one port reaches either; another pair is tried when the IPv6 port is taken.
             for (int attempt = 0; ; attempt++)
             {
-                _socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                _socket = ServerOn(new IPEndPoint(IPAddress.Loopback, 0));
                 Port = ((IPEndPoint)_socket.Client.LocalEndPoint).Port;
-                _socket6 = OnIpv6Loopback(() => new UdpClient(new IPEndPoint(IPAddress.IPv6Loopback, Port)), out bool taken);
+                _socket6 = OnIpv6Loopback(() => ServerOn(new IPEndPoint(IPAddress.IPv6Loopback, Port)), out bool taken);
                 if (!taken || attempt == 20)
                     break;
                 _socket.Close();
@@ -150,6 +151,23 @@ namespace Flock.Tests.PlayMode
             _tls = Listen(Secured, out _tls6);
             TcpPort = ((IPEndPoint)_tcp.LocalEndpoint).Port;
             TlsPort = ((IPEndPoint)_tls.LocalEndpoint).Port;
+        }
+
+        // A server's UDP socket whose port no client can be given too: on Linux one was, heard its own request as the answer, and the relay heard nothing.
+        internal static UdpClient ServerOn(IPEndPoint address)
+        {
+            UdpClient server = new UdpClient(address.AddressFamily);
+            try
+            {
+                FlockSockets.KeepItsPortToItself(server.Client);
+                server.Client.Bind(address);
+                return server;
+            }
+            catch
+            {
+                server.Close();
+                throw;
+            }
         }
 
         // True where the machine has an IPv6 loopback the relay listens on too (a CI container may have none).

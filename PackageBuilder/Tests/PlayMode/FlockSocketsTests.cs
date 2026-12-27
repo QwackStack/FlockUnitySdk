@@ -136,6 +136,23 @@ namespace Flock.Tests.PlayMode
             }
         }
 
+        // Fails without the option on Linux, which CI runs: Windows gives no socket a taken port anyway.
+        [Test]
+        public void ASocketsPort_IsGivenToNoOtherSocket([Values] bool withoutIpv6)
+        {
+            FlockSockets.DualStackRefusedForTesting = withoutIpv6;
+            using (Socket socket = FlockSockets.Open())
+            using (UdpClient client = FlockSockets.OpenClient())
+            {
+                client.Client.Bind(new IPEndPoint(client.Client.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+                foreach (Socket taken in new[] { socket, client.Client })
+                {
+                    using (Socket sharing = new Socket(taken.AddressFamily, SocketType.Dgram, ProtocolType.Udp))
+                        Assert.Throws<SocketException>(() => sharing.Bind(taken.LocalEndPoint), "A second socket took the same port");
+                }
+            }
+        }
+
         [Test]
         public void TwoDualStackSockets_ReachEachOther_OverIpv4Loopback()
         {

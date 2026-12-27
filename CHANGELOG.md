@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   runs Netcode for GameObjects 3.x and the other 2.x. Netcode itself lets the two connect, and the player then stays stuck,
   unable to read the host's scenes. A 2.x host on a Flock SDK before 1.112.0 refuses a player on 3.x with `no_join_token`.
 
+### Fixed
+
+- **Two of the SDK's multiplayer connections on one device could, rarely, be given the same port** on Android and Linux.
+  One of them then heard nothing: a relay did not open, or a relayed player's packets went to another player's connection. Each
+  connection now keeps its port to itself.
+
 ## [1.111.1]
 
 ### Fixed
