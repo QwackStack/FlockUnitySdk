@@ -3,6 +3,6 @@ namespace Flock
 {
     internal static class FlockSdkVersion
     {
-        internal const string Current = "1.111.0";
+        internal const string Current = "1.111.1";
     }
 }

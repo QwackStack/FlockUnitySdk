@@ -97,8 +97,8 @@ namespace Flock.Providers
                     }
                     else
                     {
-                        // A refusal of the game's API key says nothing about the write, so however long the key is wrong the write is kept.
-                        if (!(failure is FlockAuthException refused && refused.IsAboutTheGamesApiKey))
+                        // A refusal of the game's API key or version says nothing about the write, so however long either is wrong the write is kept.
+                        if (!failure.IsAboutTheGameVersion && !(failure is FlockAuthException refused && refused.IsAboutTheGamesApiKey))
                             write.Attempts++;
 
                         // transient/401 -> keep queued; permanent 4xx will never succeed -> drop so it cant block the queue.
@@ -430,7 +430,7 @@ namespace Flock.Providers
             }
         }
 
-        // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 is recoverable via re-login -> keep queued.
+        // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 (re-login) and another game's version (a corrected build) are recoverable -> keep queued.
         private static bool IsPermanentFailure(FlockException ex)
         {
             // Not permanent: a captive portal means the server never saw the write, and we cannot tell that
@@ -442,7 +442,7 @@ namespace Flock.Providers
             if (ex is FlockAuthException)
                 return ex.StatusCode == 403 && !string.IsNullOrEmpty(ex.Code);
 
-            return FlockNetworkException.IsPermanentStatus(ex.StatusCode);
+            return FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion;
         }
 
         // Evicts the optimistic cache row a rejected write had written, so the next read pulls authoritative state.

@@ -427,7 +427,7 @@ namespace Flock.Providers
         }
 
         /// <summary>Cancels every pending schedule the player has and returns how many the server actually cancelled. Entries the server no longer recognises are dropped rather than failing the batch.</summary>
-        /// <remarks>Asks the server which schedules are pending, so it also cancels ones made before a reinstall or on another device. Falls back to this install's local list if that read fails.</remarks>
+        /// <remarks>Asks the server which schedules are pending, so it also cancels ones made before a reinstall or on another device. Falls back to this install's local list if that read fails, except when the API key is refused or the Game Version ID belongs to another game: that is thrown, as every cancel would be refused too.</remarks>
         public async Task<int> CancelAllScheduledAsync(CancellationToken cancellationToken = default)
         {
             RequireAuthenticated();
@@ -446,7 +446,7 @@ namespace Flock.Providers
                     await CancelScheduledForAsync(id, asker, playerId, cancellationToken);
                     cancelled++;
                 }
-                catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode))
+                catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion)
                 {
                     // Already delivered, already cancelled, or unknown to the server — it isn't pending either way.
                     UntrackPending(playerId, id);
@@ -473,7 +473,8 @@ namespace Flock.Providers
                     return ids;
                 }
             }
-            catch (FlockNetworkException)
+            // Another game's version refuses every cancel too, so it is thrown.
+            catch (FlockNetworkException ex) when (!ex.IsAboutTheGameVersion)
             {
                 Client.Logger.LogWarning("Could not read scheduled notifications from the server; cancelling only what this install tracked.");
             }

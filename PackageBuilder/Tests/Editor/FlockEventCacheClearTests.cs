@@ -90,6 +90,22 @@ namespace Flock.Tests.Editor
             Assert.AreEqual(1, cache.PendingCount, "Recoverable auth failures must leave the batch for the next attempt.");
         }
 
+        // The game version is checked before the batch is read; a 404 about anything else is final.
+        [TestCase("game_version.game_version_not_found", 1)]
+        [TestCase("analytics.not_found", 0)]
+        public void Flush_NotFound_KeepsBatchOnlyForAnotherGamesVersion(string code, int kept)
+        {
+            FlockEventCache<Dummy> cache = new FlockEventCache<Dummy>(_tempDir, "sub", 100, 10, new NullFlockLogger());
+            cache.Enqueue(new Dummy { Value = "a" });
+
+            cache.FlushAsync((batch, ct) => throw new FlockNetworkException("Not found", 404) { Code = code },
+                CancellationToken.None).GetAwaiter().GetResult();
+
+            Assert.AreEqual(kept, cache.PendingCount);
+            // Answered, so the periodic flush waits longer each time rather than sending every interval for good.
+            Assert.AreEqual(kept == 1 ? FlockDrainEnding.StoppedAnswered : FlockDrainEnding.Finished, cache.LastDrainEnding);
+        }
+
         [Test]
         public void Clear_EmptyCache_IsNoOp()
         {

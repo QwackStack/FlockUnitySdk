@@ -272,7 +272,7 @@ public static class Reminders
 }
 ```
 
-That one is bookkeeping rather than a server query: it only knows this install's own schedules and infers delivery from the clock, dropping entries once their time passes. Prefer `GetScheduledAsync` and keep this for offline reads. `CancelAllScheduledAsync` uses the server list and falls back to this one if that read fails. `ClearCache()` preserves the local list; it's state, not cache.
+That one is bookkeeping rather than a server query: it only knows this install's own schedules and infers delivery from the clock, dropping entries once their time passes. Prefer `GetScheduledAsync` and keep this for offline reads. `CancelAllScheduledAsync` uses the server list and falls back to this one if that read fails (a refused API key or a Game Version ID of another game is thrown instead, since every cancel would be refused too). `ClearCache()` preserves the local list; it's state, not cache.
 
 ## Push device tokens
 

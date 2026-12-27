@@ -716,6 +716,44 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // The server never looked at the schedule, so it is still pending.
+        [Test]
+        public void CancelAll_WhileTheGameVersionIsNotFound_KeepsTheScheduleAndThrows()
+        {
+            FlockFakeTransport transport = ScheduleTransport(FlockFakeTransport.Coded(404, "game_version.game_version_not_found"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Notification.ScheduleAsync("GameplayTest", DeliverAt));
+
+                FlockNetworkException refused = Assert.Throws<FlockNetworkException>(() => h.Run(() => h.Client.Notification.CancelAllScheduledAsync()));
+
+                Assert.AreEqual(FlockErrorCode.GameVersionGameVersionNotFound, refused.ErrorCode);
+                Assert.AreEqual(1, h.Client.Notification.GetPendingSchedules().Count);
+            }
+        }
+
+        // The list is refused first; with nothing tracked by this install, an empty walk would read as "all cancelled".
+        [Test]
+        public void CancelAll_WhenTheListIsRefusedForAnotherGamesVersion_ThrowsWithNothingTracked()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.NotificationSchedule, FlockFakeTransport.Coded(404, "game_version.game_version_not_found"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                FlockNetworkException refused = Assert.Throws<FlockNetworkException>(() => h.Run(() => h.Client.Notification.CancelAllScheduledAsync()));
+                Assert.AreEqual(FlockErrorCode.GameVersionGameVersionNotFound, refused.ErrorCode);
+
+                // Control: a list the server failed to read still falls back to what this install tracked, here nothing.
+                transport.On(FlockEndpoints.NotificationSchedule, FlockFakeTransport.Status(503, "{}"));
+                Assert.AreEqual(0, h.Run(() => h.Client.Notification.CancelAllScheduledAsync()));
+            }
+        }
+
         // ---- NOTIF-24: pending schedules are per-player on a shared device ----
         [Test]
         public void PendingSchedules_ArePlayerScoped()
