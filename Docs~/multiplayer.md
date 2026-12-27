@@ -519,7 +519,45 @@ public class PartySearch : MonoBehaviour
 ```
 
 The SDK checks a search every 3 seconds. `FlockMatchmakingOptions.Attributes` passes your own data with a search;
-matching does not use it yet.
+matching does not use it.
+
+### Region and skill
+
+A queue can match players by region or by skill, set on the queue in the Flock dashboard. Send what it matches on with
+the search:
+
+```csharp
+FlockMatchmakingOptions options = new FlockMatchmakingOptions
+{
+    Region = "eu-west",
+    Skill = 1450,
+    Pings = new Dictionary<string, int> { { "eu-west", 32 }, { "us-east", 95 } },
+};
+FlockMatchmakingResult result = await FlockClient.Instance.Multiplayer.FindMatchAsync("ranked", options);
+```
+
+| Value | What it is |
+| --- | --- |
+| `Region` | A name your game chooses, up to 32 characters, letter case included. |
+| `Skill` | A number on your own scale, from -1,000,000,000 to 1,000,000,000. A queue with teams balances them by it. |
+| `Pings` | The round trip your game measured to each region, in milliseconds (0 to 60,000), for up to 32 regions. A queue can count a player whose ping to the match's region is low enough as being in it. |
+
+Only what you set is sent. A queue that matches by region needs a `Region` for every player, and one that matches by skill
+a `Skill`: a search without it is refused with `MatchmakingSearchInputRequired`. A value out of range is refused before
+sending, with a `FlockValidationException`.
+
+For a party, the leader's values count for every member. `Members` gives a member their own; what you leave unset there
+stays the leader's. Options passed by a member's game are not sent, so the leader's game puts them in `Members`:
+
+```csharp
+FlockMatchmakingOptions options = new FlockMatchmakingOptions
+{
+    Region = "eu-west",
+    Skill = 1450,
+    Members = new Dictionary<string, FlockMatchRules> { { friendPlayerId, new FlockMatchRules { Skill = 1720 } } },
+};
+FlockMatchmakingResult result = await party.FindMatchAsync("ranked", options);
+```
 
 | `FlockMatchmakingOutcome` | When |
 | --- | --- |
@@ -534,8 +572,8 @@ taken from their game's last read of the party: have every member's game call `G
 
 Errors: `MatchmakingQueueNotFound`, `MatchmakingPlayerNotEligible` (not in the queue's allowed segments),
 `MatchmakingPartyTooLarge` (more players than the queue, or one of its teams, holds), `MatchmakingNotPartyLeader`,
-`MatchmakingVersionMismatch`, `MatchmakingSearchInputRequired` (the queue matches by region or skill, which this SDK does
-not send: search in a queue without those rules).
+`MatchmakingVersionMismatch`, `MatchmakingSearchInputRequired` (the queue matches by region or skill, and a
+player in the search sent none: see [Region and skill](#region-and-skill)).
 
 ## Connecting players
 
@@ -823,8 +861,6 @@ and a relayed player telling the host its relay address (once for each address).
 ## Limits today
 
 - **No dedicated servers.** A player hosts every session.
-- **No skill or region matching yet.** Flock stores a search's attributes but matches in the order players search. Use a
-  queue per mode and region (`coop-4-eu`, `coop-4-na`).
 - **A host cannot remove a player, and a session's data is set once** when it is created.
 - **Netcode for GameObjects 1.x and 2.x only.** Other networking uses the session's published connection and join token
   directly; see [Other networking](#other-networking).

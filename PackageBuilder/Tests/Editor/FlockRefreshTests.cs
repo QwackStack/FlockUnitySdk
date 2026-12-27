@@ -112,16 +112,18 @@ namespace Flock.Tests.Editor
         }
 
         // ---- RFSH-07 ----
-        // A 403 means "not allowed" (not the host, not the party leader, a proxy's refusal), never a lapsed sign-in, so no
-        // new token is asked for and the request is not sent again. RFSH-01 is the control: a 401 still refreshes and retries.
-        [TestCase(true)]
-        [TestCase(false)]
-        public void Data403_IsNotAnsweredWithARefresh(bool coded)
+        // Neither a 403 ("not allowed") nor a 401 about the game's API key is a lapsed sign-in, so no new token is asked for and the
+        // request is not sent again. RFSH-01 is the control: any other 401 still refreshes and retries.
+        [TestCase(403, "multiplayer.not_host")]
+        [TestCase(403, null)]
+        [TestCase(401, "game.invalid_api_key")]
+        [TestCase(401, "game.missing_api_key")]
+        public void ARefusalNotAboutTheSignInSendsNoRefresh(int status, string code)
         {
             FlockFakeTransport transport = new FlockFakeTransport();
-            transport.On(Path, coded
-                ? FlockFakeTransport.Coded(403, "multiplayer.not_host")
-                : FlockFakeTransport.Status(403, "<html>Forbidden</html>"));
+            transport.On(Path, code == null
+                ? FlockFakeTransport.Status(status, "<html>Forbidden</html>")
+                : FlockFakeTransport.Coded(status, code));
             transport.On(FlockEndpoints.PlayerTokenRefresh, RefreshOk("player-a"));
             using (FlockTestClient h = FlockTestClient.Create(transport))
             {
@@ -131,12 +133,12 @@ namespace Flock.Tests.Editor
 
                 FlockAuthException refused = Assert.Throws<FlockAuthException>(() => h.Run(() => p.FetchAsync("c", "k", Path)));
 
-                Assert.AreEqual(403, refused.StatusCode);
+                Assert.AreEqual(status, refused.StatusCode);
                 Assert.AreEqual(1, transport.CountTo(Path), "Sent once, not again after a refresh.");
-                Assert.AreEqual(0, transport.CountTo(FlockEndpoints.PlayerTokenRefresh), "No refresh for a 403.");
+                Assert.AreEqual(0, transport.CountTo(FlockEndpoints.PlayerTokenRefresh), "No refresh.");
                 Assert.IsTrue(h.Client.IsAuthenticated, "The player stays signed in.");
-                if (coded)
-                    Assert.AreEqual(FlockErrorCode.MultiplayerNotHost, refused.ErrorCode);
+                if (code != null)
+                    Assert.AreEqual(code, refused.Code);
             }
         }
 
@@ -298,6 +300,32 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(playerB, saved?.AccessToken, "Player B's saved sign-in is kept");
                 Assert.AreEqual("refresh-shared", saved?.RefreshToken);
                 Assert.AreEqual("player-b", h.Client.CurrentPlayerId);
+            }
+        }
+
+        // One wrong key must not delete a sign-in that is still good; a 403 there is a proxy's, as the server never sends one. The next test is the control.
+        [TestCase(401, "game.invalid_api_key")]
+        [TestCase(401, "game.missing_api_key")]
+        [TestCase(401, "game.a_newer_code")]
+        [TestCase(403, null)]
+        public void ARefreshRefusedForAnythingButTheTokenKeepsTheSignInWhichRenewsLater(int status, string code)
+        {
+            bool fixedSince = false;
+            FlockFakeTransport transport = RefreshAnsweredBy(() => fixedSince ? RefreshOk("player-a")
+                : code == null ? FlockFakeTransport.Status(status, "<html>Forbidden</html>") : FlockFakeTransport.Coded(status, code));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            using (SignInEvents events = new SignInEvents())
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                Assert.IsFalse(h.Run(() => h.Client.TryRefreshTokenAsync(CancellationToken.None)));
+                Assert.IsTrue(h.Client.IsAuthenticated, "Still signed in");
+                Assert.IsNotNull(h.Client.LoadPersistedTokens(), "The saved sign-in stays");
+                Assert.AreEqual(0, events.Expired);
+
+                fixedSince = true;
+                Assert.IsTrue(h.Run(() => h.Client.TryRefreshTokenAsync(CancellationToken.None)), "The same sign-in renews");
             }
         }
 

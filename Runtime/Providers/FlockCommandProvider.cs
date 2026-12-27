@@ -97,7 +97,9 @@ namespace Flock.Providers
                     }
                     else
                     {
-                        write.Attempts++;
+                        // A refusal of the game's API key says nothing about the write, so however long the key is wrong the write is kept.
+                        if (!(failure is FlockAuthException refused && refused.IsAboutTheGamesApiKey))
+                            write.Attempts++;
 
                         // transient/401 -> keep queued; permanent 4xx will never succeed -> drop so it cant block the queue.
                         // The cap backstops anything misread as transient; generous so a real outage keeps the writes.

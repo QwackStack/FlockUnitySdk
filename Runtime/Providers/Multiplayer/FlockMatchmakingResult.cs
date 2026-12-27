@@ -19,11 +19,27 @@ namespace Flock.Providers
         public const string Cancelled = "cancelled";
     }
 
-    /// <summary>What the game can choose about a search.</summary>
-    public sealed class FlockMatchmakingOptions
+    /// <summary>What a player is matched on, for a queue that matches by region or skill (set on the queue in the Flock dashboard). Only what is set is sent.</summary>
+    public class FlockMatchRules
     {
-        /// <summary>The game's own data on the search, passed to the server as given.</summary>
+        /// <summary>The player's region, as the game names it: up to 32 characters, letter case included. A queue that matches by region needs one for every player.</summary>
+        public string Region { get; set; }
+
+        /// <summary>The player's skill on the game's own scale, from -1,000,000,000 to 1,000,000,000. A queue that matches by skill needs one for every player; a queue with teams balances them by it.</summary>
+        public double? Skill { get; set; }
+
+        /// <summary>The round trip the game measured to each region, in milliseconds (0 to 60,000), for up to 32 regions. A queue that matches by region can count a player whose ping to the match's region is low enough as being in it.</summary>
+        public IReadOnlyDictionary<string, int> Pings { get; set; }
+    }
+
+    /// <summary>What the game can choose about a search: what the player is matched on, and the game's own data. For a party, the leader's values count for every member.</summary>
+    public sealed class FlockMatchmakingOptions : FlockMatchRules
+    {
+        /// <summary>The game's own data on the search, passed to the server as given; matching does not use it.</summary>
         public IReadOnlyDictionary<string, object> Attributes { get; set; }
+
+        /// <summary>For a party's search: a member's player id and what that member is matched on instead of the leader's values. What it leaves unset stays the leader's.</summary>
+        public IReadOnlyDictionary<string, FlockMatchRules> Members { get; set; }
     }
 
     /// <summary>A search for a match that has ended: matched, or how it ended without one.</summary>

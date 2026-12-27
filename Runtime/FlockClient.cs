@@ -109,7 +109,7 @@ namespace Flock
             InitializationError = null;
         }
 
-        /// <summary>Token refresh failed — re-login required. Prefer <see cref="FlockEvents.OnAuthExpired"/>; kept for back-compat.</summary>
+        /// <summary>The server refused the refresh token — re-login required. Prefer <see cref="FlockEvents.OnAuthExpired"/>; kept for back-compat.</summary>
         public event Action OnSessionExpired;
 
         private FlockAuthProvider _authentication;
@@ -644,7 +644,9 @@ namespace Flock
             if (!success)
                 _logger.LogException(new FlockAuthException("The player's sign-in could not be renewed")
                 {
-                    Hint = "Sign the player in again. If the device was offline, wait for the connection and renew again first."
+                    Hint = IsAuthenticated
+                        ? "The player is still signed in: fix the cause logged before this, or wait for the connection if the device was offline, then renew again."
+                        : "Sign the player in again."
                 });
             
             return success;
@@ -749,7 +751,8 @@ namespace Flock
                 AnnounceTokenRefreshed();
                 return true;
             }
-            catch (FlockAuthException e)
+            // Any other refusal keeps the sign-in: ending it would delete a saved one that is still good.
+            catch (FlockAuthException e) when (e.IsAboutThePlayersSignIn)
             {
                 if (IsSignInOver(signInNumber))
                     return false;

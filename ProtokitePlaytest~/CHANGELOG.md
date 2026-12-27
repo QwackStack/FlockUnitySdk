@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 It is released with the Flock SDK, at the Flock SDK's version.
 
+## [1.111.0]
+
+### Changed
+- The README and the **Text Language** tooltip say that Arabic panels need no setting on Unity 6000.6, which no longer has Enable Advanced Text (checked on
+  6000.6.7f1). The package's test of that setting now runs there too.
+
 ## [1.110.1]
 
 ### Fixed

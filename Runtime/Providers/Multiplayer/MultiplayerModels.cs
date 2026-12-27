@@ -259,7 +259,19 @@ namespace Flock.Providers
         public string SessionId { get; set; }
     }
 
-    internal sealed class CreateTicketBody
+    internal class MatchRulesBody
+    {
+        [JsonProperty("region", NullValueHandling = NullValueHandling.Ignore)]
+        public string Region { get; set; }
+
+        [JsonProperty("skill", NullValueHandling = NullValueHandling.Ignore)]
+        public double? Skill { get; set; }
+
+        [JsonProperty("pings", NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, int> Pings { get; set; }
+    }
+
+    internal sealed class CreateTicketBody : MatchRulesBody
     {
         [JsonProperty("queue_id")]
         public string QueueId { get; set; }
@@ -269,5 +281,8 @@ namespace Flock.Providers
 
         [JsonProperty("party_id", NullValueHandling = NullValueHandling.Ignore)]
         public string PartyId { get; set; }
+
+        [JsonProperty("members", NullValueHandling = NullValueHandling.Ignore)]
+        public Dictionary<string, MatchRulesBody> Members { get; set; }
     }
 }

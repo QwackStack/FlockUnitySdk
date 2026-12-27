@@ -470,8 +470,9 @@ player signs out on a shared device or you're responding to a compromised sessio
 ## Token Refresh
 
 The SDK silently refreshes the access token when the server answers `401`. A `403` is never answered with a refresh: it means the
-player may not do what was asked (for example, a player who is not the host), not that the sign-in lapsed. You can also
-refresh yourself, and listen for the case where the refresh fails (the
+player may not do what was asked (for example, a player who is not the host), not that the sign-in lapsed. Nor is a `401`
+about the game's API key (`game.invalid_api_key`, `game.missing_api_key`): fix the key, and the player stays signed in. You can
+also refresh yourself, and listen for the case where the server refuses the refresh token (the
 player must sign in again). A refresh that answers after the player signed out,
 or after another player signed in, is ignored, so it never signs the earlier player
 back in. The server takes only the newest refresh token of each player, so a refresh that answers after
@@ -503,7 +504,7 @@ public class SignInWatcher : MonoBehaviour
         FlockEvents.OnAuthExpired -= HandleAuthExpired;
     }
 
-    // The refresh failed: the player must sign in again.
+    // The server refused the refresh token: the player must sign in again.
     private void HandleAuthExpired()
     {
         Debug.Log("Show the login screen");

@@ -584,6 +584,7 @@ The feedback form has a switch at the end of its title row naming the other lang
 never saved; the session-ended screen follows it, and the consent and upload-network questions keep Text Language.
 
 Unity joins Arabic letters only on **Unity 6.1 or newer** with **Project Settings > UI Toolkit > Enable Advanced Text** on.
+Unity 6000.6 no longer has that setting: there Arabic is joined with nothing to turn on (checked on 6000.6.7f1).
 Elsewhere the panels are drawn in English, the form has no switch, and the Console warns once a launch:
 `Text Language is Arabic, but the playtest's panels are drawn in English: …`. Turning the setting on makes Unity carry its
 text-shaping data (about 0.4 MB in a Windows build) in builds; text you draw yourself is unchanged unless it asks for Unity's advanced text

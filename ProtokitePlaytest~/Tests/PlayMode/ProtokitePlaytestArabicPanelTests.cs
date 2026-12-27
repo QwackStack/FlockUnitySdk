@@ -200,7 +200,9 @@ namespace Protokite.Playtest.Tests
             Label studiosArabic = form.Root.Query<Label>().Where(label => label.text.StartsWith("هل ستلعب")).First();
             Assert.AreEqual(TextGeneratorType.Advanced, studiosArabic.resolvedStyle.unityTextGenerator, "The studio's Arabic question is joined on the English form");
             Assert.AreEqual(LanguageDirection.RTL, studiosArabic.languageDirection, "And reads right to left");
-            Assert.AreNotEqual(TextGeneratorType.Advanced, form.Root.Q<Label>().resolvedStyle.unityTextGenerator, "The studio's English title keeps the standard drawing");
+            // Unity's own drawing differs by version (6000.6 draws all text with the advanced generator), so what counts is that none is set here.
+            Assert.AreEqual(StyleKeyword.Null, form.Root.style.unityTextGenerator.keyword, "The form drawn again in English lets go of Arabic's drawing");
+            Assert.AreEqual(StyleKeyword.Null, form.Root.Q<Label>().style.unityTextGenerator.keyword, "The studio's English title keeps Unity's own drawing");
 #endif
             yield return Screenshot("form-switched-to-english");
             Assert.IsEmpty(_heard, "Nothing logged as an error while drawn");
