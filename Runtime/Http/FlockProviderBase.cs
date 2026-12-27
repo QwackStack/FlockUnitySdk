@@ -79,8 +79,7 @@ namespace Flock.Http
                 {
                     return await Client.RetryHandler.ExecuteAsync(send, cancellationToken, retryAmbiguousFailures: idempotent, maxRetriesOverride: maxRetriesOverride);
                 }
-                // A 403 means "not allowed", never a lapsed sign-in (that is a 401), so a new token would change nothing.
-                catch (FlockAuthException refused) when (Client.IsAuthenticated && refused.StatusCode != 403)
+                catch (FlockAuthException refused) when (Client.IsAuthenticated && refused.IsAboutThePlayersSignIn)
                 {
                     Client.Logger.LogDebug("Access token expired, attempting silent refresh");
                     bool refreshed = await Client.TryRefreshTokenAsync(signInNumber, cancellationToken);

@@ -211,7 +211,9 @@ namespace Protokite.Playtest.Tests
             {
 #if UNITY_6000_1_OR_NEWER
                 Type projectSettings = Type.GetType("UnityEditor.UIElements.UIToolkitProjectSettings, UnityEditor.UIElementsModule", true);
-                bool enableAdvancedText = (bool)projectSettings.GetProperty("enableAdvancedText", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).GetValue(null);
+                System.Reflection.PropertyInfo setting = projectSettings.GetProperty("enableAdvancedText", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                // Unity 6000.6 has no such setting: advanced text is always there.
+                bool enableAdvancedText = setting == null || (bool)setting.GetValue(null);
                 Assert.AreEqual(enableAdvancedText, ProtokitePlaytestPanel.DrawsJoinedArabicWith(settings), "Project Settings > UI Toolkit > Enable Advanced Text is " + enableAdvancedText);
 #else
                 Assert.IsFalse(ProtokitePlaytestPanel.DrawsJoinedArabicWith(settings), "Below Unity 6.1 no panel joins Arabic letters");

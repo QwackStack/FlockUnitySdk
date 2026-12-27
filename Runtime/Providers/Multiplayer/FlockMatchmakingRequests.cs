@@ -15,9 +15,8 @@ namespace Flock.Providers
         }
 
         // A retry after a lost answer is refused as already queued, which the caller answers as a search left behind.
-        internal Task<List<TicketRecord>> CreateAsync(int signInNumber, string queueId, string partyId, IReadOnlyDictionary<string, object> attributes, CancellationToken cancellationToken)
+        internal Task<List<TicketRecord>> CreateAsync(int signInNumber, CreateTicketBody body, CancellationToken cancellationToken)
         {
-            CreateTicketBody body = new CreateTicketBody { QueueId = queueId, PartyId = partyId, Attributes = attributes };
             return ExecuteAsync(async () =>
             {
                 GenericResponse<List<TicketRecord>> response = await FlockHttpClient.PostAsync<GenericResponse<List<TicketRecord>>>(

@@ -117,6 +117,12 @@ namespace Flock.Exceptions
     {
         public FlockAuthException(string message) : base(message) { }
         public FlockAuthException(string message, Exception innerException) : base(message, innerException) { }
+
+        // The server checks the key before it reads the player's token or the request, and codes such a refusal game.*.
+        internal bool IsAboutTheGamesApiKey => StatusCode == 401 && Code != null && Code.StartsWith("game.", StringComparison.Ordinal);
+
+        // Not a 403 ("not allowed"), nor a 401 about the game's API key.
+        internal bool IsAboutThePlayersSignIn => StatusCode != 403 && !IsAboutTheGamesApiKey;
     }
 
     public class FlockValidationException : FlockException

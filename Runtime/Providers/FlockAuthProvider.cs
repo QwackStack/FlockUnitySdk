@@ -138,10 +138,10 @@ namespace Flock.Providers
                 // A refresh the server refused cleared the sign-in, and another sign-in meanwhile replaced it.
                 if (Client.SignInNumber != restoredSignIn || !Client.IsAuthenticated)
                     return false;
-                // One that never reached the server keeps it: a launch with no network does not sign the player out, and the
+                // Any other failure keeps it: a launch with no network, or a wrong API key, does not sign the player out, and the
                 // next call refreshes the token again.
                 if (!refreshed)
-                    Client.Logger.LogWarning("Session restore: the token could not be refreshed (no answer from the server); the sign-in is kept and the next call refreshes it");
+                    Client.Logger.LogWarning("Session restore: the token could not be refreshed, for the reason logged before this; the sign-in is kept and the next call refreshes it");
             }
 
             Client.Logger.LogInfo($"Restored session for PlayerId: {Client.CurrentPlayerId}");

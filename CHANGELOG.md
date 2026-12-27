@@ -5,6 +5,29 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.111.0]
+
+Released together with the Protokite Playtest package, whose Arabic panels were checked on Unity 6000.6.
+
+### Added
+
+- **Matching by region and skill.** `FlockMatchmakingOptions` takes `Region`, `Skill` and `Pings` for a queue whose rules match
+  players by them, and `Members` for a party's members with values of their own. Only what is set is sent, and a value out of
+  range is refused before sending. Until now every search in such a queue was refused with `MatchmakingSearchInputRequired`.
+
+### Fixed
+
+- **A wrong or missing API key signed players out for good.** When the server refused the game's API key, the SDK took it as
+  the player's sign-in having ended: it asked for a new token, was refused for the same key, and deleted the saved sign-in, so
+  it stayed lost after the server accepted the key again. A refusal about the API key (`game.invalid_api_key`, `game.missing_api_key`) is
+  now returned as it is, with no token refresh, and never ends a sign-in; nor does a 403 answering a refresh, which the Flock
+  server does not send there (a proxy or a firewall does). The next refresh works once the cause is fixed. A sign-in still
+  ends when the server refuses the refresh token itself.
+- A player data write queued offline stays queued while the server refuses the API key, and is sent once the key works.
+- The failure of `Authentication.RefreshTokenAsync()` said to sign the player in again even when the sign-in was kept. It now says
+  the player is still signed in and to fix the cause logged before it. The warning of a session restore whose refresh failed no
+  longer blames a missing answer from the server for every cause.
+
 ## [1.110.1]
 
 Released together with the Protokite Playtest package's fixes for Unity 6.5 and newer.

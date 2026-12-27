@@ -52,7 +52,7 @@ namespace Protokite.Playtest
         [Tooltip("None by default. A key that hides the session timer and shows it again, for the rest of the launch.")]
         [SerializeField, ProtokitePlaytestKeyField] private KeyCode sessionTimerHideKey = KeyCode.None;
 
-        [Tooltip("English by default. The language the playtest's own panels start in at each launch, whatever the machine's. Arabic is drawn right to left on Unity 6.1 or newer with Project Settings > UI Toolkit > Enable Advanced Text on; elsewhere the panels stay English and the log says why.")]
+        [Tooltip("English by default. The language the playtest's own panels start in at each launch, whatever the machine's. Arabic is drawn right to left on Unity 6.1 or newer with Project Settings > UI Toolkit > Enable Advanced Text on (Unity 6000.6 needs nothing turned on); elsewhere the panels stay English and the log says why.")]
         [SerializeField] private ProtokitePlaytestTextLanguage textLanguage = ProtokitePlaytestTextLanguage.English;
 
         [Header("Player consent")]

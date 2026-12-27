@@ -143,6 +143,108 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator FindMatch_SendsOnlyWhatIsSetToMatchOn_AsItWasWhenAsked()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Dictionary<string, int> pings = new Dictionary<string, int> { { " eu-West ", 0 }, { "us-east", 60000 } };
+            Dictionary<string, object> attributes = new Dictionary<string, object> { { "mode", "ranked" } };
+            FlockMatchmakingOptions options = new FlockMatchmakingOptions { Region = " eu-West ", Skill = -1450.5, Pings = pings, Attributes = attributes };
+            FakeMatchmakingServer.Held queues = _server.HoldNext(FakeMatchmakingServer.Queues);
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, options, giveUp.Token);
+            options.Region = "changed";
+            pings["us-east"] = 7;
+            attributes["mode"] = "changed";
+            Assert.AreEqual(0, _server.Count(FakeMatchmakingServer.Create), "Changed while the queue is looked up");
+            queues.Release();
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The search was made");
+            JObject body = JObject.Parse(_server.RequestsTo(FakeMatchmakingServer.Create)[0].JsonBody);
+            JObject expected = JObject.Parse("{\"queue_id\":\"" + FakeMatchmakingServer.TrioId + "\",\"region\":\"eu-West\",\"skill\":-1450.5,\"pings\":{\"eu-West\":0,\"us-east\":60000},\"attributes\":{\"mode\":\"ranked\"}}");
+            Assert.IsTrue(JToken.DeepEquals(expected, body), body.ToString());
+            giveUp.Cancel();
+            yield return Done(found, "cancelled");
+
+            CancellationTokenSource giveUpAgain = new CancellationTokenSource();
+            FlockMatchmakingOptions zero = new FlockMatchmakingOptions { Region = "  ", Skill = 0, Pings = new Dictionary<string, int>(), Members = new Dictionary<string, FlockMatchRules>() };
+            Task<FlockMatchmakingResult> second = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel, zero, giveUpAgain.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 2, "The second search was made");
+            body = JObject.Parse(_server.RequestsTo(FakeMatchmakingServer.Create)[1].JsonBody);
+            CollectionAssert.AreEquivalent(new[] { "queue_id", "skill" }, body.Properties().Select(property => property.Name), "A skill of 0 is a skill; what is empty is not sent");
+            giveUpAgain.Cancel();
+            yield return Done(second, "cancelled");
+        }
+
+        [UnityTest]
+        public IEnumerator FindMatch_RefusesWhatTheServerWouldRefuse_BeforeSending()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            string longName = new string('r', 33);
+            Dictionary<string, int> tooMany = Enumerable.Range(0, 33).ToDictionary(number => "region-" + number, number => 1);
+            (FlockMatchmakingOptions Options, string Names)[] refused =
+            {
+                (new FlockMatchmakingOptions { Region = longName }, "Region"),
+                (new FlockMatchmakingOptions { Skill = 1000000001 }, "Skill"),
+                (new FlockMatchmakingOptions { Skill = double.NaN }, "Skill"),
+                (new FlockMatchmakingOptions { Skill = double.NegativeInfinity }, "Skill"),
+                (new FlockMatchmakingOptions { Pings = tooMany }, "33 Pings"),
+                (new FlockMatchmakingOptions { Pings = new Dictionary<string, int> { { " ", 5 } } }, "region name"),
+                (new FlockMatchmakingOptions { Pings = new Dictionary<string, int> { { longName, 5 } } }, "region name"),
+                (new FlockMatchmakingOptions { Pings = new Dictionary<string, int> { { "eu", 5 }, { " eu", 6 } } }, "two pings"),
+                (new FlockMatchmakingOptions { Pings = new Dictionary<string, int> { { "eu", -1 } } }, "ping of -1"),
+                (new FlockMatchmakingOptions { Pings = new Dictionary<string, int> { { "eu", 60001 } } }, "ping of 60001"),
+                (new FlockMatchmakingOptions { Members = new Dictionary<string, FlockMatchRules> { { B, new FlockMatchRules { Skill = 1 } } } }, "search alone"),
+            };
+            foreach ((FlockMatchmakingOptions options, string names) in refused)
+            {
+                Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel, options);
+                yield return Done(found, "refused");
+                FlockValidationException failure = Failure<FlockValidationException>(found);
+                StringAssert.Contains(names, failure.Message);
+                Assert.IsNotEmpty(failure.Hint);
+            }
+            Assert.AreEqual(0, _server.Count(FakeMatchmakingServer.Create), "Nothing was sent");
+        }
+
+        [UnityTest]
+        public IEnumerator ALeadersSearch_CarriesAMembersOwnValues()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.Parties.MadeBy(B);
+            _server.Parties.Joins(party, A);
+            _server.Parties.Leads(party, A);
+            Task<FlockParty> mine = multiplayer.GetMyPartyAsync();
+            yield return Done(mine, "party read");
+            FlockMatchmakingOptions tooFar = new FlockMatchmakingOptions { Members = new Dictionary<string, FlockMatchRules> { { B, new FlockMatchRules { Skill = 2e9 } } } };
+            Task<FlockMatchmakingResult> refused = mine.Result.FindMatchAsync(FakeMatchmakingServer.Trio, tooFar);
+            yield return Done(refused, "refused");
+            StringAssert.Contains(B, Failure<FlockValidationException>(refused).Message);
+            FlockMatchmakingOptions wrongKind = new FlockMatchmakingOptions { Members = new Dictionary<string, FlockMatchRules> { { B, new FlockMatchmakingOptions { Skill = 1 } } } };
+            refused = mine.Result.FindMatchAsync(FakeMatchmakingServer.Trio, wrongKind);
+            yield return Done(refused, "refused");
+            StringAssert.Contains("a member's own values", Failure<FlockValidationException>(refused).Message);
+            FlockMatchmakingOptions crowd = new FlockMatchmakingOptions { Members = Enumerable.Range(0, 17).ToDictionary(number => "player-" + number, number => new FlockMatchRules { Skill = 1 }) };
+            refused = mine.Result.FindMatchAsync(FakeMatchmakingServer.Trio, crowd);
+            yield return Done(refused, "refused");
+            StringAssert.Contains("17", Failure<FlockValidationException>(refused).Message);
+
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            FlockMatchmakingOptions options = new FlockMatchmakingOptions
+            {
+                Region = "eu", Skill = 1450,
+                Members = new Dictionary<string, FlockMatchRules> { { B, new FlockMatchRules { Skill = 1720 } }, { C, new FlockMatchRules() } },
+            };
+            Task<FlockMatchmakingResult> found = mine.Result.FindMatchAsync(FakeMatchmakingServer.Trio, options, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The party's search was made");
+            JObject body = JObject.Parse(_server.RequestsTo(FakeMatchmakingServer.Create)[0].JsonBody);
+            Assert.AreEqual("eu", (string)body["region"]);
+            Assert.AreEqual(1450, (double)body["skill"]);
+            Assert.AreEqual(party.Id, (string)body["party_id"]);
+            Assert.AreEqual("{\"" + B + "\":{\"skill\":1720.0}}", body["members"]?.ToString(Newtonsoft.Json.Formatting.None), "Only what the member's own values set");
+            giveUp.Cancel();
+            yield return Done(found, "cancelled");
+        }
+
+        [UnityTest]
         public IEnumerator ASearchNobodyFills_EndsAsExpired_NotAFailure()
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(A);
@@ -275,8 +377,9 @@ namespace Flock.Tests.PlayMode
             FlockMultiplayerProvider multiplayer = SignedInAs(A);
             FakeMatchmakingServer.Ticket earlier = _server.QueuedBy(FakeMatchmakingServer.TrioId, A).Single();
             _server.QueuedBy(FakeMatchmakingServer.DuelId, B);
-            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel);
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel, new FlockMatchmakingOptions { Region = "eu" });
             yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 2, "Made again after the refusal");
+            Assert.AreEqual("eu", (string)JObject.Parse(_server.RequestsTo(FakeMatchmakingServer.Create)[1].JsonBody)["region"], "Matched on the same values");
             Assert.AreEqual("cancelled", earlier.Status, "The earlier search was cancelled");
             Assert.AreEqual(FakeMatchmakingServer.DuelId, _server.QueuedTicketOf(A)?.QueueId, "This search took its place");
             _server.FormMatches();
@@ -424,11 +527,13 @@ namespace Flock.Tests.PlayMode
             const string newId = "01QUEUEDUELAGAIN0000000000";
             _server.RemakesQueue(FakeMatchmakingServer.Duel, newId);
             CancellationTokenSource again = new CancellationTokenSource();
-            Task<FlockMatchmakingResult> next = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel, null, again.Token);
+            Task<FlockMatchmakingResult> next = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel, new FlockMatchmakingOptions { Region = "eu" }, again.Token);
             yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 3 || next.IsCompleted, "Made again by the new id");
             Assert.IsFalse(next.IsCompleted, "Searching: " + next.Exception?.InnerException?.Message);
             Assert.AreEqual(2, _server.Count(FakeMatchmakingServer.Queues), "The list was read again");
-            Assert.AreEqual(newId, (string)JObject.Parse(_server.RequestsTo(FakeMatchmakingServer.Create)[2].JsonBody)["queue_id"]);
+            JObject body = JObject.Parse(_server.RequestsTo(FakeMatchmakingServer.Create)[2].JsonBody);
+            Assert.AreEqual(newId, (string)body["queue_id"]);
+            Assert.AreEqual("eu", (string)body["region"], "Matched on the same values");
             again.Cancel();
             yield return Done(next, "cancelled");
 

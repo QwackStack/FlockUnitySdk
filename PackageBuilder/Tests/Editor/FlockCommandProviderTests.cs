@@ -910,6 +910,26 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // CMD-25's counter-case: a wrong API key never spends a queued write's attempts, so it is delivered once the key is right.
+        [Test]
+        public void Flush_WhileTheApiKeyIsRefused_KeepsEveryWriteHoweverLong()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(401, "game.invalid_api_key"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                EnqueueTwoOfflineUpdates(h);
+                h.SetReachable(true);
+
+                for (int i = 0; i < 110; i++)
+                    h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+
+                Assert.IsTrue(h.Client.IsAuthenticated, "Still signed in");
+                Assert.AreEqual(2, ReplayRemaining(h, transport), "Both writes are kept past the attempt cap.");
+            }
+        }
+
         // ---- A write reports the leaderboards that turned its score away; the cached row does not keep them ----
         [Test]
         public void UpdatePlayerDataField_ReportsTheLeaderboardsThatRefusedIt()

@@ -9,6 +9,13 @@ namespace Flock.Providers
     /// <summary>The one owner of the player's search for a match: at most one per sign-in, its ticket checked until it leaves the queue; runs on the main thread.</summary>
     internal sealed class FlockMatchmaking
     {
+        // The server's limits on what a search is matched on.
+        private const int MaxRegionLength = 32;
+        private const double MaxSkill = 1000000000;
+        private const int MaxPings = 32;
+        private const int MaxPingMilliseconds = 60000;
+        private const int MaxMembers = 16;
+
         internal const string CheckCallName = "Matchmaking check";
         // The server asks for a check every 2 to 5 s; the repeating calls move each wait a quarter either way.
         internal static readonly TimeSpan DefaultCheckInterval = TimeSpan.FromSeconds(3);
@@ -162,6 +169,8 @@ namespace Flock.Providers
         // Makes the ticket and starts checking it; a caller that gives up while the ticket is on its way leaves nothing behind.
         private async Task<Search> StartAsync(int signInNumber, string playerId, FlockParty party, string queueName, FlockMatchmakingOptions options, CancellationToken cancellationToken)
         {
+            // Copied now, as checked: a change the game makes while the queue is looked up is not sent.
+            CreateTicketBody body = BodyOf(options, party?.Id);
             object thisStart = new object();
             _starting = thisStart;
             _startingSignInNumber = signInNumber;
@@ -169,7 +178,7 @@ namespace Flock.Providers
             {
                 string queueId = await _findQueueId(queueName, cancellationToken);
                 RequireStillCurrent(signInNumber);
-                Task<TicketRecord> making = MakeTicketByNameAsync(signInNumber, playerId, party?.Id, queueName, queueId, options?.Attributes, cancellationToken);
+                Task<TicketRecord> making = MakeTicketByNameAsync(signInNumber, playerId, body, queueName, queueId, cancellationToken);
                 if (!await FlockWaiting.FinishedBeforeGivenUpAsync(making, cancellationToken))
                 {
                     FlockMultiplayerSessions.LetRun(CancelOnceMadeAsync(signInNumber, making));
@@ -186,44 +195,102 @@ namespace Flock.Providers
             }
         }
 
+        // What the options set, as the server names it; a value the server would refuse is refused here.
+        private static CreateTicketBody BodyOf(FlockMatchmakingOptions options, string partyId)
+        {
+            CreateTicketBody body = new CreateTicketBody { PartyId = partyId };
+            if (options == null)
+                return body;
+            CopyRules(options, body, "The search");
+            body.Attributes = options.Attributes == null ? null : new Dictionary<string, object>(options.Attributes);
+            if (options.Members == null || options.Members.Count == 0)
+                return body;
+            if (partyId == null)
+                throw new FlockValidationException("Members is set on a search alone, and only a party's search carries it") { Hint = "Leave Members out, or search as the party with the party's FindMatchAsync." };
+            if (options.Members.Count > MaxMembers)
+                throw new FlockValidationException($"Members holds {options.Members.Count} players; a party's search carries up to {MaxMembers}") { Hint = "Put only the party's own members in Members." };
+            foreach (KeyValuePair<string, FlockMatchRules> member in options.Members)
+            {
+                if (member.Value == null)
+                    continue;
+                if (member.Value is FlockMatchmakingOptions)
+                    throw new FlockValidationException($"Member {member.Key} was given FlockMatchmakingOptions; a member's own values are a FlockMatchRules") { Hint = "Pass a new FlockMatchRules for the member, and set Attributes and Members only on the options given to FindMatchAsync." };
+                MatchRulesBody own = new MatchRulesBody();
+                CopyRules(member.Value, own, $"Member {member.Key}");
+                if (own.Region == null && own.Skill == null && own.Pings == null)
+                    continue;
+                body.Members ??= new Dictionary<string, MatchRulesBody>();
+                body.Members[member.Key] = own;
+            }
+            return body;
+        }
+
+        private static void CopyRules(FlockMatchRules rules, MatchRulesBody body, string whose)
+        {
+            string region = rules.Region?.Trim();
+            if (region?.Length > MaxRegionLength)
+                throw new FlockValidationException($"{whose} has a Region of {region.Length} characters; a region holds up to {MaxRegionLength}") { Hint = "Use a shorter name, such as \"eu-west\", the same for every player who should match together." };
+            body.Region = string.IsNullOrEmpty(region) ? null : region;
+            // Written so that NaN is refused too.
+            if (rules.Skill.HasValue && !(Math.Abs(rules.Skill.Value) <= MaxSkill))
+                throw new FlockValidationException($"{whose} has a Skill of {rules.Skill.Value}; a skill is from -1,000,000,000 to 1,000,000,000") { Hint = "Set Skill to the player's rating on the game's own scale, or leave it null to send none." };
+            body.Skill = rules.Skill;
+            if (rules.Pings == null || rules.Pings.Count == 0)
+                return;
+            if (rules.Pings.Count > MaxPings)
+                throw new FlockValidationException($"{whose} has {rules.Pings.Count} Pings; a search carries up to {MaxPings}") { Hint = "Send the pings of the regions the game matches in." };
+            body.Pings = new Dictionary<string, int>();
+            foreach (KeyValuePair<string, int> ping in rules.Pings)
+            {
+                string name = ping.Key.Trim();
+                if (name.Length == 0 || name.Length > MaxRegionLength)
+                    throw new FlockValidationException($"{whose} has a ping for the region \"{ping.Key}\"; a region name is 1 to {MaxRegionLength} characters") { Hint = "Key Pings by the names the game uses for Region." };
+                if (body.Pings.ContainsKey(name))
+                    throw new FlockValidationException($"{whose} has two pings for the region \"{name}\" once the spaces around the names are dropped") { Hint = "Give each region one ping, keyed by its name without spaces around it." };
+                if (ping.Value < 0 || ping.Value > MaxPingMilliseconds)
+                    throw new FlockValidationException($"{whose} has a ping of {ping.Value} to \"{name}\"; a ping is from 0 to {MaxPingMilliseconds} milliseconds") { Hint = "Send the round trip the game measured to the region, and leave out a region it could not reach." };
+                body.Pings[name] = ping.Value;
+            }
+        }
+
         // The player's own earlier search (an earlier launch's, or this party's when its leader searches again) is cancelled and
         // this one made once more; a party's search is never cancelled for a search alone, since one member's cancel stops it.
         // The queue list kept for the launch named an id the server no longer knows (the queue was deleted, or made again under the
         // same name): the list is read again, once, and the name looked up in it.
-        private async Task<TicketRecord> MakeTicketByNameAsync(int signInNumber, string playerId, string partyId, string queueName, string queueId,
-            IReadOnlyDictionary<string, object> attributes, CancellationToken givenUp)
+        private async Task<TicketRecord> MakeTicketByNameAsync(int signInNumber, string playerId, CreateTicketBody body, string queueName, string queueId, CancellationToken givenUp)
         {
             try
             {
-                return await MakeTicketAsync(signInNumber, playerId, partyId, queueId, attributes, givenUp);
+                body.QueueId = queueId;
+                return await MakeTicketAsync(signInNumber, playerId, body, givenUp);
             }
             catch (FlockException gone) when (gone.ErrorCode == FlockErrorCode.MatchmakingQueueNotFound && !givenUp.IsCancellationRequested)
             {
                 _forgetQueue(queueId);
-                string again = await _findQueueId(queueName, CancellationToken.None);
+                body.QueueId = await _findQueueId(queueName, CancellationToken.None);
                 RequireStillCurrent(signInNumber);
-                return await MakeTicketAsync(signInNumber, playerId, partyId, again, attributes, givenUp);
+                return await MakeTicketAsync(signInNumber, playerId, body, givenUp);
             }
         }
 
-        private async Task<TicketRecord> MakeTicketAsync(int signInNumber, string playerId, string partyId, string queueId, IReadOnlyDictionary<string, object> attributes, CancellationToken givenUp)
+        private async Task<TicketRecord> MakeTicketAsync(int signInNumber, string playerId, CreateTicketBody body, CancellationToken givenUp)
         {
             try
             {
-                return OwnTicket(await _requests.CreateAsync(signInNumber, queueId, partyId, attributes, CancellationToken.None), playerId);
+                return OwnTicket(await _requests.CreateAsync(signInNumber, body, CancellationToken.None), playerId);
             }
             catch (FlockException queued) when (queued.ErrorCode == FlockErrorCode.MatchmakingAlreadyQueued)
             {
                 // A search the game gave up never replaces one: the search queued may be the game's next.
                 givenUp.ThrowIfCancellationRequested();
                 TicketRecord earlier = await ReadCurrentOrNoneAsync(signInNumber, CancellationToken.None);
-                bool ours = earlier != null && earlier.Status == TicketRecord.Queued && (earlier.PartyId == null || earlier.PartyId == partyId);
+                bool ours = earlier != null && earlier.Status == TicketRecord.Queued && (earlier.PartyId == null || earlier.PartyId == body.PartyId);
                 if (!ours)
                     throw;
                 givenUp.ThrowIfCancellationRequested();
                 await CancelOrLeaveAsync(signInNumber, earlier.Id);
                 _client.Logger.LogDebug("The player's search left from before was cancelled, and this one takes its place.");
-                return OwnTicket(await _requests.CreateAsync(signInNumber, queueId, partyId, attributes, CancellationToken.None), playerId);
+                return OwnTicket(await _requests.CreateAsync(signInNumber, body, CancellationToken.None), playerId);
             }
         }
 

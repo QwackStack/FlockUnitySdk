@@ -64,10 +64,10 @@ namespace Protokite.Playtest
         /// <summary>The view on show, or null.</summary>
         internal VisualElement View { get; private set; }
 
-        /// <summary>Whether this panel joins Arabic letters: Unity 6.1 or newer, with Project Settings > UI Toolkit > Enable Advanced Text on.</summary>
+        /// <summary>Whether this panel joins Arabic letters.</summary>
         internal bool DrawsJoinedArabic => DrawsJoinedArabicWith(_panelSettings);
 
-        /// <summary>Whether panels on these settings join Arabic letters: they hold Unity's text-shaping data, given only while Enable Advanced Text is on (measured on 6000.3).</summary>
+        /// <summary>Whether panels on these settings hold Unity's text-shaping data: on 6000.3 only with Enable Advanced Text on, on 6000.6 always (both measured).</summary>
         internal static bool DrawsJoinedArabicWith(PanelSettings settings)
         {
 #if UNITY_6000_1_OR_NEWER
