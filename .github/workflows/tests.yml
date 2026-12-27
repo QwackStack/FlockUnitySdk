@@ -4,13 +4,15 @@ name: Tests
 # consuming project — the tests live in this repo (PackageBuilder/Tests/ and ProtokitePlaytest~/Tests/), so the only
 # thing a project is needed for is to give Unity something to open and a manifest to resolve the packages through.
 #
-# Two legs, each the pair a studio actually has, and the pair the netcode work was measured on: Unity 6000.3.16f1 with
-# Netcode for GameObjects 2.13.3 (Unity Transport 2.7.3), and Unity 2021.3.45f2, the declared floor, with 1.14.1
-# (Unity Transport 1.5.0; 2021.3 takes 1.14.1 at most). Without the netcode the eleven netcode PlayMode files compile
-# out and pass by absence; without the Protokite Playtest package its test assemblies never compile. Both are installed
-# in both legs, and the last step checks that every test assembly ran and that the netcode tests did.
+# Three legs, each the pair a studio actually has, and the pair the netcode work was measured on: Unity 6000.3.16f1 with
+# Netcode for GameObjects 2.13.3 (Unity Transport 2.7.3), Unity 2021.3.45f2, the declared floor, with 1.14.1
+# (Unity Transport 1.5.0; 2021.3 takes 1.14.1 at most), and the newest Unity with the packages it ships, 6000.7.1f1 with
+# Netcode for GameObjects 3.2.1. Every release moves the newest one on (.github/CONTRIBUTING.md, Releases).
+# Without the netcode the eleven netcode PlayMode files compile out and pass by absence; without the Protokite Playtest
+# package its test assemblies never compile. Both are installed in every leg, and the last step checks that every test
+# assembly ran and that the netcode tests did.
 #
-# A third job, iap4-recipe, compiles the Unity IAP 4 recipe a 4.x game copies, on 2021.3 with Unity IAP 4.15.1 (no tests).
+# Another job, iap4-recipe, compiles the Unity IAP 4 recipe a 4.x game copies, on 2021.3 with Unity IAP 4.15.1 (no tests).
 #
 # Requires a Unity licence, so it cannot run on a pull request from a fork: GitHub withholds secrets
 # there. Those runs are skipped rather than failed, and reviewed by running the suite locally.
@@ -31,12 +33,12 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     strategy:
-      # One leg failing must not hide the other's answer.
+      # One leg failing must not hide the others' answers.
       fail-fast: false
       matrix:
         include:
           # The versions are the ones the real consuming projects resolve against each editor, not guesses: 6000.3 from
-          # FlockUnityProject, 2021.3 from the multiplayer players' Project2021.
+          # FlockUnityProject, 2021.3 from the multiplayer players' Project2021, 6000.7 from the editor's own package manifest.
           - leg: unity-6000-netcode-2
             editor: 6000.3.16f1
             netcode: 2.13.3
@@ -44,6 +46,7 @@ jobs:
             purchasing: 5.4.4
             newtonsoft: 3.2.2
             testframework: 1.6.0
+            image: 3
           - leg: unity-2021-netcode-1
             editor: 2021.3.45f2
             netcode: 1.14.1
@@ -52,6 +55,16 @@ jobs:
             purchasing: 5.3.1
             newtonsoft: 3.2.1
             testframework: 1.1.33
+            image: 3
+          - leg: unity-newest-netcode-3
+            editor: 6000.7.1f1
+            netcode: 3.2.1
+            transport: 6.7.0
+            purchasing: 5.5.1
+            newtonsoft: 3.2.2
+            testframework: 1.9.0
+            # The only series GameCI builds its images for this editor in; the test runner's own default is 3.
+            image: 4
     steps:
       - name: Check out the package
         uses: actions/checkout@v4
@@ -144,6 +157,7 @@ jobs:
         with:
           # projectPath is deliberately unset — see the note on the generate step above.
           unityVersion: ${{ matrix.editor }}
+          containerRegistryImageVersion: ${{ matrix.image }}
           testMode: all
           artifactsPath: test-results
 

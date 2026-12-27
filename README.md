@@ -37,7 +37,7 @@ The Flock Unity SDK provides access to Flock's game backend services from Unity 
 - Player ban lookup
 - Notification inbox (list, unread count, mark read), server-side scheduling of dashboard-authored templates, and push device-token registration
 - Asset listing and lookup by ID or name
-- Multiplayer — parties, matchmaking and sessions, with players connected over Netcode for GameObjects 1.x or 2.x, directly or through Flock's relay, and a new host taking over when the host leaves
+- Multiplayer — parties, matchmaking and sessions, with players connected over Netcode for GameObjects 1.x, 2.x or 3.x, directly or through Flock's relay, and a new host taking over when the host leaves
 - Analytics (gameplay events, session tracking, transactions, diagnostics — no-op safe when disabled)
 - Automatic retry with exponential backoff
 - Offline-safe init (no network at startup) — plus disk-cached static content that keeps serving without network after one online session
@@ -51,7 +51,7 @@ The Flock Unity SDK provides access to Flock's game backend services from Unity 
 - **Newtonsoft Json for Unity** (`com.unity.nuget.newtonsoft-json`, 3.0.2 or newer) — the SDK uses it to read and write JSON.
   An install from a Git URL adds it for you; before importing the `.unitypackage`, add it yourself: **Window > Package
   Manager**, **+**, **Add package by name**, `com.unity.nuget.newtonsoft-json`.
-- **Netcode for GameObjects 1.x or 2.x** (`com.unity.netcode.gameobjects`) — only to connect players in multiplayer. The SDK's netcode support compiles only when it is installed; parties, matchmaking and sessions work without it.
+- **Netcode for GameObjects 1.x, 2.x or 3.x** (`com.unity.netcode.gameobjects`) — only to connect players in multiplayer. The SDK's netcode support compiles only when it is installed; parties, matchmaking and sessions work without it.
 
 ## Installation
 
@@ -345,7 +345,7 @@ public class PlayWithAFriend : MonoBehaviour
 }
 ```
 
-Install Netcode for GameObjects 1.x or 2.x, sign the player in first, check the dashboard's multiplayer settings, and make
+Install Netcode for GameObjects 1.x, 2.x or 3.x, sign the player in first, check the dashboard's multiplayer settings, and make
 a queue for each mode your game matches players in. The [Multiplayer guide](Docs~/multiplayer.md) covers parties,
 matchmaking, every outcome, the relay and host changes; the `Samples/Multiplayer` folder has a Play With Friends and a
 Quick Match sample.

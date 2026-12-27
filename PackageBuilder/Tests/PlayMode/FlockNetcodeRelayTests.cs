@@ -6,6 +6,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Flock.Providers;
 using Flock.Tests.Support;
@@ -453,7 +454,7 @@ namespace Flock.Tests.PlayMode
                 int triesRanOut = 0;
                 // Called only when Flock's own try on the host's network runs out.
                 FlockNetcode.TryOnTheHostsNetworkRanOutForTesting = manager => triesRanOut++;
-                LogAssert.Expect(LogType.Error, "Failed to connect to server.");
+                LogAssert.Expect(LogType.Error, new Regex("^Failed to connect to server\\."));
                 Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(client);
                 yield return Done(started, "the start ended", 15f);
 

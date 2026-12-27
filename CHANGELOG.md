@@ -5,6 +5,18 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.112.0]
+
+### Added
+
+- **Netcode for GameObjects 3.x.** `StartNetcodeAsync` and the multiplayer samples now work with it, on Unity 6000.7. Until now
+  Flock's netcode support was left out of a project on 3.x, so a game calling it did not compile. Checked on 6000.7.1f1 with
+  Netcode 3.2.1. Its hybrid mode is not supported: with a `GhostObject` on a network prefab or the player prefab the start ends
+  as `CouldNotStart`, with a warning that says so.
+- `FlockNetcodeRefusedReason.OtherNetcodeVersion` (`other_netcode_version`): the host refused a player because one of the two games
+  runs Netcode for GameObjects 3.x and the other 2.x. Netcode itself lets the two connect, and the player then stays stuck,
+  unable to read the host's scenes. A 2.x host on a Flock SDK before 1.112.0 refuses a player on 3.x with `no_join_token`.
+
 ## [1.111.1]
 
 ### Fixed

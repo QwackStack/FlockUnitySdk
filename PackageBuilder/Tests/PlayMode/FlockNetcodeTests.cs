@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock.Exceptions;
@@ -223,6 +225,76 @@ namespace Flock.Tests.PlayMode
             yield return FlockTestWait.Until(() => !manager.IsListening && !manager.ShutdownInProgress, "Netcode stopped: nobody can reach a host that did not say where");
         }
 
+#if FLOCK_NETCODE_3
+        // Netcode reads a mark its editor code leaves on a prefab that has a GhostObject; a prefab made in a test gets the mark alone.
+        private static GameObject PrefabWithAGhostObject()
+        {
+            GameObject prefab = new GameObject("Ghost for a test");
+            prefab.SetActive(false);
+            typeof(NetworkObject).GetField("HasGhost", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(prefab.AddComponent<NetworkObject>(), true);
+            return prefab;
+        }
+
+        // Without a NetcodeConfig netcode stops the start itself, as in a project that never set hybrid mode up; with one it runs, and Flock stops it.
+        private static readonly PropertyInfo NetcodeConfigInUse = Type.GetType("Unity.Netcode.NetcodeConfig, Unity.NetCode", true).GetProperty("Global");
+
+        [UnityTest]
+        public IEnumerator AGameWithAGhostObjectPrefab_CouldNotStart_AndStartsOnceItIsRemoved([Values] bool asHost, [Values] bool hybridModeSetUp)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(asHost ? A : B);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            List<FakeSessionServer.Session> served = new List<FakeSessionServer.Session>();
+            int port = FreePort();
+            if (asHost)
+                yield return Hosted(multiplayer, held);
+            else
+            {
+                yield return JoinedAsB(multiplayer, held, served);
+                _server.Publishes(served[0], DirectOnThisMachine(port));
+            }
+            NetworkManager manager = Manager(asHost ? port : FreePort());
+            NetworkTransport unityTransport = manager.NetworkConfig.NetworkTransport;
+            GameObject prefab = PrefabWithAGhostObject();
+            manager.AddNetworkPrefab(prefab);
+            manager.NetworkConfig.ConnectionData = new byte[] { 7 };
+            bool gamesApproval = manager.NetworkConfig.ConnectionApproval;
+            object projectsConfig = NetcodeConfigInUse.GetValue(null);
+            ScriptableObject config = hybridModeSetUp ? ScriptableObject.CreateInstance(NetcodeConfigInUse.PropertyType) : null;
+            NetcodeConfigInUse.SetValue(null, config);
+            bool ran = false;
+            manager.OnServerStarted += () => ran = true;
+            manager.OnClientStarted += () => ran = true;
+
+            LogAssert.ignoreFailingMessages = true;
+            Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(manager);
+            yield return Done(started, "refused");
+            LogAssert.ignoreFailingMessages = false;
+            NetcodeConfigInUse.SetValue(null, projectsConfig);
+            UnityEngine.Object.Destroy(config);
+            Assert.IsFalse(started.IsFaulted, started.Exception?.InnerException?.ToString());
+            Assert.AreEqual(FlockNetcodeStartOutcome.CouldNotStart, started.Result.Outcome);
+            Assert.AreEqual(hybridModeSetUp, ran, "Netcode itself ran in hybrid mode only where it is set up");
+            Assert.IsFalse(manager.IsListening || manager.ShutdownInProgress, "Stopped");
+            Assert.AreEqual(0, _server.Count(FakeSessionServer.Publish), "Nothing published");
+            Assert.IsNull(manager.ConnectionApprovalCallback, "Flock's check taken off again");
+            Assert.AreSame(unityTransport, manager.NetworkConfig.NetworkTransport, "Unity Transport put back");
+            Assert.AreEqual(new byte[] { 7 }, manager.NetworkConfig.ConnectionData, "The game's own bytes put back");
+            Assert.AreEqual(gamesApproval, manager.NetworkConfig.ConnectionApproval, "The game's own approval setting put back");
+            Assert.AreEqual(1, _h.Logger.Warnings.Count(warning => warning.Contains("has a GhostObject") && warning.Contains("Remove the GhostObject")));
+
+            manager.RemoveNetworkPrefab(prefab);
+            UnityEngine.Object.Destroy(prefab);
+            if (!asHost)
+                yield break;
+            // What a hybrid start of the game's own leaves behind.
+            manager.NetworkConfig.NetworkTransport = manager.GetComponents<NetworkTransport>().Single(transport => transport != unityTransport);
+            Task<FlockNetcodeStartResult> again = held[0].StartNetcodeAsync(manager);
+            yield return Done(again, "started");
+            Assert.AreEqual(FlockNetcodeStartOutcome.StartedAsHost, again.Result.Outcome);
+            Assert.AreSame(unityTransport, manager.NetworkConfig.NetworkTransport);
+        }
+#endif
+
         [UnityTest]
         public IEnumerator AHostWhosePortIsTaken_CouldNotStart_AndPublishesNothing()
         {
@@ -363,7 +435,7 @@ namespace Flock.Tests.PlayMode
             TransportOf(client).MaxConnectAttempts = 3;
             _server.Publishes(served[0], DirectOnThisMachine(FreePort()));
             // Netcode for GameObjects' own line for the failure this test is about.
-            LogAssert.Expect(LogType.Error, "Failed to connect to server.");
+            LogAssert.Expect(LogType.Error, new Regex("^Failed to connect to server\\."));
 
             Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(client);
             yield return Done(started, "gave up connecting", 15f);
@@ -384,7 +456,7 @@ namespace Flock.Tests.PlayMode
             TransportOf(client).ConnectTimeoutMS = 300;
             TransportOf(client).MaxConnectAttempts = 3;
             _server.Publishes(served[0], DirectOnThisMachine(FreePort()));
-            LogAssert.Expect(LogType.Error, "Failed to connect to server.");
+            LogAssert.Expect(LogType.Error, new Regex("^Failed to connect to server\\."));
 
             Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(client);
             yield return FlockTestWait.Until(() => client.IsListening, "Precondition: connecting");

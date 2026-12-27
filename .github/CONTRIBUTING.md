@@ -46,3 +46,8 @@ Maintainers cut releases by tagging `v<version>` (matching `package.json`, and e
 Playtesting tab downloads from it). CI builds the UPM tarballs and both `.unitypackage` files, reads the
 packages back, and publishes the [GitHub release](https://github.com/QwackStack/FlockUnitySdk/releases)
 with all four only once every step has passed.
+
+Before tagging, look for a newer final Unity release (`f`, not a beta) than the newest leg of
+`.github/workflows/tests.yml` runs. If there is one, move that leg to it, with the package versions that editor's
+own package manifest names and the `image` series GameCI builds for it, and release only once the leg passes: a new
+Unity can stop the SDK compiling with nothing changed here.

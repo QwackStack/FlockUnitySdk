@@ -22,7 +22,7 @@ namespace Flock.Providers
         public const string SessionEnded = "session_ended";
         /// <summary>The client started but could not connect to the host, or the host's address could not be used.</summary>
         public const string CouldNotConnect = "could_not_connect";
-        /// <summary>Netcode for GameObjects refused to start, such as when the port is already in use.</summary>
+        /// <summary>Netcode for GameObjects refused to start, such as when the port is already in use, or a network prefab or the player prefab has a GhostObject (Netcode for GameObjects 3.x), which Flock does not support.</summary>
         public const string CouldNotStart = "could_not_start";
         /// <summary>The host published a connection of the game's own (such as Steam); <see cref="FlockNetcodeStartResult.Connection"/> holds it.</summary>
         public const string NotDirect = "not_direct";
@@ -39,6 +39,8 @@ namespace Flock.Providers
     {
         /// <summary>The player connected without a Flock join token, so not through StartNetcodeAsync.</summary>
         public const string NoJoinToken = "no_join_token";
+        /// <summary>One of the two games runs Netcode for GameObjects 3.x and the other 2.x: every player needs a build on the same major version. A 2.x host whose Flock SDK predates 1.112.0 says <see cref="NoJoinToken"/> instead, and 1.x cannot connect to either (<see cref="FlockNetcodeStartOutcome.CouldNotConnect"/>).</summary>
+        public const string OtherNetcodeVersion = "other_netcode_version";
         /// <summary>Flock refused the join token: made up, meant for another session, expired (they last 60 seconds), or its player no longer holds a seat.</summary>
         public const string JoinTokenInvalid = "join_token_invalid";
         /// <summary>The same player is already connected to this host.</summary>
@@ -263,6 +265,11 @@ namespace Flock.Providers
                         linked.Token.ThrowIfCancellationRequested();
                         if (session.HasEnded)
                             return new FlockNetcodeStartResult(FlockNetcodeStartOutcome.SessionEnded, session.IsHost, null, 0, session.Connection);
+#if FLOCK_NETCODE_3
+                        // Left there by an earlier start of the game's own in hybrid mode.
+                        if (IsInHybridMode(networkManager))
+                            networkManager.NetworkConfig.NetworkTransport = transport;
+#endif
                         FlockNetcodeStartResult result = session.IsHost
                             ? await StartAsHostAsync(session, networkManager, transport, options, linked.Token)
                             : await ConnectAsync(session, networkManager, transport, options, linked.Token);
@@ -285,6 +292,29 @@ namespace Flock.Providers
                 start.Ended.TrySetResult(true);
             }
         }
+
+#if FLOCK_NETCODE_3
+        // Hybrid mode: as it starts with a GhostObject on a network prefab, Netcode for GameObjects 3.x puts a transport of its own (internal, so known by name) in Unity Transport's place.
+        private static bool IsInHybridMode(NetworkManager networkManager)
+        {
+            NetworkTransport used = networkManager.NetworkConfig.NetworkTransport;
+            return used != null && used.GetType().Name == "UnifiedNetcodeTransport";
+        }
+
+        // That transport listens and connects on another address and port than Flock gives the players, so a start in hybrid mode is stopped at once and undone.
+        private static async Task<bool> StoppedInHybridModeAsync(NetworkManager networkManager, UnityTransport transport)
+        {
+            if (!IsInHybridMode(networkManager))
+                return false;
+            Warn("Stopped the netcode as it started: a network prefab or the player prefab has a GhostObject, and Flock cannot connect players in Netcode for GameObjects' hybrid mode. Remove the GhostObject from every network prefab and the player prefab.");
+            if (networkManager.IsListening)
+                networkManager.Shutdown();
+            await StoppedAsync(networkManager, CancellationToken.None);
+            if (!networkManager.IsListening && !networkManager.ShutdownInProgress)
+                networkManager.NetworkConfig.NetworkTransport = transport;
+            return true;
+        }
+#endif
 
         /// <summary>The Flock player behind a Netcode for GameObjects connection on this host, the host's own included; null for a connection that is not here or a device that is not hosting through StartNetcodeAsync.</summary>
         public static string PlayerForConnection(this FlockMultiplayerSession session, ulong clientId)
@@ -310,6 +340,10 @@ namespace Flock.Providers
             try
             {
                 listening = networkManager.StartHost();
+#if FLOCK_NETCODE_3
+                if (await StoppedInHybridModeAsync(networkManager, transport))
+                    listening = false;
+#endif
             }
             finally
             {
@@ -555,7 +589,12 @@ namespace Flock.Providers
                 networkManager.NetworkConfig.ConnectionData = FlockJoinTokenPayload.Wrap(joinToken.Token, gamesConnectionData);
                 // The host checks every player, and the switch is part of the config both ends must agree on to connect.
                 networkManager.NetworkConfig.ConnectionApproval = true;
-                if (!networkManager.StartClient())
+                bool starting = networkManager.StartClient();
+#if FLOCK_NETCODE_3
+                if (await StoppedInHybridModeAsync(networkManager, transport))
+                    starting = false;
+#endif
+                if (!starting)
                     return new FlockNetcodeStartResult(FlockNetcodeStartOutcome.CouldNotStart, false, reportedAddress, reportedPort, connection, throughRelay: throughRelay);
                 trying.Restart();
                 outcome = await ConnectedOrStoppedAsync(networkManager, ended.Task, neverAnswered, cancellationToken);
@@ -587,11 +626,12 @@ namespace Flock.Providers
             }
             if (outcome == FlockNetcodeStartOutcome.Connected)
                 return new FlockNetcodeStartResult(outcome, false, reportedAddress, reportedPort, connection, throughRelay: throughRelay);
-            // A client that failed to connect has shut itself down already (Netcode for GameObjects 1.x and 2.x both do).
+            // A client that failed to connect has shut itself down already (Netcode for GameObjects 1.x to 3.x all do).
             string refusedReason = ReasonTheHostGave(networkManager.DisconnectReason);
             if (refusedReason != null)
             {
-                Warn($"The host {where} refused this player ({refusedReason}).");
+                Warn($"The host {where} refused this player ({refusedReason})." + (refusedReason == FlockNetcodeRefusedReason.OtherNetcodeVersion
+                    ? " Give every player a build with the same major version of Netcode for GameObjects." : ""));
                 return new FlockNetcodeStartResult(FlockNetcodeStartOutcome.Refused, false, reportedAddress, reportedPort, connection, refusedReason, throughRelay);
             }
             string reason = string.IsNullOrEmpty(networkManager.DisconnectReason) ? "no reason given" : networkManager.DisconnectReason;
@@ -628,7 +668,7 @@ namespace Flock.Providers
                 close();
         }
 
-        // Netcode for GameObjects 2.x writes a "[Disconnect Event]..." text of its own when the host gave no reason; 1.x leaves it empty.
+        // Netcode for GameObjects 2.x and later write a "[Disconnect Event]..." text of their own when the host gave no reason; 1.x leaves it empty.
         private static string ReasonTheHostGave(string disconnectReason)
             => string.IsNullOrEmpty(disconnectReason) || disconnectReason.StartsWith("[Disconnect Event]", StringComparison.Ordinal) ? null : disconnectReason;
 

@@ -119,6 +119,20 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator APlayerOnAnotherNetcode_IsToldSo_WithoutAskingFlock()
+        {
+            Hosting hosting = new Hosting();
+            yield return HostedWithNetcode(hosting);
+            byte[] otherNetcode = WithToken(SeatedWithToken(hosting, B));
+            otherNetcode[4] = (byte)(3 - otherNetcode[4]);
+
+            NetworkManager player = PlayerConnecting(hosting.Port, otherNetcode);
+            yield return RefusedWith(player, FlockNetcodeRefusedReason.OtherNetcodeVersion);
+            Assert.AreEqual(0, _server.Count(FakeSessionServer.Verify));
+            Assert.AreEqual(1, hosting.Manager.ConnectedClientsIds.Count, "Only the host");
+        }
+
+        [UnityTest]
         public IEnumerator AMadeUpToken_AnotherSessionsToken_AndAnExpiredOne_AreRefusedByFlock()
         {
             Hosting hosting = new Hosting();
@@ -632,6 +646,20 @@ namespace Flock.Tests.PlayMode
             Assert.AreEqual(0, none.Length, "No game bytes reads as none");
 
             byte[] whole = FlockJoinTokenPayload.Wrap("abc", null);
+            // A released host on 1.x or 2.x reads only number 1, and one on 3.x only number 2.
+#if FLOCK_NETCODE_3
+            const byte number = 2;
+#else
+            const byte number = 1;
+#endif
+            Assert.AreEqual(number, whole[4]);
+            byte[] otherNetcode = (byte[])whole.Clone();
+            otherNetcode[4] = (byte)(3 - number);
+            Assert.IsFalse(FlockJoinTokenPayload.TryRead(otherNetcode, out _, out _), "A player on the other Netcode for GameObjects");
+            Assert.IsTrue(FlockJoinTokenPayload.IsFromAnotherNetcode(otherNetcode));
+            Assert.IsFalse(FlockJoinTokenPayload.IsFromAnotherNetcode(whole), "A token of this game's own netcode");
+            Assert.IsFalse(FlockJoinTokenPayload.IsFromAnotherNetcode(null));
+            Assert.IsFalse(FlockJoinTokenPayload.IsFromAnotherNetcode(new byte[] { 1, 2, 3, 4, 5, 6, 7 }), "A game's own bytes");
             Assert.IsFalse(FlockJoinTokenPayload.TryRead(null, out _, out _));
             Assert.IsFalse(FlockJoinTokenPayload.TryRead(new byte[0], out _, out _));
             Assert.IsFalse(FlockJoinTokenPayload.TryRead(whole.Take(whole.Length - 1).ToArray(), out _, out _), "A token cut short");
@@ -684,6 +712,19 @@ namespace Flock.Tests.PlayMode
             Assert.AreEqual(1, _h.Logger.Warnings.Count(warning => warning.Contains("refused this player (join_token_invalid)")));
             Assert.AreSame(gamesBytes, client.NetworkConfig.ConnectionData);
             Assert.IsFalse(client.NetworkConfig.ConnectionApproval);
+        }
+
+        [UnityTest]
+        public IEnumerator APlayerRefusedForAnotherNetcode_IsToldHowToFixIt()
+        {
+            List<Task<FlockNetcodeStartResult>> outcome = new List<Task<FlockNetcodeStartResult>>();
+            yield return ConnectingToAHostThat((request, response) =>
+            {
+                response.Approved = request.ClientNetworkId == NetworkManager.ServerClientId;
+                response.Reason = response.Approved ? null : FlockNetcodeRefusedReason.OtherNetcodeVersion;
+            }, outcome);
+            Assert.AreEqual(FlockNetcodeRefusedReason.OtherNetcodeVersion, outcome[0].Result.RefusedReason);
+            Assert.AreEqual(1, _h.Logger.Warnings.Count(warning => warning.Contains("(other_netcode_version). Give every player a build with the same major version")));
         }
 
         [UnityTest]

@@ -20,7 +20,7 @@ kept.
 
 ## Setup
 
-1. **Install Netcode for GameObjects** 1.x or 2.x (Package Manager). These samples, and Flock's netcode support, compile only
+1. **Install Netcode for GameObjects** 1.x, 2.x or 3.x (Package Manager). These samples, and Flock's netcode support, compile only
    with it installed.
 2. **Configure Flock**: open **Flock > Settings** and, on the **Configuration** tab, fill in **Api Url**, **Api Key**,
    **Game Name** and **Game Version**. No bootstrap is needed while **Auto-Initialize On Load** is on (the default, on the
