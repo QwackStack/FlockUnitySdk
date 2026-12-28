@@ -37,11 +37,21 @@ namespace Flock.Providers
         private double _heldBackReportedAt = double.MinValue;
         private string _currentPlayerId;
         private bool _heartbeatInFlight;
-        private bool _registrationInFlight;
+        // The session whose registration is on its way, or null.
+        private string _registeringSessionId;
         // An end the session-end queue could not save; sent before the next session's record replaces the one it was kept in.
         private FlockSessionSnapshot _endNotSpooled;
         private readonly FlockConsentStore _consentStore = new FlockConsentStore();
         private bool _hasConsent;
+        // Cancelled and replaced when consent is withdrawn or local data erased, so a request still waiting to be sent again is not.
+        // Every request but a transaction the game records itself (consent does not gate those) and the running session's registration (its own token
+        // stops that) goes out under it. One for the process, as the answer is one for the device: a request from before a
+        // Shutdown stops too.
+        private static volatile CancellationTokenSource _sending = new CancellationTokenSource();
+        // For the purchase records the shop makes by itself. Read before consent is.
+        internal static CancellationToken StopsWithoutConsent => _sending.Token;
+        // Read when a session ended, before the game heard of it: with no queue, an erase in its handler stops that end too.
+        private CancellationToken _stopsTheLatestEnd;
         // This launch's device, read once on the main thread: every event's flock_ parameters come from it.
         private readonly FlockDeviceInfo _launchDevice;
         // app_open and first_launch are recorded once a launch, at start or when consent is given later.
@@ -236,10 +246,12 @@ namespace Flock.Providers
 
             _hasConsent = granted;
             _consentStore.Save(granted);
-            FlockEvents.InvokeConsentChanged(granted);
 
             if (granted)
             {
+                // Before the event: what a handler of it throws came with consent.
+                ForgetCapturedExceptions();
+                FlockEvents.InvokeConsentChanged(true);
                 Client.Logger.LogInfo("Analytics consent granted");
                 _terminationTracker.BeginTracking();
                 // Nothing was recorded before consent; this launch's app_open and first_launch are recorded now.
@@ -251,16 +263,24 @@ namespace Flock.Providers
                 return;
             }
 
-            Client.Logger.LogInfo("Analytics consent revoked");
-
-            if (_session != null && _session.IsActive)
-                _session.Discard();
+            CancellationTokenSource stopped = ReplaceSending();
+            FlockSession session = _session;
+            session?.Discard();
 
             // Nothing is collected without consent, a crash marker included.
             _terminationTracker.StopTracking();
 
             _initialized = false;
+            Client.Logger.LogInfo("Analytics consent revoked");
+
+            // The game's own code last: a handler, and what goes on inside a cancel after an await, may give consent again.
+            FlockEvents.InvokeConsentChanged(false);
+            session?.CancelWhatWaitsForEndedSessions();
+            stopped.Cancel();
         }
+
+        // What is sent from here on goes out under a new one; the caller cancels the one returned.
+        private static CancellationTokenSource ReplaceSending() => Interlocked.Exchange(ref _sending, new CancellationTokenSource());
 
         // Fire-and-forget resume: SetConsent is a synchronous API surface (matching every
         // competitor's consent toggle), and StartSessionAsync already swallows registration
@@ -283,10 +303,22 @@ namespace Flock.Providers
         // the server — there's no backend endpoint that could do that from the client SDK today.
         public void EraseLocalAnalyticsData()
         {
+            ForgetCapturedExceptions();
             _eventCache?.Clear();
             _sessionEndCache?.Clear();
             _logEventCache?.Clear();
+            _launchEventsWaitingForSignIn.Clear();
+            // An end the queue could not save is kept here and in the session's record, which a later launch would report.
+            _endNotSpooled = null;
+            if (!HasActiveSession)
+                _session?.ClearPersistedState();
+            // What launches that have ended left is reported only at sign-in.
+            foreach (FlockEndedLaunch ended in _launches.TakeEndedLaunches())
+                ended.Erase();
+            // After the queues are empty, so a flush that starts in between finds nothing old to send.
+            CancellationTokenSource stopped = ReplaceSending();
             Client.Logger.LogInfo("Local analytics data erased (queued events + session-end spool + log events)");
+            stopped.Cancel();
         }
 
         private bool ConsentGiven()
@@ -323,6 +355,7 @@ namespace Flock.Providers
                 }
 
                 _initialized = false;
+                _session?.CancelWhatWaitsForEndedSessions();
             }
 
             if (_initialized)
@@ -425,6 +458,19 @@ namespace Flock.Providers
         /// <summary>Unity disables the SDK's object at quit after every script's OnApplicationQuit, whose exceptions no frame will take.</summary>
         internal void HandleLifecycleDisabled() => ReportCapturedExceptions(Time.realtimeSinceStartupAsDouble, true);
 
+        // Main thread: what was captured without consent, or before an erase, and the repeats counted then, are never reported.
+        private void ForgetCapturedExceptions()
+        {
+            if (_exceptionCapture == null)
+                return;
+            while (_exceptionCapture.TryTake(out _))
+                _terminationTracker.NoteException();
+            _terminationTracker.NoteExceptions(_exceptionCapture.TakeLost());
+            _repeatedExceptions.TakeHeldBack();
+            _repeatedExceptions.CollectAll(_repeatSummaries);
+            _repeatSummaries.Clear();
+        }
+
         /// <summary>Main thread: what the hooks kept goes through the repeat rule into the log queue. Nothing is made when there is nothing to do.</summary>
         internal void ReportCapturedExceptions(double nowSeconds, bool quitting)
         {
@@ -505,6 +551,7 @@ namespace Flock.Providers
                 return null;
             }
 
+            bool wasSignedIn = Client.IsAuthenticated;
             // The next session's record replaces the one an unspooled end was kept in, so that end goes out first.
             await DeliverEndNotSpooledAsync(cancellationToken);
 
@@ -515,6 +562,10 @@ namespace Flock.Providers
                 if (stale != null)
                     await DeliverSessionEndAsync(stale, cancellationToken);
             }
+
+            // Consent can be withdrawn, or the player signed out, while the earlier ends are being sent.
+            if (!_hasConsent || (wasSignedIn && !Client.IsAuthenticated))
+                return null;
 
             string localId = _session.Start(Client.CurrentPlayerId ?? FlockConstant.DummyUserID, Client.SignInNumber);
             _terminationTracker.NoteSessionStarted(localId);
@@ -548,16 +599,19 @@ namespace Flock.Providers
             if (!string.IsNullOrEmpty(_session.ServerSessionId))
                 return _session.ServerSessionId;
 
-            if (_registrationInFlight)
+            string localSessionId = _session.SessionId;
+            if (_registeringSessionId == localSessionId)
                 return null;
 
-            _registrationInFlight = true;
-            string localSessionId = _session.SessionId;
+            _registeringSessionId = localSessionId;
+            // Cancelled when the session ends or consent is withdrawn. An end queued without a server id registers its session itself.
+            CancellationToken sessionToken = _session.SessionToken;
 
             try
             {
-                string serverSessionId = await PostSessionStartAsync(
-                    BuildSessionStartRequest(_session.TakeSnapshot()), cancellationToken);
+                string serverSessionId;
+                using (CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken))
+                    serverSessionId = await PostSessionStartAsync(BuildSessionStartRequest(_session.TakeSnapshot()), either.Token);
 
                 // Adopt the id only if the session didn't rotate or end while the POST was in flight.
                 if (_session.IsActive && _session.SessionId == localSessionId)
@@ -572,6 +626,11 @@ namespace Flock.Providers
                     $"Session '{localSessionId}' ended before registration completed; server session '{serverSessionId}' may be left open (see README backend backlog)");
                 return null;
             }
+            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+            {
+                Client.Logger.LogDebug($"Session '{localSessionId}' was over before its registration was answered");
+                return null;
+            }
             catch (Exception ex)
             {
                 Client.Logger.LogWarning($"Failed to register session with server, continuing locally: {ex.Message}");
@@ -579,7 +638,9 @@ namespace Flock.Providers
             }
             finally
             {
-                _registrationInFlight = false;
+                // A session that ended first may have been followed by one that is registering now.
+                if (_registeringSessionId == localSessionId)
+                    _registeringSessionId = null;
             }
         }
 
@@ -751,9 +812,16 @@ namespace Flock.Providers
         // Sent once, never retried: an ambiguous failure may already be stored, and a second copy would count twice.
         private async void SendEventOnceInBackground(AnalyticsEventRequest request)
         {
+            // Read before consent is, as in TryFlush.
+            CancellationToken stopToken = _sending.Token;
+            if (!_hasConsent)
+                return;
             try
             {
-                await PostEventsAsync(new List<AnalyticsEventRequest> { request }, false, CancellationToken.None).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                await PostEventsAsync(new List<AnalyticsEventRequest> { request }, false, stopToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception ex)
             {
@@ -945,10 +1013,17 @@ namespace Flock.Providers
 
         private async void SendLogEventAtOnce(LogEventRequest request)
         {
+            // Read before consent is, as in TryFlush.
+            CancellationToken stopToken = _sending.Token;
+            if (!_hasConsent)
+                return;
             try
             {
-                await SendLogEventsAsync(new List<LogEventRequest> { request }, CancellationToken.None).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                await SendLogEventsAsync(new List<LogEventRequest> { request }, stopToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
                 Client.Logger.LogDebug("Log event sent (nothing queues it)");
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception ex)
             {
@@ -1085,6 +1160,8 @@ namespace Flock.Providers
             bool waitForARunningFlush = false) where T : class
         {
             QueueDrain drain = new QueueDrain { Drained = false, Result = FlockFlushResult.Nothing };
+            // Read before consent is, so a withdrawal in between is seen by one of the two.
+            CancellationToken stopToken = _sending.Token;
             // Egress is consent-gated too - withdrawal stops transmission, not just collection. Gated here and
             // not in FlushAllAsync because session ends also flush directly. Nothing is deleted (decisions.md 5).
             if (!_hasConsent)
@@ -1096,7 +1173,8 @@ namespace Flock.Providers
             drain.Drained = true;
             try
             {
-                drain.Result = await cache.FlushAsync(sender, token, waitForARunningFlush).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                using (CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(token, stopToken))
+                    drain.Result = await cache.FlushAsync(sender, either.Token, waitForARunningFlush).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
             }
             catch (OperationCanceledException)
             {
@@ -1268,16 +1346,12 @@ namespace Flock.Providers
             FlushCacheInBackground();
 
             _heartbeatInFlight = true;
-            CancellationToken token = _session.SessionToken;
 
             try
             {
                 // Heal a failed startup registration; the heartbeat records no event, the Game Metrics dashboards are the game's.
                 if (string.IsNullOrEmpty(_session.ServerSessionId))
-                    await TryRegisterSessionAsync(token);
-            }
-            catch (OperationCanceledException)
-            {
+                    await TryRegisterSessionAsync();
             }
             catch (Exception ex)
             {
@@ -1294,6 +1368,7 @@ namespace Flock.Providers
         // is cleared. A logout end delivers on the next login's drain.
         private void HandleSessionEnded(FlockSessionSnapshot snapshot)
         {
+            _stopsTheLatestEnd = _sending.Token;
             // The launch goes on after a session ends, and its crash marker with it; only a clean quit or shutdown clears it.
             _terminationTracker.NoteSessionEnded();
 
@@ -1323,8 +1398,15 @@ namespace Flock.Providers
         {
             // Handed over before the first await, so a second initialization reports none of them again.
             List<FlockEndedLaunch> endedLaunches = _launches.TakeEndedLaunches();
+            CancellationToken stopToken = _sending.Token;
             foreach (FlockEndedLaunch ended in endedLaunches)
             {
+                // Erased while an earlier one was being reported.
+                if (stopToken.IsCancellationRequested && _hasConsent)
+                {
+                    ended.Erase();
+                    continue;
+                }
                 bool reported = EmitSurvivingTermination(ended.TerminationMarkerPath);
                 reported &= await RecoverOrphanedSessionAsync(ended.SessionStatePath, cancellationToken);
                 if (reported)
@@ -1424,7 +1506,7 @@ namespace Flock.Providers
                 {
                     await FlushAllAsync(cts.Token, false).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
 
-                    if (_sessionEndCache == null)
+                    if (_sessionEndCache == null && !_stopsTheLatestEnd.IsCancellationRequested)
                         await TrySendSessionEndAsync(snapshot, cts.Token).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
                 }
             }
@@ -1459,7 +1541,8 @@ namespace Flock.Providers
 
             if (_sessionEndCache == null)
             {
-                await TrySendSessionEndAsync(snapshot, cancellationToken);
+                if (!_stopsTheLatestEnd.IsCancellationRequested)
+                    await TrySendSessionEndAsync(snapshot, cancellationToken);
                 return;
             }
 
@@ -1553,6 +1636,7 @@ namespace Flock.Providers
             FlockSessionSnapshot snapshot,
             CancellationToken cancellationToken = default)
         {
+            CancellationToken stopToken = _sending.Token;
             // Sends one end directly, bypassing the caches, so it needs its own consent gate.
             if (!_hasConsent)
                 return;
@@ -1566,7 +1650,11 @@ namespace Flock.Providers
 
             try
             {
-                await PatchSessionEndAsync(sessionId, snapshot, cancellationToken);
+                using (CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopToken))
+                    await PatchSessionEndAsync(sessionId, snapshot, either.Token);
+            }
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+            {
             }
             catch (Exception ex)
             {

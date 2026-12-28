@@ -478,9 +478,11 @@ namespace Flock.Providers
 
         // The purchase never waits on its records: they are analytics, and their sending and retries must not hold up or fail
         // a purchase. A record goes to its purchaser or nowhere, since the transaction names the player signed in when it is sent.
+        // None is made without consent, unlike a transaction the game records itself: a withdrawal or an erase stops one still being sent.
         private async void RecordPurchaseInTheBackground(ShopItem shopItem, string shopItemId, string status, int? purchaser)
         {
-            if (Client.Analytics == null || shopItem == null || purchaser != SignInToActFor)
+            CancellationToken stopToken = FlockAnalyticsProvider.StopsWithoutConsent;
+            if (Client.Analytics == null || !Client.Analytics.HasConsent || shopItem == null || purchaser != SignInToActFor)
                 return;
             try
             {
@@ -492,7 +494,10 @@ namespace Flock.Providers
                         ShopItemId = shopItemId,
                         TransactionType = nameof(TransactionType.Purchase),
                         Status = status
-                    });
+                    }, stopToken);
+            }
+            catch (Exception) when (stopToken.IsCancellationRequested)
+            {
             }
             catch (Exception ex)
             {

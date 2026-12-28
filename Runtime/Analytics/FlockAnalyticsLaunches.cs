@@ -33,6 +33,9 @@ namespace Flock.Analytics
             return false;
         }
 
+        /// <summary>Deletes the launch's folder with whatever is still queued in it.</summary>
+        internal void Erase() => _folder.DeleteEverything();
+
         /// <summary>Lets go of the launch and leaves its files, so a later launch finds them again.</summary>
         public void Dispose() => _folder.Dispose();
     }

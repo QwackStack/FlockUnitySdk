@@ -185,6 +185,19 @@ namespace Flock.Tests.Editor
         }
 
         [Test]
+        public void LaunchEventsWaitingForTheSignInAreErasedWithTheLocalData()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            FlockTestClient h = Start(transport, config => config.AnalyticsConfig.CacheFailedEvents = false);
+            h.Client.Analytics.EraseLocalAnalyticsData();
+
+            h.LoginAs("player-a");
+            h.Run(() => h.Client.Analytics.InitializeAsync(CancellationToken.None));
+
+            Assert.AreEqual(0, transport.CountTo(FlockEndpoints.AnalyticsEvents));
+        }
+
+        [Test]
         public void TheFirstStartRemembersTheAppVersionWithoutAnUpdate()
         {
             FlockFakeTransport transport = new FlockFakeTransport();

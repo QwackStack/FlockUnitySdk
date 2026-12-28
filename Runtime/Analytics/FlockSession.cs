@@ -40,6 +40,8 @@ namespace Flock.Analytics
         private readonly List<string> _screenNames = new List<string>();
 
         private CancellationTokenSource _sessionCts;
+        // Of sessions that are over, until CancelWhatWaitsForEndedSessions.
+        private readonly List<CancellationTokenSource> _endedSessions = new List<CancellationTokenSource>();
 
         private bool _isPaused;
         private float _pausedAtRealtime;
@@ -171,6 +173,8 @@ namespace Flock.Analytics
                 // deliver explicitly so the send is awaited.
                 _logger.LogWarning("Session already active, ending previous session before starting new one");
                 End(FlockSessionEndReason.Restarted);
+                // A game's handler for that end may have started another.
+                Discard();
             }
 
             _playerId = playerId;
@@ -202,8 +206,6 @@ namespace Flock.Analytics
             _screensViewed = 0;
             _screenNames.Clear();
 
-            _sessionCts?.Cancel();
-            _sessionCts?.Dispose();
             _sessionCts = new CancellationTokenSource();
 
             SessionNumber = PlayerPrefs.GetInt(PrefKeySessionNumber, 0) + 1;
@@ -219,7 +221,9 @@ namespace Flock.Analytics
 
             FlockEvents.InvokeSessionStarted(SessionId);
 
-            return SessionId;
+            string startedId = SessionId;
+            CancelWhatWaitsForEndedSessions();
+            return startedId;
         }
 
         internal void SetServerSessionId(string serverSessionId)
@@ -231,14 +235,20 @@ namespace Flock.Analytics
 
         internal FlockSessionSnapshot End(FlockSessionEndReason reason, string endingReason = null)
         {
+            FlockSessionSnapshot snapshot = EndLeavingTheCancel(reason, endingReason);
+            CancelWhatWaitsForEndedSessions();
+            return snapshot;
+        }
+
+        private FlockSessionSnapshot EndLeavingTheCancel(FlockSessionEndReason reason, string endingReason = null)
+        {
             if (!_active)
             {
                 _logger.LogWarning("No active session to end");
                 return null;
             }
 
-            _sessionCts?.Cancel();
-            _sessionCts?.Dispose();
+            _endedSessions.Add(_sessionCts);
             _sessionCts = null;
 
             FinalizePause();
@@ -274,15 +284,14 @@ namespace Flock.Analytics
             return snapshot;
         }
 
-        // Consent-revoke path: stops the session locally without spooling/sending a final
-        // record — unlike End(), this does not invoke OnSessionEnded.
+        // Stops the session locally without spooling/sending a final record — unlike End(), this does not invoke
+        // OnSessionEnded, and leaves CancelWhatWaitsForEndedSessions to the caller.
         internal void Discard()
         {
             if (!_active)
                 return;
 
-            _sessionCts?.Cancel();
-            _sessionCts?.Dispose();
+            _endedSessions.Add(_sessionCts);
             _sessionCts = null;
 
             FinalizePause();
@@ -294,17 +303,28 @@ namespace Flock.Analytics
             Unsubscribe();
             ClearPersistedState();
 
-            _logger.LogInfo($"Session discarded (consent revoked): {SessionId}");
+            _logger.LogInfo($"Session discarded: {SessionId}");
         }
 
+        /// <summary>Stops what still waits for a session that is over. Called last: a game waiting for StartSessionAsync goes on inside the cancel, and may do anything.</summary>
+        internal void CancelWhatWaitsForEndedSessions()
+        {
+            CancellationTokenSource[] ended = _endedSessions.ToArray();
+            _endedSessions.Clear();
+            foreach (CancellationTokenSource session in ended)
+            {
+                session.Cancel();
+                session.Dispose();
+            }
+        }
+
+        // Leaves CancelWhatWaitsForEndedSessions to the caller.
         internal void Reset(FlockSessionEndReason reason)
         {
             if (_active)
-                End(reason);
-
-            _sessionCts?.Cancel();
-            _sessionCts?.Dispose();
-            _sessionCts = null;
+                EndLeavingTheCancel(reason);
+            // A game's handler for that end may have started another; ending it too could start one more.
+            Discard();
 
             Unsubscribe();
             OnHeartbeat = null;

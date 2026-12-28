@@ -228,6 +228,7 @@ namespace Flock
         {
             InitializationError = null;
             if (_instance == null) return;
+            FlockClient ending = _instance;
 #if !FLOCK_NO_ANALYTICS
             (_instance._analytics as FlockAnalyticsProvider)?.StopForShutdown();
 #endif
@@ -242,6 +243,8 @@ namespace Flock
             _instance._shutDown = true;
             _instance._refreshTokenWhenShutDown = _instance._refreshToken;
             _instance.EndSignIn(FlockSessionEndReason.Quit, deleteSavedSignIn: false);
+            // The game's own code, run by the end, shut Flock down itself and may have started it again.
+            if (_instance != ending) return;
             // A restore under way was this client's; the next client's own restore sets it again.
             IsRestoringSession = false;
             // After the session end is spooled: a later Create takes this launch's folder over.
@@ -507,7 +510,7 @@ namespace Flock
 
         private void AnnounceAuthExpired()
         {
-            OnSessionExpired?.Invoke();
+            FlockEvents.InvokeEach(OnSessionExpired, nameof(OnSessionExpired));
             if (IsLocalPlayer) _localPlayer.RaiseAuthExpired();
             else FlockEvents.InvokeAuthExpired();
         }
@@ -658,6 +661,17 @@ namespace Flock
         /// <summary>Refreshes the tokens of sign-in <paramref name="signInNumber"/>; false, changing nothing in this client, once that sign-in has ended.</summary>
         internal async Task<bool> TryRefreshTokenAsync(int signInNumber, CancellationToken cancellationToken)
         {
+            Task<bool> refresh = RefreshInTurnAsync(signInNumber, cancellationToken);
+            if (await FlockWaiting.FinishedBeforeGivenUpAsync(refresh, cancellationToken))
+                return await refresh;
+            _logger.LogDebug("The caller stopped waiting for a token refresh; its answer is still taken");
+            return false;
+        }
+
+        // The caller can give up until the refresh is sent. After that only its wait ends: the server has replaced the refresh
+        // token, so its answer is always waited for and saved.
+        private async Task<bool> RefreshInTurnAsync(int signInNumber, CancellationToken cancellationToken)
+        {
             if (string.IsNullOrEmpty(_refreshToken))
                 return false;
 
@@ -676,7 +690,7 @@ namespace Flock
                     return true;
 
                 // The tokens held now, not those held before the wait: a saved sign-in taken meanwhile replaced them.
-                return await SendRefreshAsync(signInNumber, CurrentPlayerId, _refreshToken, mayTakeTheSavedSignIn: true, cancellationToken);
+                return await SendRefreshAsync(signInNumber, CurrentPlayerId, _refreshToken, mayTakeTheSavedSignIn: true, CancellationToken.None);
             }
             finally
             {
@@ -897,10 +911,9 @@ namespace Flock
             _logger.LogInfo(deleteSavedSignIn ? "Clearing authentication tokens"
                 : IsLocalPlayer ? "Ending this local player's sign-in" : "Letting go of this client's tokens; the saved sign-in stays");
 
-            if (_session != null && _session.IsActive)
-            {
-                _session.Reset(reason);
-            }
+            FlockSession session = _session;
+            if (session != null && session.IsActive)
+                session.Reset(reason);
 
 #if !FLOCK_NO_ANALYTICS
             (_analytics as FlockAnalyticsProvider)?.HandleAuthCleared();
@@ -914,6 +927,9 @@ namespace Flock
 
             if (deleteSavedSignIn)
                 ClearPersistedTokens();
+
+            // Last: a game waiting for a login goes on inside the cancel, and must find the sign-in over.
+            session?.CancelWhatWaitsForEndedSessions();
         }
 
         public string GetApiUrl()

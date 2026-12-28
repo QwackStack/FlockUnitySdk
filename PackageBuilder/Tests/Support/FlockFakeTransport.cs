@@ -81,8 +81,12 @@ namespace Flock.Tests.Support
 
         public void ReleaseGate() => _gate?.TrySetResult(true);
 
+        /// <summary>The token of the latest request: a real transport drops the request when it is cancelled, which this one does not.</summary>
+        public CancellationToken LatestCancellationToken { get; private set; }
+
         public Task<FlockHttpResponse> SendAsync(FlockHttpRequest request, CancellationToken cancellationToken)
         {
+            LatestCancellationToken = cancellationToken;
             lock (_lock)
                 Requests.Add(request);
 
