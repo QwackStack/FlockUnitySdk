@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 It is released with the Flock SDK, at the Flock SDK's version.
 
+## [1.112.2]
+
+No change of its own: released with the Flock SDK.
+
 ## [1.112.1]
 
 No change of its own: released with the Flock SDK.
