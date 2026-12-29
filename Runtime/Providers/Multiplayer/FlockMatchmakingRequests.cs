@@ -27,11 +27,11 @@ namespace Flock.Providers
             }, "Find match", cancellationToken, actsForSignIn: signInNumber);
         }
 
-        internal Task<TicketRecord> ReadAsync(int signInNumber, string ticketId, CancellationToken cancellationToken)
+        internal Task<TicketRecord> ReadAsync(int signInNumber, string ticketId, CancellationToken cancellationToken, bool tryOnce = false)
         {
             return ExecuteAsync(async () => RequireTicket(await FlockHttpClient.GetAsync<GenericResponse<TicketRecord>>(
                 Url(FlockEndpoints.MatchmakingTicketById(ticketId)), Client.GetBaseHeaders(), cancellationToken)),
-                "Read matchmaking search", cancellationToken, actsForSignIn: signInNumber);
+                "Read matchmaking search", cancellationToken, maxRetriesOverride: tryOnce ? 0 : (int?)null, actsForSignIn: signInNumber);
         }
 
         // The player's search without its id: the one queued, else the latest; refused with ticket_not_found for a player who never searched.
@@ -50,6 +50,10 @@ namespace Flock.Providers
                 Url(FlockEndpoints.MatchmakingTicketById(ticketId)), Client.GetBaseHeaders(), cancellationToken)),
                 "Cancel matchmaking search", cancellationToken, actsForSignIn: signInNumber);
         }
+
+        // For a sign-in that is ending or a game that is quitting: sent once, with headers read while the player was signed in.
+        internal Task CancelOnceAsync(string ticketId, Dictionary<string, string> playersHeaders)
+            => FlockHttpClient.DeleteAsync(Url(FlockEndpoints.MatchmakingTicketById(ticketId)), playersHeaders, CancellationToken.None);
 
         private string Url(string path) => $"{Client.GetVersionedApiUrl()}/{path}";
 

@@ -320,6 +320,23 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator AnEndThatGivesUpProbing_BringsTheOtherBackFromAPathThatWorkedOneWay()
+        {
+            Pair pair = new Pair();
+            // A direct path is judged quiet only after a minute here: within the test only the other end's word can end it.
+            FlockDirectLink.Timing patient = Quick();
+            patient.QuietFor = TimeSpan.FromSeconds(60);
+            yield return Paired(pair, letIn: false, timing: patient);
+            pair.Host.LetIn(pair.PlayersAddress);
+            pair.HostsLink.DropsAnswersForTesting = true;
+
+            yield return FlockTestWait.Until(() => pair.PlayersLink.IsDirect, "the player's end went direct");
+            Assert.IsFalse(pair.HostsLink.IsDirect, "Precondition: the host's end never did");
+            yield return FlockTestWait.Until(() => pair.HostsLink.HasStopped && pair.PlayersLink.HasStopped, "both went back to the relay");
+            yield return OneEachWay(pair, "back-on-the-relay");
+        }
+
+        [UnityTest]
         public IEnumerator AnswersThatNeverComeBack_LeaveThePairOnTheRelay()
         {
             Pair pair = new Pair();
@@ -466,6 +483,18 @@ namespace Flock.Tests.PlayMode
             }
             byte[] markerOnly = { FlockDirectLinkWire.Marker, 1, 2, 3, 4, 5 };
             Assert.IsFalse(FlockDirectLinkWire.IsMessage(markerOnly, 0, markerOnly.Length), "The marker without the letters");
+        }
+
+        [Test]
+        public void ALaterVersionsMessage_IsTheBridgesOwn_ButIsNotRead()
+        {
+            byte[] key = { 1, 1, 1, 1, 1, 1, 1, 1 };
+            byte[] offer = FlockDirectLinkWire.WriteOffer(key, key, new List<IPEndPoint> { new IPEndPoint(IPAddress.Loopback, 7777) });
+            byte[] probe = FlockDirectLinkWire.WriteBetween(FlockDirectLinkWire.Probe, key, key);
+            offer[4] = probe[4] = (byte)(FlockDirectLinkWire.Version + 1);
+            Assert.IsTrue(FlockDirectLinkWire.IsMessage(offer, 0, offer.Length) && FlockDirectLinkWire.IsMessage(probe, 0, probe.Length), "Never handed to the netcode");
+            Assert.IsFalse(FlockDirectLinkWire.TryReadOffer(offer, 0, offer.Length, out _, out _, out _), "Its layout may differ");
+            Assert.IsFalse(FlockDirectLinkWire.IsBetween(probe, 0, probe.Length, key, key), "Its layout may differ");
         }
 
         [Test]

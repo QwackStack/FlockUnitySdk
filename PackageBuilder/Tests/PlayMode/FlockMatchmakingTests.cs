@@ -424,7 +424,7 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
-        public IEnumerator SignedOut_IsRefusedWithoutARequest_AndASignInThatEndsMidSearch_EndsIt_SendingNothingMore()
+        public IEnumerator SignedOut_IsRefusedWithoutARequest_AndASignInThatEndsMidSearch_EndsIt_CancelledAsThePlayerWhoLeft()
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(A);
             _h.Client.Authentication.Logout();
@@ -442,7 +442,153 @@ namespace Flock.Tests.PlayMode
             int checks = _server.Count(FakeMatchmakingServer.ReadTicket);
             yield return RealSeconds(1f);
             Assert.AreEqual(checks, _server.Count(FakeMatchmakingServer.ReadTicket), "No check as the next player");
-            Assert.AreEqual(0, _server.Count(FakeMatchmakingServer.Cancel), "Nothing sent as the next player");
+            Assert.AreEqual(1, _server.Count(FakeMatchmakingServer.Cancel), "One cancel, sent as the player who left");
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody is matched with a player who left");
+        }
+
+        [UnityTest]
+        public IEnumerator SigningOutMidSearch_CancelsTheSearchOnTheServer()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.ReadTicket) >= 1, "Checked once");
+            _h.Client.Authentication.Logout();
+            yield return Done(found, "ended with the sign-in");
+            Assert.IsTrue(found.IsCanceled);
+            Assert.AreEqual(1, _server.Count(FakeMatchmakingServer.Cancel), "Cancelled once");
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody is matched with a player who left");
+        }
+
+        [UnityTest]
+        public IEnumerator ASearchMadeForASignInThatEndedMeanwhile_IsCancelledAsThatPlayer()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeMatchmakingServer.Held making = _server.HoldNext(FakeMatchmakingServer.Create);
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio);
+            yield return FlockTestWait.Until(() => making.Arrived, "The search is on its way");
+            _h.LoginAs(C);
+            Assert.AreEqual(0, _server.Count(FakeMatchmakingServer.Cancel), "Nothing to cancel yet");
+            making.Release();
+            yield return Done(found, "ended");
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Cancel) == 1, "Cancelled once it landed");
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody is matched with a player who left");
+        }
+
+        [UnityTest]
+        public IEnumerator ASearchGivenUpOnItsWay_ByAPlayerWhoSignsOut_IsCancelledOnceItLands()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeMatchmakingServer.Held making = _server.HoldNext(FakeMatchmakingServer.Create);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => making.Arrived, "The search is on its way");
+            giveUp.Cancel();
+            _h.Client.Authentication.Logout();
+            yield return Done(found, "given up");
+            making.Release();
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Cancel) == 1, "Cancelled once it landed");
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody is matched with a player who left");
+        }
+
+        [UnityTest]
+        public IEnumerator Quitting_RightAfterGivingUp_StillCancelsTheSearch()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, checkSeconds: 30);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The search was made");
+            FakeMatchmakingServer.Held first = _server.HoldNext(FakeMatchmakingServer.Cancel);
+            // The first is lost on the way: the search is still on when the game quits.
+            _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
+            giveUp.Cancel();
+            yield return FlockTestWait.Until(() => first.Arrived, "The cancel is on its way");
+            Quit(multiplayer);
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Heard before the game is gone, whatever became of the first");
+            first.Release();
+            yield return Done(found, "the call was answered");
+        }
+
+        [UnityTest]
+        public IEnumerator ACancelTheServerCouldNotDo_IsTold_NotHeardAsCancelled()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.ReadTicket) >= 1, "Checked once");
+            _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
+            giveUp.Cancel();
+            yield return Done(found, "told");
+            FlockException told = Failure<FlockException>(found);
+            StringAssert.Contains("could not be cancelled", told.Message);
+            StringAssert.Contains("FindMatchAsync", told.Hint, "The fix says how to go on");
+            Assert.AreEqual("queued", TicketOf(A).Status, "Precondition: still searching on the server");
+
+            // The next search replaces the one left behind, as the fix says.
+            CancellationTokenSource giveUpAgain = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> next = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUpAgain.Token);
+            yield return FlockTestWait.Until(() => _server.TicketsOf(A).Count == 2 || next.IsCompleted, "the next search was made");
+            Assert.IsFalse(next.IsFaulted, next.Exception?.InnerException?.Message);
+            Assert.AreEqual("cancelled", _server.TicketsOf(A)[0].Status);
+            giveUpAgain.Cancel();
+            yield return Done(next, "cancelled");
+            Assert.IsTrue(next.IsCanceled);
+        }
+
+        [UnityTest]
+        public IEnumerator ACancelWhoseAnswerWasLost_ButWasDone_IsHeardAsCancelled()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, checkSeconds: 30);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The search was made");
+            _server.CancelledElsewhere(TicketOf(A));
+            _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
+            giveUp.Cancel();
+            yield return Done(found, "cancelled");
+            Assert.IsTrue(found.IsCanceled, "The ticket says it is over: " + found.Exception?.InnerException?.Message);
+        }
+
+        [UnityTest]
+        public IEnumerator ACancelThatFailed_AfterAMatch_GivesTheSeatUp()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, checkSeconds: 30);
+            _server.QueuedBy(FakeMatchmakingServer.DuelId, B);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Duel, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The search was made");
+            FakeSessionServer.Session session = _server.Sessions.ById(_server.FormMatches().Single().SessionId);
+            _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
+            giveUp.Cancel();
+            yield return Done(found, "cancelled");
+            Assert.IsTrue(found.IsCanceled);
+            Assert.IsFalse(session.Seated.Contains(A), "The seat the match gave was let go");
+            Assert.IsTrue(session.Seated.Contains(B), "The other player keeps theirs");
+        }
+
+        [UnityTest]
+        public IEnumerator APartysSearchWhoseCancelFailed_IsStillFollowed()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.Parties.MadeBy(A);
+            _server.Parties.Joins(party, B);
+            Task<FlockParty> mine = multiplayer.GetMyPartyAsync();
+            yield return Done(mine, "the party");
+            List<string> heard = new List<string>();
+            mine.Result.SearchEnded += result => heard.Add(result.Outcome);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = mine.Result.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.ReadTicket) >= 1, "Checked once");
+            _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
+            giveUp.Cancel();
+            yield return Done(found, "told");
+            Failure<FlockException>(found);
+            Assert.IsTrue(mine.Result.IsSearching, "The party still waits in the queue");
+
+            _server.QueuedBy(FakeMatchmakingServer.TrioId, C);
+            _server.FormMatches();
+            yield return FlockTestWait.Until(() => heard.Count == 1, "the party's search ended");
+            Assert.AreEqual(FlockMatchmakingOutcome.Matched, heard[0]);
+            Assert.IsNotNull(multiplayer.Sessions.Held, "The match's session is held as any other");
         }
 
         [UnityTest]
@@ -462,23 +608,53 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
-        public IEnumerator Quitting_CancelsTheSearch_WithoutWaiting()
+        public IEnumerator Quitting_CancelsTheSearch_BeforeTheGameIsGone()
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(A);
             Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio);
             yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The search was made");
 
+            Quit(multiplayer);
+            Assert.AreEqual(1, _server.Count(FakeMatchmakingServer.Cancel), "Sent before quitting goes on");
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody who has gone is matched");
+            yield return Done(found, "the call was answered");
+            Assert.IsTrue(found.IsCanceled, "The call waiting for the search ends as cancelled");
+        }
+
+        [UnityTest]
+        public IEnumerator Quitting_WaitsASecondAtMostForTheCancel_AndNotAtAllWithoutASearch()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Assert.Less(SecondsToQuit(multiplayer), 0.5, "No search, no wait");
+            Assert.AreEqual(0, _server.Count(FakeMatchmakingServer.Cancel));
+
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Create) == 1, "The search was made");
+            FakeMatchmakingServer.Held cancel = _server.HoldNext(FakeMatchmakingServer.Cancel);
+            double waited = SecondsToQuit(multiplayer);
+            cancel.Release();
+            Assert.GreaterOrEqual(waited, 0.9, "Gave an answer on its way its second");
+            Assert.Less(waited, 3, "And no longer");
+            yield return Done(found, "the call was answered");
+            Assert.IsTrue(found.IsCanceled);
+        }
+
+        private static double SecondsToQuit(FlockMultiplayerProvider multiplayer)
+        {
+            System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+            Quit(multiplayer);
+            return clock.Elapsed.TotalSeconds;
+        }
+
+        // What the game quitting raises, for this provider alone.
+        private static void Quit(FlockMultiplayerProvider multiplayer)
+        {
             FieldInfo field = typeof(FlockBehaviour).GetField("OnQuit", BindingFlags.Instance | BindingFlags.NonPublic);
             Assert.IsNotNull(field, "FlockBehaviour's quit event is where the test expects it");
             Action quit = (Action)field.GetValue(FlockBehaviour.Instance);
             Delegate[] handlers = quit == null ? new Delegate[0] : quit.GetInvocationList().Where(handler => handler.Target == multiplayer).ToArray();
             Assert.AreEqual(1, handlers.Length, "The provider listens for quitting");
             handlers[0].DynamicInvoke();
-
-            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Cancel) == 1, "The cancel went out");
-            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody who has gone is matched");
-            yield return Done(found, "the call was answered");
-            Assert.IsTrue(found.IsCanceled, "The call waiting for the search ends as cancelled");
         }
 
         [UnityTest]

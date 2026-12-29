@@ -397,6 +397,8 @@ public class SessionScreen : MonoBehaviour
 }
 ```
 
+Only the host reads a session's join code; `JoinCode` is empty for the other players, so the host gives it out.
+
 A session takes only players on the host's Game Version unless the host passes `sameVersionOnly: false`; a player on
 another build is refused with `MultiplayerVersionMismatch`.
 
@@ -412,7 +414,8 @@ The SDK sends the session's heartbeat every 20 seconds while the game runs, so a
 | The game restarts within the timeout | Keeps the seat | `GetMySessionAsync` finds it |
 
 `Ended` is raised once with one of `FlockMultiplayerSessionEndReason`'s reasons (`EndedByHost`, `HostLeft`, `Empty`,
-`Expired`, `Left`, `Dropped`, `MovedToAnotherSession`, `SignedOut`). The server can add reasons, so keep a default.
+`Expired`, `Left`, `Dropped`, `Kicked`, `MovedToAnotherSession`, `SignedOut`). `Kicked` says the host removed the player, who
+cannot join that session again. The server can add reasons, so keep a default.
 `Ended` is not raised when the game quits.
 
 Errors: `MultiplayerInvalidJoinCode`, `MultiplayerSessionFull`, `MultiplayerSessionNotFound`,
@@ -518,6 +521,10 @@ public class PartySearch : MonoBehaviour
 }
 ```
 
+Signing out and quitting the game cancel a running search too; quitting waits up to a second for the server to hear it. When a cancel
+fails and the search is still running, the call throws a `FlockException` whose fix says what to do, instead of ending as cancelled:
+the search may still find a match.
+
 The SDK checks a search every 3 seconds. `FlockMatchmakingOptions.Attributes` passes your own data with a search;
 matching does not use it.
 
@@ -566,7 +573,8 @@ FlockMatchmakingResult result = await party.FindMatchAsync("ranked", options);
 | `PartyChanged` | A player joined or left the party during the search; the leader searches again. |
 | `Cancelled` | Another game stopped it: a party member's, or the player's own on another device. |
 
-A search your game cancels through its token ends the call with an `OperationCanceledException` instead. The server can
+A search your game cancels through its token ends the call with an `OperationCanceledException` instead, or
+with a `FlockException` when the cancel failed and the search still runs. The server can
 add outcomes, so treat any other as ended without a match. On a "Same game version only" queue, each member's version is
 taken from their game's last read of the party: have every member's game call `GetMyPartyAsync` once it is running.
 
@@ -618,13 +626,13 @@ public static class Connect
 
 | `FlockNetcodeStartOutcome` | Meaning |
 | --- | --- |
-| `StartedAsHost` | This device hosts, and players can reach it. |
+| `StartedAsHost` | This device hosts, and players can reach it. A player waiting for a host who becomes the host starts hosting. |
 | `Connected` | This device joined the host. `ThroughRelay` says whether through the relay. |
 | `Refused` | The host refused this player; `RefusedReason` says why. |
 | `RelayFailed` | The relay was needed and could not be used; `RelayFailureReason` says why. |
 | `HostNeverPublished` | The host did not say where to reach it within `WaitForHost`. |
 | `CouldNotConnect` | The host did not answer, or its netcode turned this player away without a reason. |
-| `CouldNotStart` | Netcode for GameObjects refused to start, such as when the port is in use, or a network prefab or the player prefab has a `GhostObject` (see [Limits today](#limits-today)). |
+| `CouldNotStart` | Your game stopped the netcode before the start ended, or Netcode for GameObjects refused to start, such as when the port is in use, or a network prefab or the player prefab has a `GhostObject` (see [Limits today](#limits-today)). |
 | `SessionEnded` | The session ended while waiting. |
 | `NotDirect` | The host published a connection of its own kind; see [Other networking](#other-networking). |
 | `Restarted` | The game started the netcode again before this start ended, and the newer start took over. |

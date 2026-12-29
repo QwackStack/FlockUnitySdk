@@ -22,7 +22,7 @@ namespace Flock.Providers
         public const string SessionEnded = "session_ended";
         /// <summary>The client started but could not connect to the host, or the host's address could not be used.</summary>
         public const string CouldNotConnect = "could_not_connect";
-        /// <summary>Netcode for GameObjects refused to start, such as when the port is already in use, or a network prefab or the player prefab has a GhostObject (Netcode for GameObjects 3.x), which Flock does not support.</summary>
+        /// <summary>The game stopped the netcode before this start ended, or Netcode for GameObjects refused to start, such as when the port is already in use, or a network prefab or the player prefab has a GhostObject (Netcode for GameObjects 3.x), which Flock does not support.</summary>
         public const string CouldNotStart = "could_not_start";
         /// <summary>The host published a connection of the game's own (such as Steam); <see cref="FlockNetcodeStartResult.Connection"/> holds it.</summary>
         public const string NotDirect = "not_direct";
@@ -378,13 +378,16 @@ namespace Flock.Providers
                             Warn($"Players outside this device's network cannot join through Flock's relay ({failure.Message}); those on its network still can.");
                     }
                 }
-                // The game may have stopped the netcode while the relay opened; a host that is gone is not published.
-                if (!networkManager.IsListening)
+                // The game may have stopped the netcode while the relay opened; a host that is gone, or on its way out, is not published.
+                if (!networkManager.IsListening || networkManager.ShutdownInProgress)
                     return new FlockNetcodeStartResult(FlockNetcodeStartOutcome.CouldNotStart, true, null, port, session.Connection, relayFailureReason: relayFailure);
                 if (bridge != null)
                     await session.PublishRelayConnectionAsync(bridge.Relay, port, options.Relay == FlockRelayUse.WhenNeeded, cancellationToken);
                 else
                     await session.PublishDirectConnectionAsync(port, cancellationToken);
+                // Nor is one the game stopped while its address was being published a host players can reach.
+                if (!networkManager.IsListening || networkManager.ShutdownInProgress)
+                    return new FlockNetcodeStartResult(FlockNetcodeStartOutcome.CouldNotStart, true, null, port, session.Connection, relayFailureReason: relayFailure);
             }
             catch
             {
@@ -427,6 +430,13 @@ namespace Flock.Providers
             FlockMultiplayerSessionConnection connection = await session.WaitForConnectionAsync(options.WaitForHost, cancellationToken);
             if (connection == null)
             {
+                // Hosting moved to this player while it waited, so this start hosts.
+                if (!session.HasEnded && session.IsHost)
+                {
+                    // Again, now as a host: the game may have a join check of its own, or have started the netcode meanwhile.
+                    RefuseWhatRunsAlready(session, networkManager);
+                    return await StartAsHostAsync(session, networkManager, transport, options, cancellationToken);
+                }
                 string waited = session.HasEnded ? FlockNetcodeStartOutcome.SessionEnded : FlockNetcodeStartOutcome.HostNeverPublished;
                 return new FlockNetcodeStartResult(waited, false, null, 0, null);
             }

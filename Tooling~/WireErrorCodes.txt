@@ -39,8 +39,7 @@
 # 2026-10-26, when the payment hardening merged into backend main (644bf45), for the shop, payment_provider and
 # matchmaking codes, read in their code: shop.invalid_purchase_status (waived, below), shop.idempotency_key_reused (waived until 2026-10-28, when the SDK began sending keys) and
 # matchmaking.search_input_required, which the ticket the SDK opens meets once a queue has region or skill rules. The codes of
-# main's session backfill, live updates and session kicks (BACKLOG All-2, All-11) wait for the owner's scope call and are
-# not listed. Before that, on 2026-10-23 for the payment hardening (backend fix/sdk-payment-hardening, not yet merged): four
+# main's live updates are not listed: the SDK never hands them to a game. Before that, on 2026-10-23 for the payment hardening (backend fix/sdk-payment-hardening, not yet merged): four
 # payment_provider codes and shop.player_mismatch and shop.player_required, read in its code. Before that, on
 # 2026-10-22, for the shop and payment_provider codes (the payment routes), read in those two packages'
 # code on the local backend (main aa402fc) and measured by the payment routes probe on 2026-10-21. Before that, on
@@ -61,6 +60,7 @@ game.game_not_found
 game.missing_studio_id
 game_command.achievement_not_found
 game_command.currency_not_found
+game_command.currency_server_only
 game_command.invalid_amount
 game_command.not_a_wallet
 game_command.not_an_achievement_record
@@ -89,12 +89,16 @@ matchmaking.search_input_required
 matchmaking.ticket_not_cancelable
 matchmaking.ticket_not_found
 matchmaking.version_mismatch
+multiplayer.cannot_kick_host
 multiplayer.invalid_join_code
 multiplayer.invalid_join_token
+multiplayer.kicked
+multiplayer.max_players_below_seated
 multiplayer.mint_rate_limited
 multiplayer.not_a_participant
 multiplayer.not_host
 multiplayer.seat_mint_limit
+multiplayer.session_closed
 multiplayer.session_full
 multiplayer.session_not_found
 multiplayer.target_not_a_participant

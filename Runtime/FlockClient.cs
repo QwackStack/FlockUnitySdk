@@ -498,9 +498,12 @@ namespace Flock
             else if (!_shutDown) FlockEvents.InvokeAuthenticated(info);
         }
 
-        // While the leaving player's token is still held: the server unregisters a device only for a signed-in player.
-        internal void ReleaseDeviceTokensOnSignOut()
+        // While the leaving player's token is still held: the server unregisters a device, and cancels a search, only for that player.
+        internal void ReleaseWhatTheSignInHolds()
         {
+#if !FLOCK_NO_MULTIPLAYER
+            _multiplayer?.Matchmaking.CancelForTheSignInsEnd();
+#endif
 #if !FLOCK_NO_NOTIFICATION
             _notification?.ReleaseThisPlayersDeviceTokens();
 #endif
@@ -1014,6 +1017,10 @@ namespace Flock
                 {
                     Hint = "Sign the player in again once Flock is initialized again (FlockClient.Create), through FlockClient.Instance."
                 };
+#if !FLOCK_NO_MULTIPLAYER
+            // Another sign-in in this one's place ends it as a sign-out does.
+            _multiplayer?.Matchmaking.CancelForTheSignInsEnd();
+#endif
             StoreTokens(accessToken, refreshToken, isNewSignIn: true);
             _tokensBeforeHandover = null;
             _signInNumber++;

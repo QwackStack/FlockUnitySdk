@@ -202,6 +202,9 @@ namespace Flock.Tests.PlayMode
         // The server's sweep after it stopped hearing from the player.
         internal void Drops(Session session, string playerId) => GivesUp(session, playerId, "dropped");
 
+        // The host's game removes a player, who cannot come back.
+        internal void Kicks(Session session, string playerId) => GivesUp(session, playerId, "kicked");
+
         internal void Ends(Session session, string reason = "ended_by_host")
         {
             lock (_lock)
@@ -358,6 +361,9 @@ namespace Flock.Tests.PlayMode
             Session session = _sessions.FirstOrDefault(each => each.Id == sessionId);
             bool live = session != null && session.Live;
             bool seated = session != null && session.Seats.Any(seat => seat.PlayerId == player && seat.Status == "joined");
+            // Every route that acts from a seat tells a removed player so; a read still answers.
+            if (live && route != Read && session.Seats.Any(seat => seat.PlayerId == player && seat.Status == "kicked"))
+                return Refused(403, "multiplayer.kicked");
 
             switch (route)
             {
@@ -388,6 +394,8 @@ namespace Flock.Tests.PlayMode
                     Session joining = _sessions.FirstOrDefault(each => each.Live && each.Code == code);
                     if (joining == null)
                         return Refused(404, "multiplayer.invalid_join_code");
+                    if (joining.Seats.Any(seat => seat.PlayerId == player && seat.Status == "kicked"))
+                        return Refused(403, "multiplayer.kicked");
                     if (joining.Seated.Contains(player))
                         return Answer(Describe(joining, player, true));
                     if (joining.SameVersionOnly && joining.GameVersion != version)

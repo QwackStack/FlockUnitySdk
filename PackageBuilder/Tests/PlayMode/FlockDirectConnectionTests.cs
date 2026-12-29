@@ -350,6 +350,22 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator HostingMovingToAPlayerWhoWaits_EndsTheWait_WithThatPlayerHosting()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(B);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            List<FakeSessionServer.Session> served = new List<FakeSessionServer.Session>();
+            yield return JoinedAsB(multiplayer, held, served);
+
+            Task<FlockMultiplayerSessionConnection> waiting = held[0].WaitForConnectionAsync(TimeSpan.FromSeconds(60));
+            _server.MakesHost(served[0], B);
+            yield return FlockTestWait.Until(() => waiting.IsCompleted, "the change of host was read");
+            Assert.IsNull(waiting.Result, "Nobody else will publish");
+            Assert.IsTrue(held[0].IsHost, "This player's game hosts now");
+            Assert.IsFalse(held[0].HasEnded, "The session goes on");
+        }
+
+        [UnityTest]
         public IEnumerator TwoWaits_ShareOneRead_AndBothGetTheConnection()
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(B, waitReadSeconds: 0.5);

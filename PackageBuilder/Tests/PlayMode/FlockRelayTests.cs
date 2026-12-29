@@ -228,6 +228,16 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator Open_ABadRequestToASignedReservation_FailsWrongLogin()
+        {
+            // Cloudflare's relay answers a wrong password so (measured), rather than with 401.
+            _relay.RefuseReservationsWith = 400;
+            Task<FlockRelayConnection> opening = Open(A);
+            yield return Done(opening, "the open failed");
+            Assert.AreEqual(FlockRelayFailure.WrongLogin, ReasonOf(opening));
+        }
+
+        [UnityTest]
         public IEnumerator Open_RefusedForAnotherReason_FailsRefused()
         {
             _relay.RefuseReservationsWith = 442;
@@ -496,6 +506,73 @@ namespace Flock.Tests.PlayMode
             List<FlockRelayPeer> heard = new List<FlockRelayPeer>();
             yield return Delivered(pair[1], pair[0].Address, pair[0], "after two openings' lifetimes", heard);
             Assert.GreaterOrEqual(_relay.SeenRequests(FakeRelayServer.MethodCreatePermission).Count, 8, "Each side's opening renewed every second");
+        }
+
+        [UnityTest]
+        public IEnumerator OnceTheMostAreOpen_AnOpeningToAPlayerWhoLeft_MakesRoomForANewOne()
+        {
+            FlockRelayPeer left = new FlockRelayPeer(0xCB007101, 5000);
+            FlockRelayPeer seated = new FlockRelayPeer(0xCB007102, 5000);
+            FlockRelayPeer joining = new FlockRelayPeer(0xCB007103, 5000);
+            FlockRelayPeer oneTooMany = new FlockRelayPeer(0xCB007104, 5000);
+            FlockRelayConnection.MostOpeningsForTesting = 2;
+            try
+            {
+                List<FlockRelayConnection> opened = new List<FlockRelayConnection>();
+                yield return Opened(A, opened, new FlockRelayConnection.Timing { RenewOpeningsEvery = TimeSpan.FromSeconds(0.5) });
+                FlockRelayConnection relay = opened[0];
+                yield return Done(Task.WhenAll(relay.OpenToAsync(left), relay.OpenToAsync(seated)), "opened to two");
+
+                relay.SeatedPlayersAreAt(new[] { seated, joining });
+                Assert.IsTrue(relay.IsOpenTo(left), "A seat gone alone closes nothing: that player may still be playing");
+                Task joins = relay.OpenToAsync(joining);
+                yield return Done(joins, "opened to the new player");
+                Assert.IsFalse(joins.IsFaulted, joins.Exception?.InnerException?.Message);
+                yield return FlockTestWait.Until(() => !relay.IsOpenTo(left), "the opening to the player who left was given up");
+                Assert.IsTrue(relay.IsOpenTo(seated) && relay.IsOpenTo(joining));
+
+                int renewed = _relay.SeenRequests(FakeRelayServer.MethodCreatePermission).Count;
+                yield return FlockTestWait.Until(() => _relay.SeenRequests(FakeRelayServer.MethodCreatePermission).Count >= renewed + 4, "renewals went on");
+                Assert.IsFalse(relay.IsOpenTo(left), "And is not renewed back");
+
+                // Counter-case: with every opening a seated player's, there is no room to make.
+                relay.SeatedPlayersAreAt(new[] { seated, joining, oneTooMany });
+                Task refused = relay.OpenToAsync(oneTooMany);
+                yield return Done(refused, "refused");
+                Assert.AreEqual(FlockRelayFailure.OpenRefused, ReasonOf(refused));
+            }
+            finally
+            {
+                FlockRelayConnection.MostOpeningsForTesting = null;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator OnceTheMostAreOpen_APlayerWithoutASeatWhoStillPlays_IsLetGoLast()
+        {
+            FlockRelayPeer playsOn = new FlockRelayPeer(0xCB007101, 5000);
+            FlockRelayPeer left = new FlockRelayPeer(0xCB007102, 5000);
+            FlockRelayPeer joining = new FlockRelayPeer(0xCB007103, 5000);
+            FlockRelayConnection.MostOpeningsForTesting = 2;
+            try
+            {
+                List<FlockRelayConnection> opened = new List<FlockRelayConnection>();
+                yield return Opened(A, opened, new FlockRelayConnection.Timing { RenewOpeningsEvery = TimeSpan.FromSeconds(0.5) });
+                FlockRelayConnection relay = opened[0];
+                yield return Done(relay.OpenToAsync(playsOn), "opened to the first");
+                yield return Done(relay.OpenToAsync(left), "opened to the second");
+                relay.KeepChannelTo(playsOn);
+
+                relay.SeatedPlayersAreAt(new[] { joining });
+                Task joins = relay.OpenToAsync(joining);
+                yield return Done(joins, "opened to the new player");
+                yield return FlockTestWait.Until(() => !relay.IsOpenTo(left), "the player who left made room");
+                Assert.IsTrue(relay.IsOpenTo(playsOn), "The older opening, still played through");
+            }
+            finally
+            {
+                FlockRelayConnection.MostOpeningsForTesting = null;
+            }
         }
 
         [UnityTest]

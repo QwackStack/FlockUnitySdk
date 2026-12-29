@@ -141,6 +141,8 @@ namespace Flock.Tests.Editor
             Assert.IsNotEmpty(FlockRuntimeSource.LinesMatchingIn("FlockRelayStreamSocket.cs", unsafeWait), "Control: a stream's reading and sending threads are what the scan would find");
             Assert.IsNotEmpty(FlockRuntimeSource.LinesMatchingIn("FlockRelayBridge.cs", unsafeWait), "Control: the bridge's loopback threads are what the scan would find");
             Assert.IsNotEmpty(FlockRuntimeSource.LinesMatchingIn("FlockDirectLink.cs", unsafeWait), "Control: a direct link's own thread is what the scan would find");
+            // The cancel sent while the game quits: a web player leaves the method before this line. The rest of the file is still checked.
+            Assert.AreEqual(1, found.RemoveAll(line => line.Contains("FlockMatchmaking.cs") && line.Contains("Task cancel = Task.Run(() => _requests.CancelOnceAsync(ticketId, headers));")), "Control: the one line allowed is there");
             Assert.IsEmpty(found, "Wait through FlockWaiting (ResumeOnCallersThread, DelayAsync) instead:\n" + string.Join("\n", found));
         }
     }

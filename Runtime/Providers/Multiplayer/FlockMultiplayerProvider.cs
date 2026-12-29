@@ -59,11 +59,11 @@ namespace Flock.Providers
         public Task<FlockMultiplayerSession> JoinSessionAsync(string joinCode, CancellationToken cancellationToken = default)
             => _sessions.JoinAsync(joinCode, cancellationToken);
 
-        /// <summary>A session the player holds or once held a seat in, read now. One the player is no longer seated in comes back ended: with the session's own reason once the session is over (a host who left last reads <c>host_left</c>), otherwise <c>left</c> or <c>dropped</c>. Any other is refused with <c>MultiplayerSessionNotFound</c>.</summary>
+        /// <summary>A session the player holds or once held a seat in, read now. One the player is no longer seated in comes back ended: <c>kicked</c> or <c>dropped</c> when that is how the player's seat went, then the session's own reason once the session is over (a host who left last reads <c>host_left</c>), otherwise <c>left</c>. Any other is refused with <c>MultiplayerSessionNotFound</c>.</summary>
         public Task<FlockMultiplayerSession> GetSessionAsync(string sessionId, CancellationToken cancellationToken = default)
             => _sessions.GetAsync(sessionId, cancellationToken);
 
-        /// <summary>Searches for a match alone in the queue named exactly <paramref name="queueName"/> (letter case included), and hands back the session the match seats the player in, held like any other. A search the server ends without a match (nobody found within 5 minutes, or another game of this player stopping it) comes back as its outcome, not an error. Cancelling the token cancels the search on the server; a match that landed meanwhile gives its seat up. A search of the player's own left from an earlier launch is cancelled first. To search as a party, use <see cref="FlockParty.FindMatchAsync"/>.</summary>
+        /// <summary>Searches for a match alone in the queue named exactly <paramref name="queueName"/> (letter case included), and hands back the session the match seats the player in, held like any other. A search the server ends without a match (nobody found within 5 minutes, or another game of this player stopping it) comes back as its outcome, not an error. Cancelling the token cancels the search on the server; a match that landed meanwhile gives its seat up. A cancel that failed while the search still runs throws a <see cref="Flock.Exceptions.FlockException"/> instead. A search of the player's own left from an earlier launch is cancelled first. To search as a party, use <see cref="FlockParty.FindMatchAsync"/>.</summary>
         public Task<FlockMatchmakingResult> FindMatchAsync(string queueName, FlockMatchmakingOptions options = null, CancellationToken cancellationToken = default)
             => _matchmaking.FindAloneAsync(queueName, options, cancellationToken);
 
@@ -114,8 +114,9 @@ namespace Flock.Providers
         // The client stops the repeating calls on quitting; a search is cancelled and a seat left here.
         private void HandleQuit()
         {
-            _matchmaking.CancelForQuit();
+            // The seat first: its request travels while the cancel is waited for.
             _sessions.LeaveForQuit();
+            _matchmaking.CancelForQuit();
         }
 
         private Task<List<MatchmakingQueue>> ReadQueuesAsync(CancellationToken cancellationToken)

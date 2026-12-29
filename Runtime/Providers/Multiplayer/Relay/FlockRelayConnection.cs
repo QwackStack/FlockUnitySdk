@@ -81,6 +81,9 @@ namespace Flock.Providers
         // Openings asked and not yet answered, so a second caller waits for the first; and IPs the relay refused, not asked again.
         private readonly Dictionary<uint, Task> _openingsAsked = new Dictionary<uint, Task>();
         private readonly HashSet<uint> _openingsRefused = new HashSet<uint>();
+        // The seated players' IPs at the latest reading, and openings of players who left, given up for new ones.
+        private HashSet<uint> _seated;
+        private readonly HashSet<uint> _openingsLetGo = new HashSet<uint>();
 
         // The relay thread's own.
         private byte[] _received;
@@ -248,7 +251,7 @@ namespace Flock.Providers
                 if (!_openingsAsked.TryGetValue(ip, out asked))
                 {
                     int most = MostOpeningsForTesting ?? MostOpenings;
-                    if (_packets.OpeningsCount + _openingsAsked.Count >= most)
+                    if (_packets.OpeningsCount - _openingsLetGo.Count + _openingsAsked.Count >= most && !LetAnOpeningGo())
                     {
                         // Remembered as a refusal, so seats naming ever more addresses cannot make the relay renew openings without end.
                         _openingsRefused.Add(ip);
@@ -264,6 +267,34 @@ namespace Flock.Providers
                 }
             }
             return WaitAsync(asked, cancellationToken);
+        }
+
+        /// <summary>Where the session's seated players are: an opening to anyone else may be given up for a new player once the most are open.</summary>
+        internal void SeatedPlayersAreAt(IEnumerable<FlockRelayPeer> addresses)
+        {
+            HashSet<uint> seated = new HashSet<uint>();
+            foreach (FlockRelayPeer address in addresses)
+                seated.Add(address.Address);
+            lock (_gate)
+                _seated = seated;
+        }
+
+        // Under _gate. Gives up the oldest opening to a player with no seat; false when there is none. Only once the most are open: a player
+        // whose seat was dropped may still be playing.
+        private bool LetAnOpeningGo()
+        {
+            if (_seated == null)
+                return false;
+            // One packets still go to on a channel comes last: its player lost the seat and may play on.
+            foreach (bool evenWithAChannel in new[] { false, true })
+            {
+                foreach (uint ip in _packets.OpenedTo)
+                {
+                    if (ip != _address.Address && !_seated.Contains(ip) && (evenWithAChannel || !_packets.KeepsAChannelTo(ip)) && _openingsLetGo.Add(ip))
+                        return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>The most IPs one relay address is opened to: one for each player a host's bridge takes, and the host's own.</summary>
@@ -381,6 +412,12 @@ namespace Flock.Providers
             List<FlockRelayRequest> requests = null;
             lock (_gate)
             {
+                foreach (uint ip in _openingsLetGo)
+                {
+                    _packets.RemoveOpening(ip);
+                    _renewals.LetOpeningGo(ip);
+                }
+                _openingsLetGo.Clear();
                 if (_handedOver.Count > 0)
                 {
                     requests = new List<FlockRelayRequest>(_handedOver);
@@ -438,7 +475,8 @@ namespace Flock.Providers
             }
             if (code == FlockRelayRequests.NoAnswer)
                 Fail(FlockRelayFailure.Unreachable, Invariant($"The relay at {_login.Way} did not answer within {_timing.AnswerWait.TotalSeconds:0.#} s."));
-            else if (code == 401 || code == 441)
+            // Some relays (Cloudflare's, measured) answer a wrong login with 400 once they named the realm to sign with.
+            else if (code == 401 || code == 441 || (code == 400 && _requests.NoncesTaken > 0))
                 Fail(FlockRelayFailure.WrongLogin, $"The relay at {_login.Way} refused the login Flock minted ({code} {words}).");
             else if (code == 486 || code == 508)
                 Fail(FlockRelayFailure.Full, $"The relay at {_login.Way} has no room for another address ({code} {words}).");

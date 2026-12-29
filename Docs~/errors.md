@@ -202,6 +202,7 @@ A wallet `PurchaseAsync` carries one key for every attempt, so after an answer t
 | `GameMissingStudioId` | `game.missing_studio_id` |
 | `GameCommandAchievementNotFound` | `game_command.achievement_not_found` |
 | `GameCommandCurrencyNotFound` | `game_command.currency_not_found` |
+| `GameCommandCurrencyServerOnly` | `game_command.currency_server_only` |
 | `GameCommandInvalidAmount` | `game_command.invalid_amount` |
 | `GameCommandNotAWallet` | `game_command.not_a_wallet` |
 | `GameCommandNotAnAchievementRecord` | `game_command.not_an_achievement_record` |
@@ -232,13 +233,17 @@ A wallet `PurchaseAsync` carries one key for every attempt, so after an answer t
 | `MatchmakingTicketNotFound` | `matchmaking.ticket_not_found` |
 | `MatchmakingVersionMismatch` | `matchmaking.version_mismatch` |
 | `MultiplayerAlreadyInSession` | `multiplayer.already_in_session` |
+| `MultiplayerCannotKickHost` | `multiplayer.cannot_kick_host` |
 | `MultiplayerInvalidJoinCode` | `multiplayer.invalid_join_code` |
 | `MultiplayerInvalidJoinToken` | `multiplayer.invalid_join_token` |
 | `MultiplayerJoinCodeUnavailable` | `multiplayer.join_code_unavailable` |
+| `MultiplayerKicked` | `multiplayer.kicked` |
+| `MultiplayerMaxPlayersBelowSeated` | `multiplayer.max_players_below_seated` |
 | `MultiplayerMintRateLimited` | `multiplayer.mint_rate_limited` |
 | `MultiplayerNotAParticipant` | `multiplayer.not_a_participant` |
 | `MultiplayerNotHost` | `multiplayer.not_host` |
 | `MultiplayerSeatMintLimit` | `multiplayer.seat_mint_limit` |
+| `MultiplayerSessionClosed` | `multiplayer.session_closed` |
 | `MultiplayerSessionFull` | `multiplayer.session_full` |
 | `MultiplayerSessionNotFound` | `multiplayer.session_not_found` |
 | `MultiplayerTargetNotAParticipant` | `multiplayer.target_not_a_participant` |

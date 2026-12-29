@@ -25,6 +25,8 @@ namespace Flock.Providers
         public const string Left = "left";
         /// <summary>The server stopped hearing from the player and gave the seat up.</summary>
         public const string Dropped = "dropped";
+        /// <summary>The host removed the player, who cannot join this session again.</summary>
+        public const string Kicked = "kicked";
         /// <summary>The player hosted or joined another session, which gives this seat up.</summary>
         public const string MovedToAnotherSession = "moved_to_another_session";
         /// <summary>The sign-in the session belonged to ended: a sign-out, another player signing in, or Flock shutting down.</summary>
@@ -203,7 +205,7 @@ namespace Flock.Providers
 
         public string Id { get; }
 
-        /// <summary>The code other players join with, through <see cref="FlockMultiplayerProvider.JoinSessionAsync"/>. Letter case does not matter.</summary>
+        /// <summary>The code other players join with, through <see cref="FlockMultiplayerProvider.JoinSessionAsync"/>. Letter case does not matter. Only the host reads it: the other players of a private session, a matched one included, find it empty, so the host's game shows or sends it.</summary>
         public string JoinCode { get; private set; }
 
         public string HostPlayerId { get; private set; }
@@ -279,7 +281,7 @@ namespace Flock.Providers
         public Task PublishDirectConnectionAsync(int port, CancellationToken cancellationToken = default)
             => _owner.PublishDirectConnectionAsync(this, port, cancellationToken);
 
-        /// <summary>Waits until the host has published how to reach it and returns <see cref="Connection"/>; null when <paramref name="timeout"/> passes first or the session ends (<see cref="EndReason"/> says which). Reads the session every 2 s while it waits.</summary>
+        /// <summary>Waits until the host has published how to reach it and returns <see cref="Connection"/>; null when <paramref name="timeout"/> passes first, when the session ends (<see cref="EndReason"/> says which), or when hosting moves to this player, whose game then hosts (<see cref="IsHost"/>). Reads the session every 2 s while it waits.</summary>
         public Task<FlockMultiplayerSessionConnection> WaitForConnectionAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
             => _owner.WaitForConnectionAsync(this, timeout, cancellationToken);
 
@@ -453,6 +455,7 @@ namespace Flock.Providers
     {
         internal const string SeatJoined = "joined";
         internal const string SeatDropped = "dropped";
+        internal const string SeatKicked = "kicked";
         internal const string SessionEnded = "ended";
     }
 }

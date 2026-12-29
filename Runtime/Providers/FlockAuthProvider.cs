@@ -517,12 +517,12 @@ namespace Flock.Providers
         /// <summary>
         /// Logs the current player out by clearing local authentication state.
         /// Safe to call when no player is signed in. Push tokens registered through the SDK for this player are unregistered in the background,
-        /// so their notifications stop coming to this device. Server-side token revocation is separate — see <see cref="RevokeTokenAsync"/>.
+        /// so their notifications stop coming to this device, and a search for a match still running is cancelled. Server-side token revocation is separate — see <see cref="RevokeTokenAsync"/>.
         /// </summary>
         public void Logout()
         {
             bool wasAuthenticated = Client.IsAuthenticated;
-            Client.ReleaseDeviceTokensOnSignOut();
+            Client.ReleaseWhatTheSignInHolds();
             Client.ClearTokens();
             if (wasAuthenticated)
                 Client.AnnounceLoggedOut();

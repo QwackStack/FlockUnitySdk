@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 - `FlockErrorCode.ApiCallsLimitExceeded` and `FlockErrorCode.AnalyticsEventsLimitExceeded`, with fixes, for a studio that used up its
   Flock plan. Both were `Unknown` before.
+- `FlockMultiplayerSessionEndReason.Kicked`: the host removed the player from the session. The player cannot join it again.
+- `FlockErrorCode.GameCommandCurrencyServerOnly`, for a game whose currency only the server changes, and `MultiplayerKicked`, `MultiplayerSessionClosed`,
+  `MultiplayerCannotKickHost` and `MultiplayerMaxPlayersBelowSeated`, each with its fix. All were `Unknown` before.
 
 ### Changed
 
@@ -66,6 +69,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   dashboard filter that names the old values; events already recorded keep them.
 - **`first_launch` is not recorded for a game that already ran on the device** before the update that brought the event, or before you began to ask for
   consent. Those players were counted as new installs. A game run in the Editor sends `windows`, `macos` or `linux` too.
+- **Signing out or quitting the game cancels a running search for a match**, so nobody is matched with a player who left. Quitting waits
+  a second at most for the server to hear it, only while a search runs. **What you need to do:** nothing.
+- **A search whose cancel failed throws a `FlockException`** when it is still running on the server; it ended as cancelled, and a match it then
+  found seated the player unseen. **What you need to do:** catch `FlockException` around `FindMatchAsync`, as for its other failures; the error says how to
+  go on.
+- **A player waiting for a host who becomes the host starts hosting** in `StartNetcodeAsync`, and `WaitForConnectionAsync` returns null for them at once.
+  **What you need to do:** nothing if your game starts the netcode through `StartNetcodeAsync`. A join check of your own on the NetworkManager is refused then, as for any host.
+- The fixes for a session that is not found, a full session and a search that is not found no longer tell a player to use a join code only the
+  host can read.
 - **A login or registration you cancel ends with an `OperationCanceledException`** instead of a `FlockAuthException`. **What you need to do:** if you cancel a sign-in, catch `OperationCanceledException` too.
 - The warning for a player who is already registered says that nobody was signed in, and which login call to make.
 - The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
@@ -100,6 +112,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **An answer to the consent question is saved even when it changes nothing now**, so a later version that requires consent does not ask again.
 - **`EraseLocalAnalyticsData` also deletes what an earlier launch left behind** when the disk had refused to move it.
 - Analytics used after `FlockClient.Shutdown` no longer write into a folder a later launch has taken over.
+- **`StartNetcodeAsync` said it hosts after your game had stopped the netcode** while the address was being published. It now answers `CouldNotStart`.
+- **A long session's relay stopped letting new players in** after about 65 different players had come and gone. The place of one who left is
+  given to the next.
+- **A failed direct path no longer drops packets for up to four seconds**: the player who gives it up tells the other, and both go back to the relay.
+- **A player dropped or removed from a session that ended since** hears that reason instead of the session's own.
+- A wrong relay login at a relay that answers it as a bad request is reported as a wrong login.
+- The SDK's own messages between players from a later version no longer reach the netcode.
+- The multiplayer sample shows the join code to the host alone.
 - **A store purchase could answer the wrong call.** With an older unfinished purchase of the same product waiting, `PurchaseAsync`
   could end with that one's result while the store's dialog was still open. Only the dialog's own answer ends the call now; the older
   purchase is delivered through `PurchaseCompleted` as usual.

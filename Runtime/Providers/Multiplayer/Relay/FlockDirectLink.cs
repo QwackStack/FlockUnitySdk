@@ -489,10 +489,12 @@ namespace Flock.Providers
             _sendThroughTheRelay(FlockDirectLinkWire.WriteOffer(_ourKey, _theirKey, _ourAddresses));
         }
 
-        // Under _gate.
+        // Under _gate. The other end may be direct already, sending to this closing socket, so it is told through the relay.
         private void GiveUp(string why)
         {
             Stop(Stage.OnTheRelay);
+            if (_theirKey != null)
+                _sendThroughTheRelay(FlockDirectLinkWire.WriteBetween(FlockDirectLinkWire.BackToTheRelay, _theirKey, _ourKey));
             _logger.LogInfo($"{_peerName} could not be reached directly ({why}), so packets to it keep going through Flock's relay.");
         }
 

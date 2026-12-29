@@ -647,6 +647,65 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator APlayerTheHostRemoved_EndsAsKicked_WhateverHappenedToTheSessionSince([Values] bool sessionEndedSince, [Values] bool readRefused)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            List<string> ended = new List<string>();
+            joined.Result.Ended += ended.Add;
+            _server.Kicks(onServer, A);
+            if (sessionEndedSince)
+                _server.Ends(onServer);
+            if (readRefused)
+            {
+                _server.AnswerNext(FakeSessionServer.JoinToken, FakeSessionServer.Refused(403, "multiplayer.kicked"));
+                _server.AnswerNext(FakeSessionServer.Read, FakeSessionServer.Refused(404, "multiplayer.session_not_found"));
+            }
+
+            Task<FlockMultiplayerSessionJoinToken> asked = joined.Result.RequestJoinTokenAsync();
+            yield return Done(asked, "the call found the seat gone");
+            yield return FlockTestWait.Until(() => ended.Count == 1, "the end was told");
+            CollectionAssert.AreEqual(new[] { FlockMultiplayerSessionEndReason.Kicked }, ended);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator AHeartbeatThatFindsThePlayerRemoved_EndsTheSessionAsKicked_AndTheyCannotJoinAgain()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            _server.HeartbeatSeconds = 1;
+            FakeSessionServer.Session onServer = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            int warnings = _h.Logger.Warnings.Count;
+            _server.Kicks(onServer, A);
+            yield return FlockTestWait.Until(() => joined.Result.HasEnded, "The next heartbeat found the seat gone");
+            Assert.AreEqual(FlockMultiplayerSessionEndReason.Kicked, joined.Result.EndReason);
+            Assert.AreEqual(warnings, _h.Logger.Warnings.Count, string.Join(" | ", _h.Logger.Warnings));
+
+            Task<FlockMultiplayerSession> again = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(again, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerKicked, Failure<FlockException>(again).ErrorCode);
+        }
+
+        [UnityTest]
+        public IEnumerator APlayerDroppedBeforeTheSessionEnded_EndsAsDropped()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            _server.Drops(onServer, A);
+            _server.Ends(onServer);
+
+            Task<FlockMultiplayerSessionJoinToken> asked = joined.Result.RequestJoinTokenAsync();
+            yield return Done(asked, "the call found the seat gone");
+            Assert.AreEqual(FlockMultiplayerSessionEndReason.Dropped, joined.Result.EndReason);
+        }
+
+        [UnityTest]
         public IEnumerator ACallWhoseSessionCannotBeReadAgain_EndsAsDropped()
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(A);

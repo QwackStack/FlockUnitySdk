@@ -103,7 +103,7 @@ namespace Flock.Samples
 
         private void DrawSession()
         {
-            GUILayout.Label($"Session {Session.Id}, code {Session.JoinCode}{(Session.IsHost ? " (you host)" : "")}");
+            GUILayout.Label($"Session {Session.Id}{(string.IsNullOrEmpty(Session.JoinCode) ? "" : $", code {Session.JoinCode}")}{(Session.IsHost ? " (you host)" : "")}");
             if (_network != null && _network.IsHost)
             {
                 GUILayout.Label("Connected: " + _network.ConnectedClientsIds.Count);
