@@ -98,6 +98,12 @@ The field name is a **top-level** name, not a path: the server stores `"Level.St
 template then refuses it (HTTP 422). To change a nested value, write the whole object: `UpdatePlayerDataFieldAsync(id,
 "Level", theWholeLevelObject)`.
 
+A player's saves go out one at a time: each waits until the one before it is done or gives up, its retries included, so an
+awaited save can take longer while the server is failing. Offline nothing waits: a save, and any still waiting, is kept on the
+device at once and sent when the connection returns (with **Enable Offline Cache** on). One still waiting when the player signs
+out is not sent and throws `OperationCanceledException`. Online, one still waiting when the game quits is lost, so await the
+last save before quitting.
+
 ## Funds and achievements
 
 Neither needs a record id: the SDK finds the player's **wallet** (the record of the template tagged `currency`) and

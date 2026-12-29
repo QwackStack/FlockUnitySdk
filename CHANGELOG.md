@@ -5,6 +5,51 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.112.2]
+
+### Fixed
+
+- **An older save sent again after a failure could overwrite a newer one.** A player's saves (`UpdatePlayerDataAsync`,
+  `UpdatePlayerDataFieldAsync`, `UnlockAchievementAsync`) now go out one at a time: each waits until the one before it is done,
+  its retries included. A save that was refused or cancelled does not hold back the next. One still waiting when the player signs out
+  or signs in again is not sent and ends as cancelled. One made offline, or still waiting when
+  the connection drops, is saved on the device at once and sent after the one before it.
+- A save waiting to be sent again no longer goes out with the next player's sign-in when the player changes. It ends as cancelled,
+  or stays queued for its own player when it came from the queue.
+- `UnlockAchievementAsync` and `AddGameFundsAsync` send nothing, and end as cancelled, when the player signs out or changes while the
+  player's record is being read. They could go out with the next player's sign-in.
+- Queued saves whose sending stopped while their player signed in again are sent by themselves. They waited for the next save, focus or
+  reconnect.
+- A save sent again sends what the game passed when it called, not what the game changed it to since.
+- A queued save's text that looks like a date is sent as the game wrote it. It was rewritten in another date format.
+
+## [1.112.1]
+
+### Fixed
+
+- **An analytics request waiting to be sent again still went out after the player withdrew consent or their local data was
+  erased.** `SetConsent(false)` and `EraseLocalAnalyticsData()` stopped later sends, but not a request the server had just failed to
+  answer: it was sent again a moment later. Both now stop it, for events, logs, session ends and session registrations. Erasing
+  leaves a running session going, so its registration is still sent. `RecordTransactionAsync` is unchanged: consent does not gate it.
+- **The purchase records `Shop.PurchaseAsync` makes by itself were sent without consent**, with the player's id. They are now
+  not sent without it, then or later, and one still being sent stops when it is withdrawn or the local data erased. The purchase itself is unaffected.
+- A session's registration still waiting to be sent again now stops when the session ends. The queued session end registers the
+  session itself. With **Persist Session On Disk** off there is no queued end, and the registration of a session that ends
+  first is not sent again; until now it was, and the session stayed open on the server.
+- **A session could start and register after consent was withdrawn**, when the player withdrew it while `StartSessionAsync` was
+  still sending the previous session's end.
+- An exception thrown without consent was reported when consent was given before the next frame.
+- `EraseLocalAnalyticsData()` left a few records behind: what ended launches left before anyone signed in (a crash marker, an open
+  session), a session end the queue could not save, launch events waiting for a sign-in, and exceptions captured but not yet
+  reported. It now erases them too.
+- `OnConsentChanged(false)` is now raised once the running session is discarded. A handler that ended the session had its end
+  queued, and sent when consent came back.
+- **A call cancelled while it was renewing the player's sign-in could sign the player out later.** The renewal was cancelled with
+  it, so the new tokens the server had already given out were lost. The call still ends at once; the new tokens are now kept.
+- A session started right after consent was withdrawn and given again is registered at once, not at the next heartbeat. One that
+  was starting when the player signed out no longer starts.
+- A game that starts a session in its `OnSessionEnded` handler no longer has one left open after the player signs out.
+
 ## [1.112.0]
 
 ### Added

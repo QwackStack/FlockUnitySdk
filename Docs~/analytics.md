@@ -302,7 +302,7 @@ public static class ConsentScreen
         FlockClient.Instance.Analytics.SetConsent(true);
     }
 
-    // Revoking discards the running session (it is never sent) and stops all sending.
+    // Revoking discards the running session (its end is never sent) and stops all sending, a request waiting to be sent again included.
     // Entries already queued on the device stay there, unsent, until consent comes back or they are erased.
     public static void Decline()
     {
@@ -325,8 +325,9 @@ public static class ConsentScreen
 - Revoking discards the running session, so `OnSessionEnded` does not fire for it.
 - The decision persists across launches — no need to call `SetConsent` again unless it changes.
 - `TrackEvent` and the `LogDiagnostic...` calls are gated the same as sessions — they carry player-identifiable data too.
-- `RecordTransactionAsync` is the one exception — **not** gated by consent, since purchase records typically need to be retained for financial/tax reasons independent of tracking consent.
-- `EraseLocalAnalyticsData()` is local-only: it clears events, session-end records, and log/crash events queued on-device but not yet sent. It does not delete analytics already delivered to Flock's backend — there's no backend endpoint for that today.
+- `RecordTransactionAsync` is the one exception — **not** gated by consent, as a purchase record is not tracking.
+- The records `Shop.PurchaseAsync` makes by itself (started, purchased, failed) do need consent: without it none is sent, then or later, and one still waiting to be sent again stops. The purchase itself is unaffected.
+- `EraseLocalAnalyticsData()` is local-only: it clears events, session-end records, and log/crash events queued on-device but not yet sent, with the crash and open-session records of launches that have ended, and stops those waiting to be sent again. With consent still given, the running session goes on. It does not delete analytics already delivered to Flock's backend — there's no backend endpoint for that today.
 
 ## Unexpected-termination detection
 

@@ -522,6 +522,62 @@ namespace Flock.Tests.Editor
         }
 
         [Test]
+        public void AnExceptionWithoutConsentIsNotReportedWhenConsentComesBeforeTheNextFrame()
+        {
+            using (FlockTestClient sdk = Create())
+            {
+                sdk.Client.Analytics.SetConsent(false);
+                ExpectLogged(Named("same frame"));
+                Debug.LogException(new InvalidOperationException(Named("same frame")));
+                sdk.Client.Analytics.SetConsent(true);
+                Provider(sdk).HandleLaunchTick();
+
+                Assert.IsEmpty(QueuedExceptions(sdk, Named("same frame")));
+            }
+        }
+
+        [Test]
+        public void AnExceptionThrownByAHandlerOfTheConsentIsReported()
+        {
+            using (FlockTestClient sdk = Create())
+            {
+                sdk.Client.Analytics.SetConsent(false);
+                ExpectLogged(Named("in the handler"));
+                Action<bool> throws = _ => Debug.LogException(new InvalidOperationException(Named("in the handler")));
+                FlockEvents.OnConsentChanged += throws;
+                try { sdk.Client.Analytics.SetConsent(true); }
+                finally { FlockEvents.OnConsentChanged -= throws; }
+                Provider(sdk).HandleLaunchTick();
+
+                Assert.AreEqual(1, QueuedExceptions(sdk, Named("in the handler")).Count);
+            }
+        }
+
+        [Test]
+        public void ExceptionsCapturedBeforeTheLocalDataWasErasedAreNotReported()
+        {
+            FlockTestClient sdk = Create();
+            string logQueue = LogQueue(sdk);
+            void Throw()
+            {
+                ExpectLogged(Named("erased"));
+                Debug.LogException(new InvalidOperationException(Named("erased")));
+            }
+            // The first is reported, its repeat counted, and the last still waits for the next frame.
+            for (int time = 0; time < 2; time++)
+                Throw();
+            Provider(sdk).HandleLaunchTick();
+            Assert.AreEqual(1, QueuedExceptions(sdk, Named("erased")).Count, "Precondition");
+            Throw();
+            sdk.Client.Analytics.EraseLocalAnalyticsData();
+            Provider(sdk).HandleLaunchTick();
+
+            // Shutting down closes every open window.
+            sdk.Dispose();
+            Assert.IsEmpty(QueuedExceptions(logQueue, Named("erased")));
+        }
+
+        [Test]
         public void PastTheLaunchsLimitOfDifferentFaultsTheRestAreCountedOnceAMinute()
         {
             using (FlockTestClient sdk = Create())

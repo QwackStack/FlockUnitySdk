@@ -354,7 +354,7 @@ public static class OwnStoreCode
   more is delivered, and the store's purchase can be finished all the same. The wallet it reports is written into the
   cached player data, as a purchase's is.
 - **Revenue is recorded by the server**, once per store purchase, at the item's `Price` and `Currency`; the SDK records no
-  analytics transaction for a store purchase (a wallet purchase's, which it does record, is never counted as revenue).
+  analytics transaction for a store purchase (a wallet purchase's, which it does record with the player's consent, is never counted as revenue).
 
 ## Buying with real money: FlockStore
 

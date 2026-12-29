@@ -146,11 +146,11 @@ namespace Flock.Interfaces
 
         /// <summary>
         /// Grants or revokes analytics consent. Revoking pauses the active session (no final
-        /// session-end record is sent) and stops future session/event/log tracking — it does
-        /// not delete anything already queued; see <see cref="EraseLocalAnalyticsData"/> for
-        /// that. Persisted across launches. Idempotent. Does not affect
-        /// <c>RecordTransactionAsync</c>, which runs under a different legal basis than
-        /// consent (contract/financial-retention, not consent) — <c>LogException</c>,
+        /// session-end record is sent), stops future session/event/log tracking and stops a
+        /// request still waiting to be sent again — it does not delete anything already
+        /// queued; see <see cref="EraseLocalAnalyticsData"/> for that. Persisted across launches. Idempotent. Does not affect
+        /// <c>RecordTransactionAsync</c>: a purchase record is not tracking. The records <c>Shop.PurchaseAsync</c>
+        /// makes by itself are not sent without consent — <c>LogException</c>,
         /// <c>LogError</c>, and <c>LogEvent</c> ARE gated, same as session/event
         /// tracking, since they carry player-identifiable data too.
         /// </summary>
@@ -158,7 +158,8 @@ namespace Flock.Interfaces
 
         /// <summary>
         /// Deletes analytics events, session-end records, and log/crash events queued
-        /// on-device but not yet sent to Flock's backend. Callable independent of
+        /// on-device but not yet sent to Flock's backend, and stops those waiting to be sent
+        /// again. A running session goes on. Callable independent of
         /// <see cref="HasConsent"/>. Local-only — this does not delete analytics already
         /// ingested by the server for this player; there is currently no backend endpoint
         /// that could do that from the client SDK.

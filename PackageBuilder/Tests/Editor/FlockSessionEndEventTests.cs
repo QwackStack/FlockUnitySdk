@@ -1,8 +1,10 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Flock.Analytics;
 using Flock.Http;
 using Flock.Logging;
@@ -10,6 +12,7 @@ using Flock.Tests.Support;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools;
 
 namespace Flock.Tests.Editor
 {
@@ -307,6 +310,64 @@ namespace Flock.Tests.Editor
 
             Assert.IsTrue(Ends(transport).Any(r => (bool)JObject.Parse(r.JsonBody)["is_bounce"]),
                 "The session record itself carries the bounce, which was always false for a recovered session");
+        }
+
+        [Test]
+        public void AnEndTheQueueCouldNotSaveIsErasedWithTheLocalData()
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            SignInAndStart("player-a");
+            BlockTheSessionEndQueue();
+            _h.Run(() => _h.Client.Analytics.EndSessionAsync());
+
+            _h.Client.Analytics.EraseLocalAnalyticsData();
+            Assert.IsFalse(File.Exists(Path.Combine(_h.Client.AnalyticsLaunches.Folder, FlockAnalyticsLaunches.SessionStateFileName)),
+                "No record for a later launch to report");
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+            Assert.AreEqual(0, Ends(transport).Count(r => r.Url.Contains(ServerSessionId)));
+        }
+
+        [Test]
+        public void AnEndedLaunchWhoseQueueCouldNotBeTakenOverIsErasedToo()
+        {
+            FlockLaunchFolder folder = FlockLaunchFolder.Create(FlockTestGame.LaunchesFolderIn(_folder));
+            string path = folder.Path;
+            new FlockEndedLaunch(folder, queuesTakenOver: false).Erase();
+            Assert.IsFalse(Directory.Exists(path));
+        }
+
+        [UnityTest]
+        public IEnumerator ErasingWhileEndedLaunchesAreReportedStopsTheRest([Values] bool erases)
+        {
+            PlantOpenSession("s-one", 50f);
+            PlantOpenSession("s-two", 50f);
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = false);
+            transport.GateNext("analytics/sessions/s-");
+            _h.LoginAs("player-a");
+            Task signIn = _h.Client.Analytics.InitializeAsync(CancellationToken.None);
+            yield return FlockTestWait.Until(() => transport.CountTo("analytics/sessions/s-") == 1, "The first one's end went out");
+            if (erases)
+                _h.Client.Analytics.EraseLocalAnalyticsData();
+            transport.ReleaseGate();
+            yield return FlockTestWait.UntilDone(signIn);
+
+            Assert.AreEqual(erases ? 1 : 2, transport.CountTo("analytics/sessions/s-"));
+        }
+
+        [Test]
+        public void ASessionAnEndedLaunchLeftOpenIsErasedWithTheLocalData()
+        {
+            PlantOpenSession("s-ended", 50f);
+
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            _h.Client.Analytics.EraseLocalAnalyticsData();
+            Assert.IsEmpty(Directory.GetFiles(FlockTestGame.LaunchesFolderIn(_folder), FlockAnalyticsLaunches.SessionStateFileName, SearchOption.AllDirectories),
+                "Nothing is left for a later launch to report");
+            SignInAndStart("player-a");
+            Flush();
+
+            Assert.AreEqual(0, SessionEndEvents(transport).Count(e => (string)e["properties"]["reason"] == "unexpected_exit"));
+            Assert.IsEmpty(Ends(transport));
         }
 
         private void PlantOpenSession(string sessionId, float durationSeconds, bool endEventRecorded = false)

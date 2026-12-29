@@ -120,7 +120,7 @@ namespace Flock.Http
         }
 
         // The SDK's own failure named after the call; any other wrapped as a network failure with no status.
-        private FlockException AsFlockFailure(Exception failure, string context)
+        private protected FlockException AsFlockFailure(Exception failure, string context)
         {
             if (failure is FlockException flock)
             {

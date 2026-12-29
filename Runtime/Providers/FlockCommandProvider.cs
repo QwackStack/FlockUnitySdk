@@ -37,10 +37,22 @@ namespace Flock.Providers
         private bool _flushTriggersHooked;
         private bool _wasReachable = true;
         private bool _flushInFlight;
+        // Those of the player who wrote last; another player gets their own, so their writes never wait for the last one's.
+        private LiveWrites _liveWrites;
 
         // flush the queue of pending writes to the server, if any.
         public async Task FlushPendingWritesAsync(CancellationToken cancellationToken = default)
         {
+            EnsureQueueLoaded();
+            // A live write still being sent is older than what is queued, so it goes first. Waited for before the guard, which would hold back the next player's flush.
+            while (_pendingWrites.Count > 0 && !LiveWritesUnderWay().IsCompleted)
+            {
+                Task live = LiveWritesUnderWay();
+                await FlockWaiting.FinishedBeforeGivenUpAsync(live, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                await live;
+                EnsureQueueLoaded();
+            }
             // Single-flight guard lives here (not only in the auto-flush trigger) so a manual call and an
             // auto-flush can't run the queue at once and double-POST a non-idempotent command. A plain bool
             // is enough — everything here runs on Unity's main thread, so the check-and-set can't interleave.
@@ -54,6 +66,7 @@ namespace Flock.Providers
                 // What this flush sends for. A sign-in change, or a reload of the same player's queue, replaces them under it.
                 Queue<PendingDataWrite> queue = _pendingWrites;
                 string playerId = _queuePlayerId;
+                int signIn = Client.SignInNumber;
                 if (queue.Count == 0 || !IsServerReachable())
                     return;
 
@@ -67,8 +80,14 @@ namespace Flock.Providers
                         result = await ExecuteAsync(
                             () => FlockHttpClient.PostAsync<PlayerData>(
                                 $"{Client.GetVersionedApiUrl()}/{write.Path}",
-                                JObject.Parse(write.PayloadJson), Client.GetBaseHeaders(), cancellationToken),
-                            write.Context, cancellationToken);
+                                new JRaw(write.PayloadJson), Client.GetBaseHeaders(), cancellationToken),
+                            write.Context, cancellationToken, actsForSignIn: signIn);
+                    }
+                    catch (OperationCanceledException) when (signIn != Client.SignInNumber && !cancellationToken.IsCancellationRequested)
+                    {
+                        // Waiting to be sent again when its player signed out or changed: never sent as the next one, and still queued for its own.
+                        stoppedForAnotherQueue = true;
+                        break;
                     }
                     catch (FlockException ex)
                     {
@@ -107,6 +126,8 @@ namespace Flock.Providers
                         {
                             PersistQueue();
                             Client.Logger.LogWarning($"Pending-write flush halted at '{write.Context}' (attempt {write.Attempts}), will retry next flush: {failure.Message}");
+                            // The same player signed in again meanwhile, and that sign-in's trigger found this flush running.
+                            stoppedForAnotherQueue = signIn != Client.SignInNumber;
                             break;
                         }
 
@@ -167,12 +188,18 @@ namespace Flock.Providers
             _flushTriggersHooked = false;
         }
 
-        // Cheap per-frame check: flush the instant connectivity returns (offline -> online) so queued writes dont wait for a focus change. No-ops while the queue is empty.
+        // Cheap per-frame check: flush the instant connectivity returns (offline -> online) so queued writes dont wait for a focus change, and put waiting writes into the queue the instant it is lost. No-ops while there are neither.
         private void HandleTick()
         {
-            if (_pendingWrites.Count == 0)
+            bool someWait = _liveWrites != null && _liveWrites.Waiting.Count > 0;
+            if (_pendingWrites.Count == 0 && !someWait)
                 return;
             bool reachable = IsServerReachable();
+            if (!reachable && someWait)
+            {
+                EnsureQueueLoaded();
+                KeepWaitingWrites();
+            }
             if (reachable && !_wasReachable)
                 TriggerFlush();
             _wasReachable = reachable;
@@ -210,6 +237,8 @@ namespace Flock.Providers
             CancellationToken cancellationToken = default)
         {
             RequireNotEmpty(playerDataId, "Player Data ID");
+            // A copy: the write may wait its turn, and the cached row then shows what was sent, not what the game's list holds by then.
+            data = data?.ConvertAll(f => f == null ? null : new DataField { Type = f.Type, FieldName = f.FieldName, TypeName = f.TypeName, Value = f.Value });
             UpdatePlayerDataInput request = new UpdatePlayerDataInput
             {
                 PlayerDataId = playerDataId,
@@ -246,7 +275,9 @@ namespace Flock.Providers
             CancellationToken cancellationToken = default)
         {
             RequireNotEmpty(currency, "Currency");
+            int signIn = Client.SignInNumber;
             PlayerTemplateSchema currencyTemplate = await Client.Player.GetTemplateByTagAsync("currency", cancellationToken);
+            RequireSameSignIn(signIn, "Add game funds");
             return await AddGameFundsAsync(currency, amount, currencyTemplate.Id, cancellationToken);
         }
 
@@ -257,7 +288,9 @@ namespace Flock.Providers
         {
             RequireNotEmpty(currency, "Currency");
             RequireNotEmpty(currencyTemplateId, "Currency Template ID");
+            int signIn = Client.SignInNumber;
             PlayerData wallet = await Client.Player.GetMyDataByTemplateAsync(currencyTemplateId, cancellationToken);
+            RequireSameSignIn(signIn, "Add game funds");
             if (wallet == null || string.IsNullOrEmpty(wallet.Id))
                 throw new FlockValidationException("The signed-in player has no wallet record for that currency template")
                 {
@@ -285,7 +318,7 @@ namespace Flock.Providers
                 return await FlockHttpClient.PostAsync<PlayerData>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.CommandAddGameFunds}",
                     request, Client.GetBaseHeaders(), cancellationToken);
-            }, "Add game funds", cancellationToken, idempotent: false, spendsOrGrants: true);
+            }, "Add game funds", cancellationToken, idempotent: false, actsForSignIn: signIn, spendsOrGrants: true);
 
             return ApplyToPlayerCache(result);
         }
@@ -296,7 +329,9 @@ namespace Flock.Providers
             CancellationToken cancellationToken = default)
         {
             RequireNotEmpty(achievementName, "Achievement Name");
+            int signIn = Client.SignInNumber;
             PlayerData row = await Client.Player.GetMyDataByTagAsync("achievement", cancellationToken);
+            RequireSameSignIn(signIn, "Unlock achievement");
             if (row == null || string.IsNullOrEmpty(row.Id))
                 throw new FlockValidationException("The signed-in player has no achievements record")
                 {
@@ -318,29 +353,162 @@ namespace Flock.Providers
         }
 #endif
 
-        // A write sent while older ones of this player wait would reach the server first, and their replay would then
-        // undo it; so it queues behind them, as it does offline, and returns the cached row with the change applied.
+        // One player's live writes: at most one is being sent, or waits to be sent again; the others wait for it, oldest first.
+        private sealed class LiveWrites
+        {
+            public string PlayerId;
+            public readonly List<WaitingWrite> Waiting = new List<WaitingWrite>();
+            // Done once none is being sent and none waits.
+            public TaskCompletionSource<bool> AllSent;
+        }
+
+        private sealed class WaitingWrite
+        {
+            public int SignIn;
+            public CancellationToken CancellationToken;
+            public Func<PlayerData> Keep;
+            public readonly TaskCompletionSource<bool> Woken = new TaskCompletionSource<bool>();
+            public bool IsItsTurn;
+            // It went into the queue instead, and Answer is what its call returns.
+            public bool IsKept;
+            public PlayerData Answer;
+        }
+
+        // One live write of a player at a time: each waits until the one before it has nothing more to send, retries included,
+        // or an older one sent again would land after a newer one and undo it. Offline nothing waits: it is saved in the queue at once.
         private async Task<PlayerData> SendOrQueueAsync(string path, object request, string context,
             List<DataField> overlay, Func<PlayerData> applyToCachedRow, CancellationToken cancellationToken)
         {
             Client.RefuseIfEnded();
-            EnsureQueueLoaded();
-            bool reachable = IsServerReachable();
-            if (!reachable || _pendingWrites.Count > 0)
+            int signIn = Client.SignInNumber;
+            try
             {
-                PlayerData queued = EnqueueWrite(path, request, context, overlay, applyToCachedRow(), reachable);
-                if (reachable)
-                    TriggerFlush();
-                return queued;
+                // Written down now: the game may change its own objects before this is sent, or sent again. JRaw, as parsing would rewrite text that looks like a date.
+                request = new JRaw(JsonConvert.SerializeObject(request));
+            }
+            catch (Exception failure)
+            {
+                throw AsFlockFailure(failure, context);
+            }
+            Func<PlayerData> keep = () => EnqueueWrite(path, request, context, overlay, applyToCachedRow(), IsServerReachable());
+            if (GoesIntoTheQueue())
+            {
+                KeepWaitingWrites();
+                return KeepAndFlush(keep);
             }
 
-            PlayerData result = await ExecuteAsync(
-                () => FlockHttpClient.PostAsync<PlayerData>(
-                    $"{Client.GetVersionedApiUrl()}/{path}",
-                    request, Client.GetBaseHeaders(), cancellationToken),
-                context, cancellationToken);
+            LiveWrites writes = _liveWrites;
+            if (writes == null || writes.PlayerId != Client.CurrentPlayerId)
+                _liveWrites = writes = new LiveWrites { PlayerId = Client.CurrentPlayerId };
+            if (writes.AllSent == null)
+            {
+                writes.AllSent = new TaskCompletionSource<bool>();
+            }
+            else
+            {
+                WaitingWrite waiting = new WaitingWrite { SignIn = signIn, CancellationToken = cancellationToken, Keep = keep };
+                writes.Waiting.Add(waiting);
+                await FlockWaiting.FinishedBeforeGivenUpAsync(waiting.Woken.Task, cancellationToken);
+                // Without a token that can be cancelled, the line above does not wait.
+                if (!cancellationToken.IsCancellationRequested)
+                    await waiting.Woken.Task;
+                // Off the stack of the write that ended: many ending at once, at a sign-out or by one cancel, would each end inside the last one.
+                await Task.Yield();
+                writes.Waiting.Remove(waiting);
+                if (!waiting.IsItsTurn)
+                {
+                    if (waiting.IsKept)
+                        return waiting.Answer;
+                    throw new OperationCanceledException(cancellationToken);
+                }
+                if (waiting.IsKept)
+                {
+                    EndTurn(writes);
+                    return waiting.Answer;
+                }
+            }
 
-            return ApplyToPlayerCache(result);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Client.RefuseIfEnded();
+                RequireSameSignIn(signIn, context);
+                // Only this one: those waiting behind it are newer, and go into the queue after it.
+                if (GoesIntoTheQueue())
+                    return KeepAndFlush(keep);
+
+                PlayerData result = await ExecuteAsync(
+                    () => FlockHttpClient.PostAsync<PlayerData>(
+                        $"{Client.GetVersionedApiUrl()}/{path}",
+                        request, Client.GetBaseHeaders(), cancellationToken),
+                    context, cancellationToken, actsForSignIn: signIn);
+#if !FLOCK_NO_PLAYER
+                // The server's row lacks the writes put in the queue while this one was being sent: they stay laid over it.
+                if (result != null)
+                    OverlayQueuedWrites(new PlayerData[] { result });
+#endif
+                return ApplyToPlayerCache(result);
+            }
+            finally
+            {
+                EndTurn(writes);
+            }
+        }
+
+        // The write whose turn it was has nothing more to send: the oldest one waiting is next.
+        private static void EndTurn(LiveWrites writes)
+        {
+            // It stays in the list until it runs, so a write made offline before then still goes into the queue after it.
+            if (writes.Waiting.Count > 0)
+            {
+                writes.Waiting[0].IsItsTurn = true;
+                writes.Waiting[0].Woken.TrySetResult(true);
+                return;
+            }
+            TaskCompletionSource<bool> allSent = writes.AllSent;
+            writes.AllSent = null;
+            allSent.TrySetResult(true);
+        }
+
+        // For a call that did other work first (read the row to write, waited its turn): it is never sent as whoever signed in meanwhile.
+        private void RequireSameSignIn(int signIn, string context)
+        {
+            if (signIn != Client.SignInNumber)
+                throw new OperationCanceledException($"{context}: the player signed out or changed before it could be sent, so it was not sent");
+        }
+
+        // Done once the signed-in player's live writes have nothing more to send.
+        private Task LiveWritesUnderWay()
+            => _liveWrites != null && _liveWrites.PlayerId == Client.CurrentPlayerId && _liveWrites.AllSent != null ? _liveWrites.AllSent.Task : Task.CompletedTask;
+
+        // A write sent while older ones of this player are queued would reach the server first, and their replay would then undo it; so it queues behind them, as it does offline.
+        private bool GoesIntoTheQueue()
+        {
+            EnsureQueueLoaded();
+            return !IsServerReachable() || _pendingWrites.Count > 0;
+        }
+
+        private PlayerData KeepAndFlush(Func<PlayerData> keep)
+        {
+            PlayerData queued = keep();
+            if (IsServerReachable())
+                TriggerFlush();
+            return queued;
+        }
+
+        // Puts the signed-in player's writes waiting their turn into the queue, oldest first, so that none is lost if the game closes before then.
+        private void KeepWaitingWrites()
+        {
+            if (_liveWrites == null || _liveWrites.PlayerId != Client.CurrentPlayerId)
+                return;
+            foreach (WaitingWrite write in _liveWrites.Waiting.ToArray())
+            {
+                if (write.IsKept || write.SignIn != Client.SignInNumber || write.CancellationToken.IsCancellationRequested)
+                    continue;
+                write.Answer = write.Keep();
+                write.IsKept = true;
+                write.Woken.TrySetResult(true);
+            }
         }
 
         // queued path for every queueable write: persist, enqueue for replay, return the (optimistically updated) cached row.

@@ -604,16 +604,18 @@ namespace Flock.Tests.Editor
         {
             using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport()))
             {
-                WeakReference removed = AddThenMaybeRemove(h, remove: true);
+                // Ten, as the collector can keep one or two of them through a stale stack slot; something that holds removed players holds all ten.
+                List<WeakReference> removed = new List<WeakReference>();
+                for (int player = 0; player < 10; player++)
+                    removed.Add(AddThenMaybeRemove(h, remove: true));
                 WeakReference kept = AddThenMaybeRemove(h, remove: false);
-                // A few rounds: the collector can keep an object one round longer through a stale stack slot.
-                for (int round = 0; round < 5 && removed.IsAlive; round++)
+                for (int round = 0; round < 5 && removed.Exists(player => player.IsAlive); round++)
                 {
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
                 }
 
-                Assert.IsFalse(removed.IsAlive, "Nothing in the SDK holds a removed player.");
+                Assert.Less(removed.FindAll(player => player.IsAlive).Count, 5, "Nothing in the SDK holds a removed player.");
                 Assert.IsTrue(kept.IsAlive, "Control: a player still added is held by the client.");
             }
         }

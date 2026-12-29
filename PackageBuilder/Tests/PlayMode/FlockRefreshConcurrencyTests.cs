@@ -237,6 +237,30 @@ namespace Flock.Tests.PlayMode
         private static FlockHttpResponse Granted(string accessToken, string refreshToken)
             => FlockFakeTransport.Ok("{\"player_id\":\"player-a\",\"access_token\":\"" + accessToken + "\",\"refresh_token\":\"" + refreshToken + "\"}");
 
+        // The server replaces the refresh token as it answers, so an answer nobody took would sign the player out later.
+        [UnityTest]
+        public IEnumerator ACancelledCallsRefreshIsStillAnsweredAndSaved()
+        {
+            string granted = FlockTestClient.MakeJwt("player-a", 3600, "granted");
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.PlayerTokenRefresh, Granted(granted, "refresh-a-2"));
+            transport.GateNext(FlockEndpoints.PlayerTokenRefresh);
+            _h = FlockTestClient.Create(transport);
+            _h.LoginWithToken(FlockTestClient.MakeJwt("player-a", -60), "refresh-a");
+            System.Threading.CancellationTokenSource caller = new System.Threading.CancellationTokenSource();
+            Task<bool> refresh = _h.Client.TryRefreshTokenAsync(caller.Token);
+            yield return FlockTestWait.Until(() => transport.CountTo(FlockEndpoints.PlayerTokenRefresh) >= 1, "The refresh is on its way");
+
+            caller.Cancel();
+            yield return FlockTestWait.Until(() => refresh.IsCompleted, "The caller's wait ended at once");
+            Assert.IsFalse(refresh.Result);
+            Assert.IsFalse(transport.LatestCancellationToken.IsCancellationRequested, "The refresh itself goes on");
+
+            transport.ReleaseGate();
+            yield return FlockTestWait.Until(() => _h.Client.PlayerAccessToken == granted, "The new pair is taken");
+            Assert.AreEqual("refresh-a-2", _h.Client.LoadPersistedTokens()?.RefreshToken, "And saved");
+        }
+
         // Flock shut down while its refresh waited for an answer and started again at once: the next client restores the same saved
         // pair, whose access token has run out. It waits for that answer and takes the pair it saved, rather than sending the same
         // refresh token a second time, which the server could grant twice or refuse.
