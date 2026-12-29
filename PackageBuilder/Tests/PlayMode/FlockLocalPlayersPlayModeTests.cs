@@ -61,17 +61,19 @@ namespace Flock.Tests.PlayMode
         public IEnumerator ARemovedLocalPlayerIsLetGoByTheGamesFrames_AndOneStillAddedIsKept()
         {
             _h = FlockTestClient.Create(new FlockFakeTransport());
-            WeakReference removed = AddThenMaybeRemove(_h, remove: true);
+            // Ten, as the collector can keep one or two of them through a stale stack slot; something that holds removed players holds all ten.
+            List<WeakReference> removed = new List<WeakReference>();
+            for (int player = 0; player < 10; player++)
+                removed.Add(AddThenMaybeRemove(_h, remove: true));
             WeakReference kept = AddThenMaybeRemove(_h, remove: false);
             yield return null;
-            // A few rounds: the collector can keep an object one round longer through a stale stack slot.
-            for (int round = 0; round < 5 && removed.IsAlive; round++)
+            for (int round = 0; round < 5 && removed.Exists(player => player.IsAlive); round++)
             {
                 GC.Collect();
                 GC.WaitForPendingFinalizers();
             }
 
-            Assert.IsFalse(removed.IsAlive, "The game's frames no longer hold a removed player's write queue.");
+            Assert.Less(removed.FindAll(player => player.IsAlive).Count, 5, "The game's frames no longer hold a removed player's write queue.");
             Assert.IsTrue(kept.IsAlive, "Control: a player still added is held.");
         }
 
