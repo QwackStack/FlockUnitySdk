@@ -231,6 +231,31 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // Two money answers can arrive out of order: the row the server changed last is the one kept.
+        [Test]
+        public void AServerRow_OlderThanTheOneKept_DoesNotReplaceIt()
+        {
+            using (FlockTestClient h = FlockTestClient.Create(WithRows(WalletRow)))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Player.GetWalletAsync());
+                PlayerData newer = WalletWithGold("40");
+                newer.UpdatedAt = new DateTime(2026, 12, 29, 10, 0, 5, DateTimeKind.Utc);
+                PlayerData older = WalletWithGold("80");
+                older.UpdatedAt = newer.UpdatedAt.AddSeconds(-1);
+
+                h.Client.Player.ApplyServerPlayerData(newer);
+                h.Client.Player.ApplyServerPlayerData(older);
+                Assert.AreEqual(40, h.Run(() => h.Client.Player.GetWalletAsync()).BalanceOf("Gold"), "The older answer came last.");
+
+                PlayerData sameInstant = WalletWithGold("30");
+                sameInstant.UpdatedAt = newer.UpdatedAt;
+                h.Client.Player.ApplyServerPlayerData(sameInstant);
+                Assert.AreEqual(30, h.Run(() => h.Client.Player.GetWalletAsync()).BalanceOf("Gold"), "A row as new is taken: the server can stamp a grant's answer with the time of the change before it.");
+            }
+        }
+
         // A read started once a money answer's row was applied is sent afresh, never joined to a read from before the row.
         [UnityTest]
         public IEnumerator AReadAfterAServerRowIsApplied_IsNotJoinedToAReadFromBefore()

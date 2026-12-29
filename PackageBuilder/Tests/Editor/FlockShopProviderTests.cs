@@ -480,6 +480,39 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // A purchase that may have been made is recorded neither as failed nor as bought; a refused one is recorded as failed.
+        [TestCase("no answer", 1)]
+        [TestCase("cancelled", 1)]
+        [TestCase("refused", 2)]
+        public void Purchase_IsRecordedAsFailed_OnlyWhenItSurelyWas(string how, int records)
+        {
+            FlockFakeTransport transport = WithItem();
+            transport.On(FlockEndpoints.AnalyticsTransactions, FlockFakeTransport.Ok("{}"));
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            transport.Default(request =>
+            {
+                if (!request.Url.Contains(FlockEndpoints.ShopTransaction))
+                    return FlockFakeTransport.Ok("{}");
+                if (how == "no answer")
+                    return FlockFakeTransport.Status(502, "<html>Bad Gateway</html>");
+                if (how == "refused")
+                    return FlockFakeTransport.Coded(400, "shop.insufficient_funds");
+                giveUp.Cancel();
+                throw new OperationCanceledException(giveUp.Token);
+            });
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                Assert.Catch(() => h.Run(() => h.Client.Shop.PurchaseAsync("item-1", giveUp.Token)));
+
+                List<string> sent = transport.AllTo(FlockEndpoints.AnalyticsTransactions).ConvertAll(request => request.JsonBody);
+                Assert.AreEqual(records, sent.Count, string.Join("\n", sent));
+                Assert.AreEqual(how == "refused", sent.Exists(body => body.Contains("Failed")));
+            }
+        }
+
         // ---- The purchase reports where it has got to ----
         [Test]
         public void Purchase_ReadsItsStatus()
@@ -761,6 +794,41 @@ namespace Flock.Tests.Editor
 
                 Assert.IsFalse(item.IsRealMoney, "No flag reads false, even for an item priced in USD.");
                 Assert.AreEqual("com.flock.pv00.gems", item.StoreProductIds[PaymentProviders.AppleAppStore]);
+            }
+        }
+
+        // Only the server's own true makes an item cost real money, and only text is a product id; anything else never fails the item's read.
+        [TestCase("true", true)]
+        [TestCase("false", false)]
+        [TestCase("\"true\"", false)]
+        [TestCase("1", false)]
+        [TestCase("{}", false)]
+        public void GetItem_RealMoneyFlag_IsTheServersOwnTrue(string flag, bool expected)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.ShopItemById(GemsPackId), FlockFakeTransport.Ok(GemsPackItem.Replace("\"is_real_money\":true", "\"is_real_money\":" + flag)));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+
+                Assert.AreEqual(expected, h.Run(() => h.Client.Shop.GetItemAsync(GemsPackId)).IsRealMoney);
+            }
+        }
+
+        [Test]
+        public void GetItem_AProductIdThatIsNotText_IsLeftOut()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            string item = GemsPackItem.Replace("\"apple_app_store\":\"com.flock.pv00.gems\"", "\"apple_app_store\":7,\"stripe\":null,\"tap\":{\"id\":\"x\"}");
+            transport.On(FlockEndpoints.ShopItemById(GemsPackId), FlockFakeTransport.Ok(item));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+
+                ShopItem read = h.Run(() => h.Client.Shop.GetItemAsync(GemsPackId));
+
+                CollectionAssert.AreEquivalent(new[] { PaymentProviders.GooglePlay }, read.StoreProductIds.Keys);
+                Assert.AreEqual("com.flock.pv00.gems", read.StoreProductIds[PaymentProviders.GooglePlay]);
             }
         }
 
@@ -1273,6 +1341,50 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // The route pages newest first, so a purchase made between two page reads moves the last entry of one page onto the next.
+        [Test]
+        public void OwnedItemCounts_AnEntryOnTwoPages_CountsOnce()
+        {
+            List<string> first = new List<string>();
+            for (int i = 0; i < 100; i++)
+                first.Add(InventoryEntry("inv-p" + i, "potion", "unused"));
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.PlayerInventoryByPlayer("player-a") + "?page=1&limit=100", FlockFakeTransport.Ok(InventoryPage(1, 101, first)));
+            transport.On(FlockEndpoints.PlayerInventoryByPlayer("player-a") + "?page=2&limit=100",
+                FlockFakeTransport.Ok(InventoryPage(2, 102, new List<string> { InventoryEntry("inv-p99", "potion", "unused"), InventoryEntry("inv-s1", "sword", "unused") })));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                IReadOnlyDictionary<string, int> owned = h.Run(() => h.Client.Shop.GetOwnedItemCountsAsync());
+
+                Assert.AreEqual(100, owned["potion"], "inv-p99 is one entry.");
+                Assert.AreEqual(1, owned["sword"]);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator OwnedItemCounts_PlayerChangesBetweenPages_NeverMixesTwoPlayers()
+        {
+            FlockFakeTransport transport = WithTwoInventoryPages();
+            transport.On(FlockEndpoints.PlayerInventoryByPlayer("player-b"), FlockFakeTransport.Ok(InventoryPage(2, 102, new List<string> { InventoryEntry("inv-b1", "crown", "unused") })));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                transport.GateNext(FlockEndpoints.PlayerInventoryByPlayer("player-a"));
+
+                Task<IReadOnlyDictionary<string, int>> counting = h.Client.Shop.GetOwnedItemCountsAsync();
+                h.LoginAs("player-b");
+                transport.ReleaseGate();
+
+                yield return FlockTestWait.Until(() => counting.IsCompleted, "The count ended");
+                Assert.IsTrue(counting.IsCanceled, "The player it counted for is gone.");
+                Assert.AreEqual(0, transport.CountTo(FlockEndpoints.PlayerInventoryByPlayer("player-b")));
+            }
+        }
+
         [Test]
         public void Owns_IsTrueOnlyForAnItemWithAnUnusedEntry()
         {
@@ -1559,6 +1671,62 @@ namespace Flock.Tests.Editor
                 FlockException failed = Assert.Catch<FlockException>(() => h.Run(() => h.Client.Shop.GetItemAsync("item-1")));
 
                 Assert.IsFalse(failed.OutcomeUnknown);
+            }
+        }
+
+        // The usual "make the call again" could use a second entry. Both ways of not knowing: no answer, and one that cannot be read.
+        [TestCase(502, "<html>Bad Gateway</html>")]
+        [TestCase(200, "<html>Sign in to the network</html>")]
+        public void Consume_WhoseOutcomeIsUnknown_SaysToReadTheInventoryFirst(int status, string body)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.PlayerInventoryConsume("inv-1"), FlockFakeTransport.Status(status, body));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                FlockException failed = Assert.Catch<FlockException>(() => h.Run(() => h.Client.Shop.ConsumeAsync("inv-1")));
+
+                Assert.IsTrue(failed.OutcomeUnknown);
+                StringAssert.StartsWith("Read the player's inventory", failed.Hint);
+            }
+        }
+
+        [TestCase(502, "<html>Bad Gateway</html>")]
+        [TestCase(200, "<html>Sign in to the network</html>")]
+        public void Redeem_WhoseOutcomeIsUnknown_SaysToSendTheSameReceiptAgain(int status, string body)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.ShopValidateReceipt, FlockFakeTransport.Status(status, body));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                FlockException failed = Assert.Catch<FlockException>(() => h.Run(() => h.Client.Shop.RedeemStoreReceiptAsync("item-1", StoreReceipt.FromGooglePlay("com.flock.gems", "token-1"))));
+
+                Assert.IsTrue(failed.OutcomeUnknown);
+                StringAssert.StartsWith("Leave the store's purchase unfinished and send the same receipt again", failed.Hint);
+            }
+        }
+
+        // Counter-case: a refusal that names its cause keeps that cause's own fix, even after an attempt with no answer.
+        [Test]
+        public void Redeem_RefusedAfterAnAttemptWithNoAnswer_KeepsTheRefusalsOwnFix()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.OnSequence(FlockEndpoints.ShopValidateReceipt, FlockFakeTransport.Status(502, "<html>Bad Gateway</html>"),
+                FlockFakeTransport.Coded(400, "payment_provider.receipt_invalid"));
+            using (FlockTestClient h = FlockTestClient.Create(transport, config => config.RetryPolicy = RetriesEnabled()))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+
+                FlockException failed = Assert.Catch<FlockException>(() => h.Run(() => h.Client.Shop.RedeemStoreReceiptAsync("item-1", StoreReceipt.FromGooglePlay("com.flock.gems", "token-1"))));
+
+                Assert.IsTrue(failed.OutcomeUnknown, "Control: the first attempt may have delivered it.");
+                Assert.AreEqual(FlockErrorHints.For(FlockErrorCode.PaymentProviderReceiptInvalid), failed.Hint);
             }
         }
 
@@ -1922,6 +2090,49 @@ namespace Flock.Tests.Editor
 
                 Assert.AreEqual(100, h.Run(() => h.Client.Player.GetWalletAsync()).BalanceOf("Gold"), "Nothing was bought, so the copy still holds.");
                 Assert.AreEqual(1, transport.CountTo("player_data?page="));
+            }
+        }
+
+        // A read of the shops sent before the refusal answers with the item still in it: handed back, never kept.
+        [UnityTest]
+        public IEnumerator AShopReadOnItsWay_WhenAnItemIsRefusedAsNotForSale_IsNotKept([Values("shop", "name", "all", "items", "item")] string read)
+        {
+            const string shopBody = "{\"id\":\"shop-1\",\"name\":\"main\",\"shop_items\":[" + ItemBody + "]}";
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.ShopTransaction, FlockFakeTransport.Coded(409, "shop.item_not_for_sale"));
+            transport.On(FlockEndpoints.ShopItemById("item-2"), FlockFakeTransport.Ok(ItemBody.Replace("item-1", "item-2")));
+            transport.On(FlockEndpoints.ShopItemsByShop("shop-1"), FlockFakeTransport.Ok("{\"result\":[" + ItemBody + "]}"));
+            transport.On(FlockEndpoints.ShopItemById("item-1"), FlockFakeTransport.Ok(ItemBody));
+            transport.On(FlockEndpoints.ShopByName("main"), FlockFakeTransport.Ok(shopBody));
+            transport.On(FlockEndpoints.Shop + "?page", FlockFakeTransport.Ok("{\"items\":[" + shopBody + "],\"total\":1,\"page\":1,\"limit\":100}"));
+            transport.On(FlockEndpoints.ShopById("shop-1"), FlockFakeTransport.Ok(shopBody));
+            string route = read == "shop" ? FlockEndpoints.ShopById("shop-1") : read == "name" ? FlockEndpoints.ShopByName("main") : read == "all" ? FlockEndpoints.Shop + "?page"
+                : read == "items" ? FlockEndpoints.ShopItemsByShop("shop-1") : FlockEndpoints.ShopItemById("item-1");
+            using (FlockTestClient h = FlockTestClient.Create(transport, config => config.EnableOfflineCache = false))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                Flock.Providers.FlockShopProvider shops = h.Client.Shop;
+                Func<Task> send = () => read == "shop" ? shops.GetByIdAsync("shop-1") : read == "name" ? shops.GetByNameAsync("main") : read == "all" ? (Task)shops.GetAllAsync()
+                    : read == "items" ? (Task)shops.GetItemsByShopAsync("shop-1") : shops.GetItemAsync("item-1");
+                transport.GateNext(route);
+
+                Task before = send();
+                yield return FlockTestWait.Until(() => transport.CountTo(route) == 1, "The read is on its way");
+                Task<PurchaseResult> refused = shops.PurchaseAsync("item-2");
+                yield return FlockTestWait.Until(() => refused.IsCompleted, "The purchase was refused");
+                transport.ReleaseGate();
+                yield return FlockTestWait.Until(() => before.IsCompleted, "The earlier read answered");
+
+                Assert.AreEqual(TaskStatus.RanToCompletion, before.Status, "Its caller still gets its answer.");
+                if (before is Task<List<ShopItem>> items)
+                    Assert.AreEqual(1, items.Result.Count, "The items it read, though none is kept.");
+                Task again = send();
+                yield return FlockTestWait.Until(() => again.IsCompleted, "The next read answered");
+                Assert.AreEqual(2, transport.CountTo(route), "The next read asks the server.");
+                Task cached = send();
+                yield return FlockTestWait.Until(() => cached.IsCompleted, "The read after it answered");
+                Assert.AreEqual(2, transport.CountTo(route), "Control: a read nothing overtook is kept.");
             }
         }
 

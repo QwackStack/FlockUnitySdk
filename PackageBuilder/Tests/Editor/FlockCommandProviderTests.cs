@@ -286,6 +286,7 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(1, transport.CountTo(FlockEndpoints.CommandAddGameFunds),
                     "A 5xx is ambiguous — the grant may already have committed, so re-sending risks a double credit.");
                 Assert.IsTrue(failed.OutcomeUnknown, "The grant may have been made.");
+                StringAssert.StartsWith("The funds may have been added", failed.Hint, "Never the usual advice to make the call again.");
                 Assert.IsNull(h.Client.Player.TryGetCachedRow("pd-1"), "The cached wallet is dropped, so the next read asks the server.");
             }
         }

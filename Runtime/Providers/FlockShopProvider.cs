@@ -50,6 +50,9 @@ namespace Flock.Providers
         private readonly Dictionary<string, string> _shopIdByName = new Dictionary<string, string>();
         private readonly Dictionary<string, List<string>> _itemIdsByShop = new Dictionary<string, List<string>>();
 
+        // Counts every time the cached shops are dropped, so a read already on its way never puts back what was dropped.
+        private int _catalogDrops;
+
         // The store account token and the sign-in it belongs to.
         private string _accountToken;
         private int? _accountTokenSignIn;
@@ -65,6 +68,7 @@ namespace Flock.Providers
         // The next read of a shop or item asks the server; the copy on disk stays for reading offline.
         private void ForgetTheCatalog()
         {
+            _catalogDrops++;
             _shopPages.Clear();
             _shopsById.Clear();
             _shopIdByName.Clear();
@@ -100,6 +104,7 @@ namespace Flock.Providers
             if (_shopPages.TryGetValue(pageKey, out PaginatedResponse<Shop> cached))
                 return cached;
 
+            int dropsWhenSent = _catalogDrops;
             PaginatedResponse<Shop> shops = await FetchWithSnapshotAsync(
                 SnapshotCategory, pageKey, async () =>
                 {
@@ -107,7 +112,7 @@ namespace Flock.Providers
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.Shop}?page={page}&limit={limit}", Client.GetBaseHeaders(), cancellationToken);
                 }, "Fetch shops", cancellationToken);
 
-            if (shops != null)
+            if (shops != null && _catalogDrops == dropsWhenSent)
             {
                 _shopPages[pageKey] = shops;
                 if (shops.Items != null)
@@ -126,6 +131,7 @@ namespace Flock.Providers
             if (_shopsById.TryGetValue(shopId, out Shop cached))
                 return cached;
 
+            int dropsWhenSent = _catalogDrops;
             Shop shop = await FetchWithSnapshotAsync(
                 SnapshotCategory, $"shop_{shopId}",
                 async () => await FlockHttpClient.GetAsync<Shop>(
@@ -133,7 +139,7 @@ namespace Flock.Providers
                 "Fetch shop", cancellationToken);
 
             // Keyed by the requested id (not shop.Id) so a hit is guaranteed on the next call with this same shopId.
-            if (shop != null)
+            if (shop != null && _catalogDrops == dropsWhenSent)
                 _shopsById[shopId] = shop;
             return shop;
         }
@@ -145,15 +151,17 @@ namespace Flock.Providers
             if (_shopIdByName.TryGetValue(name, out string cachedId) && _shopsById.TryGetValue(cachedId, out Shop cached))
                 return cached;
 
+            int dropsWhenSent = _catalogDrops;
             Shop shop = await FetchWithSnapshotAsync(
                 SnapshotCategory, $"shop_name_{name}",
                 async () => await FlockHttpClient.GetAsync<Shop>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopByName(name)}", Client.GetBaseHeaders(), cancellationToken),
                 "Fetch shop by name", cancellationToken);
 
+            if (shop == null || string.IsNullOrEmpty(shop.Id) || _catalogDrops != dropsWhenSent)
+                return shop;
             IndexShop(shop);
-            if (shop != null && !string.IsNullOrEmpty(shop.Id))
-                _shopIdByName[name] = shop.Id;
+            _shopIdByName[name] = shop.Id;
             return shop;
         }
 
@@ -170,6 +178,7 @@ namespace Flock.Providers
             if (_itemsById.TryGetValue(shopItemId, out ShopItem cached))
                 return cached;
 
+            int dropsWhenSent = _catalogDrops;
             ShopItem item = await FetchWithSnapshotAsync(
                 SnapshotCategory, $"item_{shopItemId}", async () =>
                 {
@@ -177,7 +186,7 @@ namespace Flock.Providers
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopItemById(shopItemId)}", Client.GetBaseHeaders(), cancellationToken);
                 }, "Fetch shop item", cancellationToken);
 
-            if (item != null)
+            if (item != null && _catalogDrops == dropsWhenSent)
                 _itemsById[shopItemId] = item;
             return item;
         }
@@ -191,6 +200,7 @@ namespace Flock.Providers
             if (_itemIdsByShop.TryGetValue(cacheKey, out List<string> cachedIds))
                 return ResolveItems(cachedIds);
 
+            int dropsWhenSent = _catalogDrops;
             List<ShopItem> items = await FetchWithSnapshotAsync(
                 SnapshotCategory, cacheKey, async () =>
                 {
@@ -201,15 +211,15 @@ namespace Flock.Providers
                     ValidateResponse(response);
                     return response.Result;
                 }, "Fetch shop items", cancellationToken);
+            items.RemoveAll(item => string.IsNullOrEmpty(item?.Id));
+            if (_catalogDrops != dropsWhenSent)
+                return items;
 
             List<string> ids = new List<string>(items.Count);
             foreach (ShopItem item in items)
             {
-                if (item != null && !string.IsNullOrEmpty(item.Id))
-                {
-                    _itemsById[item.Id] = item;
-                    ids.Add(item.Id);
-                }
+                _itemsById[item.Id] = item;
+                ids.Add(item.Id);
             }
             _itemIdsByShop[cacheKey] = ids;
             return ResolveItems(ids);
@@ -284,7 +294,6 @@ namespace Flock.Providers
             {
                 // Neither delivered nor refused: the usual "make the call again" would be a second purchase.
                 unknown.Hint = "The purchase may have been made: no answer said whether it was. " + ReadBeforeBuyingAgain;
-                RecordPurchaseInTheBackground(shopItem, shopItemId, nameof(PurchaseStatus.Failed), purchaser);
                 throw;
             }
             // The server's balance is not the cached one (another device spent from it, say), so the read the fix asks for asks the server.
@@ -301,7 +310,8 @@ namespace Flock.Providers
                 RecordPurchaseInTheBackground(shopItem, shopItemId, nameof(PurchaseStatus.Failed), purchaser);
                 throw;
             }
-            catch
+            // A cancelled one may have gone out before the cancel, so it is not recorded as failed either.
+            catch (Exception failure) when (!(failure is OperationCanceledException))
             {
                 RecordPurchaseInTheBackground(shopItem, shopItemId, nameof(PurchaseStatus.Failed), purchaser);
                 throw;
@@ -323,6 +333,26 @@ namespace Flock.Providers
             string shopItemId, StoreReceipt receipt,
             CancellationToken cancellationToken = default)
         {
+            PurchaseResult result;
+            try
+            {
+                result = await SendReceiptAsync(shopItemId, receipt, cancellationToken);
+            }
+            // A refusal that names its cause keeps that cause's own fix.
+            catch (FlockException unknown) when (unknown.OutcomeUnknown && string.IsNullOrEmpty(FlockErrorHints.For(unknown.ErrorCode)))
+            {
+                unknown.Hint = SendTheReceiptAgain;
+                throw;
+            }
+
+            RequirePurchaseNamed(result, SendTheReceiptAgain);
+            ApplyWalletToPlayerCache(result.Wallet);
+            return result;
+        }
+
+        /// <summary>Sends a receipt with no advice about the purchase behind it: the setup check sends a made-up one, which has none.</summary>
+        internal async Task<PurchaseResult> SendReceiptAsync(string shopItemId, StoreReceipt receipt, CancellationToken cancellationToken)
+        {
             RequireNotEmpty(shopItemId, "Shop Item ID");
             Dictionary<string, string> ids = ReceiptIds(receipt);
             int? redeemer = SignInToActFor;
@@ -330,7 +360,7 @@ namespace Flock.Providers
                 throw new FlockAuthException("No player is signed in") { Hint = FlockErrorHints.SignInFirst };
 
             // A store purchase makes one Flock purchase, so this one may be sent again (payment plan D-P3), unlike a wallet purchase.
-            PurchaseResult result = await ExecuteAsync(async () =>
+            return await ExecuteAsync(async () =>
             {
                 StoreReceiptRedemption request = new StoreReceiptRedemption
                 {
@@ -341,10 +371,6 @@ namespace Flock.Providers
                 return await FlockHttpClient.PostAsync<PurchaseResult>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopValidateReceipt}", request, Client.GetBaseHeaders(), cancellationToken);
             }, "Redeem store receipt", cancellationToken, idempotent: true, actsForSignIn: redeemer, spendsOrGrants: true);
-
-            RequirePurchaseNamed(result, "Leave the store's purchase unfinished and send the same receipt again: it cannot be paid for twice.");
-            ApplyWalletToPlayerCache(result.Wallet);
-            return result;
         }
 
         /// <summary>The value to attach to a store purchase for the signed-in player: Apple's appAccountToken (a UUID) and Google Play's obfuscated account id. The receipt check then refuses a purchase the store says is another player's. Stable per player, so it is read once per sign-in.</summary>
@@ -557,16 +583,25 @@ namespace Flock.Providers
             RequireNotEmpty(inventoryId, "Inventory ID");
 
             // Consuming grants currency, so it carries the same double-spend risk as a purchase: an ambiguous failure surfaces rather than being re-sent. Only 408/429 (provably not processed) retry.
-            ConsumeResult result = await ExecuteAsync(async () =>
+            ConsumeResult result;
+            try
             {
-                // Route takes no request body — an empty object keeps the POST well-formed.
-                return await FlockHttpClient.PostAsync<ConsumeResult>(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerInventoryConsume(inventoryId)}", new { }, Client.GetBaseHeaders(), cancellationToken);
-            }, "Consume inventory item", cancellationToken, idempotent: false, actsForSignIn: consumer, spendsOrGrants: true);
+                result = await ExecuteAsync(async () =>
+                {
+                    // Route takes no request body — an empty object keeps the POST well-formed.
+                    return await FlockHttpClient.PostAsync<ConsumeResult>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerInventoryConsume(inventoryId)}", new { }, Client.GetBaseHeaders(), cancellationToken);
+                }, "Consume inventory item", cancellationToken, idempotent: false, actsForSignIn: consumer, spendsOrGrants: true);
+            }
+            catch (FlockException unknown) when (unknown.OutcomeUnknown)
+            {
+                unknown.Hint = ReadBeforeUsingAgain;
+                throw;
+            }
             // A 2xx that names no entry is not Flock's answer about one, so whether it was used is unknown.
             if (result?.Inventory == null || string.IsNullOrEmpty(result.Inventory.Id))
             {
-                FlockSerializationException unsure = new FlockSerializationException("The server's answer named no inventory entry, so whether it was used is unknown") { Hint = "Read the player's inventory to see whether it was used before offering to use it again." };
+                FlockSerializationException unsure = new FlockSerializationException("The server's answer named no inventory entry, so whether it was used is unknown") { Hint = ReadBeforeUsingAgain };
                 MarkOutcomeUnknown(unsure);
                 throw unsure;
             }
@@ -581,15 +616,17 @@ namespace Flock.Providers
             if (string.IsNullOrEmpty(playerId))
                 playerId = Client.CurrentPlayerId;
             RequireNotEmpty(playerId, "Player ID", FlockErrorHints.SignInFirst);
+            return await ReadInventoryPageAsync(playerId, null, page, limit, cancellationToken);
+        }
 
-            // Inventory changes on every purchase — intentionally never cached (no in-memory dict / snapshot); always fresh. Same rule as bans.
-            return await ExecuteAsync(async () =>
+        // Inventory changes on every purchase — intentionally never cached (no in-memory dict / snapshot); always fresh. Same rule as bans.
+        private Task<PaginatedResponse<PlayerInventory>> ReadInventoryPageAsync(string playerId, int? reader, int page, int limit, CancellationToken cancellationToken)
+            => ExecuteAsync(async () =>
             {
                 return await FlockHttpClient.GetAsync<PaginatedResponse<PlayerInventory>>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerInventoryByPlayer(playerId)}?page={page}&limit={limit}",
                     Client.GetBaseHeaders(), cancellationToken);
-            }, "Get player inventory", cancellationToken);
-        }
+            }, "Get player inventory", cancellationToken, actsForSignIn: reader);
 
         /// <summary>How many unused entries of each shop item the signed-in player holds, by shop item id, from every page of the inventory; used and refunded entries do not count. The inventory is never cached, so each call reads it afresh: for a screen of items, read this once.</summary>
         public async Task<IReadOnlyDictionary<string, int>> GetOwnedItemCountsAsync(CancellationToken cancellationToken = default)
@@ -603,15 +640,22 @@ namespace Flock.Providers
         // The signed-in player's unused entries from every page of the inventory, in the server's order.
         private async Task<List<PlayerInventory>> ReadUnusedEntriesAsync(CancellationToken cancellationToken)
         {
+            // Taken once: a player who signs in between two pages ends the read, never adds to it.
+            string playerId = Client.CurrentPlayerId;
+            int? reader = SignInToActFor;
+            RequireNotEmpty(playerId, "Player ID", FlockErrorHints.SignInFirst);
             List<PlayerInventory> unused = new List<PlayerInventory>();
+            // The pages are newest first, so a purchase made between two reads puts an entry on both.
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
             int page = 1;
             while (true)
             {
-                PaginatedResponse<PlayerInventory> entries = await GetPlayerInventoryAsync(page: page, limit: InventoryPageSize, cancellationToken: cancellationToken);
+                PaginatedResponse<PlayerInventory> entries = await ReadInventoryPageAsync(playerId, reader, page, InventoryPageSize, cancellationToken);
                 if (entries?.Items == null || entries.Items.Length == 0)
                     return unused;
                 foreach (PlayerInventory entry in entries.Items)
-                    if (entry != null && !string.IsNullOrEmpty(entry.ShopItemId) && entry.Status == PlayerInventoryStatuses.Unused)
+                    if (entry != null && !string.IsNullOrEmpty(entry.ShopItemId) && entry.Status == PlayerInventoryStatuses.Unused
+                        && (string.IsNullOrEmpty(entry.Id) || seen.Add(entry.Id)))
                         unused.Add(entry);
                 if (page * InventoryPageSize >= entries.Total)
                     return unused;
@@ -628,6 +672,8 @@ namespace Flock.Providers
         }
 
         private const int InventoryPageSize = 100;
+        private const string ReadBeforeUsingAgain = "Read the player's inventory to see whether it was used before offering to use it again.";
+        private const string SendTheReceiptAgain = "Leave the store's purchase unfinished and send the same receipt again: it cannot be paid for twice. FlockStore does this itself at the next launch, or on RestoreAsync.";
         private const string ReadBeforeBuyingAgain = "Read the player's inventory and wallet to see whether it went through before offering it again; a new PurchaseAsync call is a new purchase.";
     }
 }

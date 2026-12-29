@@ -191,7 +191,7 @@ namespace Flock.Providers
         /// <summary>Raised for every real-money purchase Flock delivers: one bought just now, one the store or the gateway was waiting to be paid for (a web checkout whose wait the game cancelled included), one left unfinished at an earlier launch or found open at a sign-in, and one a restore sent again (not the finished purchases <see cref="RestoreAsync"/> lists). Refresh the wallet and inventory here. The item is null when a web checkout's item can no longer be read. Raised on the main thread.</summary>
         public event Action<ShopItem, PurchaseResult> PurchaseCompleted;
 
-        /// <summary>Raised for every store purchase the player paid for that Flock refused or could not be reached for; it stays unfinished in the store and is sent again at the next launch. One whose sending a sign-out or an expired sign-in ended is not reported: it is sent again at the next sign-in. Never raised on a web checkout, which Flock's server delivers itself. Raised on the main thread.</summary>
+        /// <summary>Raised for every store purchase the player paid for that Flock refused or could not be reached for; it stays unfinished in the store and is sent again at the next launch, or, refused as another player's, when its buyer signs in. One whose sending a sign-out or an expired sign-in ended is not reported: it is sent again at the next sign-in. Never raised on a web checkout, which Flock's server delivers itself. Raised on the main thread.</summary>
         public event Action<FlockUndeliveredPurchase> PurchaseNotDelivered;
 
         /// <summary>What this connection pays through: <see cref="PaymentProviders.GooglePlay"/> or <see cref="PaymentProviders.AppleAppStore"/>, the web gateway named in <see cref="FlockStoreOptions.PaymentProvider"/>, or null for a web checkout through the game's one active gateway.</summary>
@@ -506,7 +506,7 @@ namespace Flock.Providers
             {
                 try
                 {
-                    await FlockClient.Instance.Shop.RedeemStoreReceiptAsync(askAbout.Id, MadeUpReceipt(askedProduct), cancellationToken);
+                    await FlockClient.Instance.Shop.SendReceiptAsync(askAbout.Id, MadeUpReceipt(askedProduct), cancellationToken);
                     serverProblem = new FlockException("Flock's server accepted a purchase no store issued, so it does not check purchases with the store")
                     {
                         Hint = "Check the store's settings under Monetization > Payments in the Flock dashboard. If they look right, the Flock server itself does not ask the store, which nothing in the game can change; whoever runs that server fixes it."

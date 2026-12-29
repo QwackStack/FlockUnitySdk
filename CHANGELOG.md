@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
     the player, which makes a new player. `Player.GetWalletAsync` and `Commands.AddGameFundsAsync` say the same.
   - A web checkout refused because the player has no wallet: nothing was charged.
 - The shop sample shows the SDK's own cause and fix when a purchase was not taken or got no answer.
+- **A consume, a currency grant or a store redemption that got no answer names its own fix.** It could suggest making the call again, which
+  could use a second item or add the currency twice. A consume now says to read the inventory first, a grant to read the wallet first,
+  and a redemption to send the same receipt again.
+- The matchmaking fixes for a party that is too large and for a missing region or skill name the queue's settings as the dashboard
+  shows them: "Max Players", "Players per team", "Same region only", "Similar skill only".
 
 ### Fixed
 
@@ -45,6 +50,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - `RestoreAsync` no longer sends a purchase that is already being sent. It waits for it and lists it, and two restores at once do the same.
   Cancelling a restore ends its wait at once; the purchase it was sending is still delivered.
 - `CheckSetupAsync` no longer passes a server that accepts a made-up purchase; `ServerProblem` says so.
+- `GetOwnedItemCountsAsync` and `OwnsAsync` could count two players' items together when the player changed between two pages. They now
+  end as cancelled. An entry a new purchase moved onto a second page is counted once.
+- A shop or item read already on its way when an item was refused as not for sale could put the old copy back in the cache.
+- A wallet or player data answer the server dates before the one already kept no longer replaces it in the cache.
+- A purchase with no answer, or cancelled after it was sent, is no longer recorded as a failed purchase in analytics: it may have
+  gone through.
+- A shop item costs real money only when the server says exactly `true`, and a store product id that is not text is left out instead of
+  failing the item's read.
 
 ## [1.112.2]
 

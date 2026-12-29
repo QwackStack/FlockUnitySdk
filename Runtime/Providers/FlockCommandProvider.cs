@@ -305,19 +305,28 @@ namespace Flock.Providers
                 };
 
             // Money grant is non-idempotent: an ambiguous failure may mean it already committed, so surface it rather than re-send (double-credit).
-            PlayerData result = await ExecuteAsync(async () =>
+            PlayerData result;
+            try
             {
-                AddGameFundsInput request = new AddGameFundsInput
+                result = await ExecuteAsync(async () =>
                 {
-                    PlayerDataId = wallet.Id,
-                    Currency = currency,
-                    Amount = amount
-                };
+                    AddGameFundsInput request = new AddGameFundsInput
+                    {
+                        PlayerDataId = wallet.Id,
+                        Currency = currency,
+                        Amount = amount
+                    };
 
-                return await FlockHttpClient.PostAsync<PlayerData>(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.CommandAddGameFunds}",
-                    request, Client.GetBaseHeaders(), cancellationToken);
-            }, "Add game funds", cancellationToken, idempotent: false, actsForSignIn: signIn, spendsOrGrants: true);
+                    return await FlockHttpClient.PostAsync<PlayerData>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.CommandAddGameFunds}",
+                        request, Client.GetBaseHeaders(), cancellationToken);
+                }, "Add game funds", cancellationToken, idempotent: false, actsForSignIn: signIn, spendsOrGrants: true);
+            }
+            catch (FlockException unknown) when (unknown.OutcomeUnknown)
+            {
+                unknown.Hint = "The funds may have been added: no answer said whether they were. Read the player's wallet before adding them again; another call adds them a second time.";
+                throw;
+            }
 
             return ApplyToPlayerCache(result);
         }

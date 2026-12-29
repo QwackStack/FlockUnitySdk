@@ -56,7 +56,9 @@ namespace Flock.Providers
             if (string.IsNullOrEmpty(data.PlayerTemplateId))
                 return;
 
-            if (_playerDataByPlayerCache.TryGetValue(data.PlayerId, out Dictionary<string, PlayerData> byTemplate))
+            // Two answers can arrive out of order: the row the server changed last stays. An equal time is taken, as a grant's answer can carry the time of the change before it.
+            if (_playerDataByPlayerCache.TryGetValue(data.PlayerId, out Dictionary<string, PlayerData> byTemplate)
+                && !(byTemplate.TryGetValue(data.PlayerTemplateId, out PlayerData kept) && kept.Id == data.Id && kept.UpdatedAt > data.UpdatedAt))
                 byTemplate[data.PlayerTemplateId] = data.LeaderboardRefusals != null && data.LeaderboardRefusals.Count > 0
                     ? data.WithoutLeaderboardRefusals()
                     : data;

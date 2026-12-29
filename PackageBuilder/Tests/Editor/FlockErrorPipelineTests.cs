@@ -300,6 +300,14 @@ namespace Flock.Tests
             Assert.AreEqual(FlockErrorCode.Unknown, FlockErrorCodes.Parse(""));
         }
 
+        // The settings a matchmaking fix sends a developer to, by the names the dashboard shows.
+        [TestCase(FlockErrorCode.MatchmakingPartyTooLarge, "Max Players")]
+        [TestCase(FlockErrorCode.MatchmakingPartyTooLarge, "Players per team")]
+        [TestCase(FlockErrorCode.MatchmakingSearchInputRequired, "Same region only")]
+        [TestCase(FlockErrorCode.MatchmakingSearchInputRequired, "Similar skill only")]
+        public void AMatchmakingFix_NamesTheDashboardsOwnSetting(FlockErrorCode code, string setting)
+            => StringAssert.Contains("\"" + setting + "\"", FlockErrorHints.For(code));
+
         // Builds a FlockException carrying a given wire code, same as the pipeline would.
         private static FlockException Exc(string code) => new FlockException("test") { Code = code };
 

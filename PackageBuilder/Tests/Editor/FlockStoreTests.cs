@@ -1081,6 +1081,23 @@ namespace Flock.Tests.Editor
         }
 
         [Test]
+        public void SetupCheck_AServerThatFails_IsNotAdvisedAsAPurchase()
+        {
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Status(502, "Bad gateway"))))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, new FakeStore());
+
+                FlockStoreSetupCheck check = h.Run(() => purchases.CheckSetupAsync());
+
+                Assert.IsFalse(check.IsReady);
+                Assert.IsNotEmpty(check.ServerProblem.Hint);
+                StringAssert.DoesNotContain("receipt", check.ServerProblem.Hint, "Nothing was bought: the check's receipt is made up.");
+            }
+        }
+
+        [Test]
         public void SetupCheck_TheStoreRefusingFlocksKeys_IsTheServerProblem()
         {
             FakeStore store = new FakeStore();
