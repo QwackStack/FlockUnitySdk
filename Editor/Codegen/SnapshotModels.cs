@@ -6,7 +6,6 @@ namespace Flock.Editor.Codegen
 {
     internal class FlockSchemaSnapshot
     {
-        //TODO add command snapshot
         public string GameVersionId { get; set; }
         public DateTime FetchedAt { get; set; }
         public List<PlayerTemplateSchema> PlayerTemplates { get; set; } = new List<PlayerTemplateSchema>();

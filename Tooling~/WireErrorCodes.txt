@@ -116,9 +116,13 @@ party.not_found
 party.not_party_leader
 party.target_not_a_member
 payment_provider.checkout_failed
+payment_provider.credentials_unreadable
 payment_provider.provider_not_found
+payment_provider.provider_not_supported_here
 payment_provider.receipt_belongs_to_another_player
+payment_provider.receipt_invalid
 payment_provider.receipt_pending
+payment_provider.receipt_product_mismatch
 payment_provider.store_credentials_rejected
 payment_provider.store_unavailable
 player.account_already_linked
@@ -156,17 +160,21 @@ shop.currency_template_not_found
 shop.idempotency_key_reused
 shop.insufficient_funds
 shop.invalid_purchase_status
-shop.item_not_found
 shop.item_not_for_sale
+shop.item_not_found
 shop.malformed_reward
+shop.not_a_real_currency_item
 shop.pack_grants_nothing
 shop.player_mismatch
 shop.player_not_found
 shop.player_required
 shop.purchase_not_found
+shop.real_currency_needs_checkout
+shop.real_currency_settlement_unavailable
 shop.reward_currency_not_held
 shop.shop_not_found
 shop.wallet_not_found
+shop.webhook_provider_unknown
 shop_item.shop_item_not_found
 shop_item.shop_not_found
 
@@ -185,9 +193,6 @@ shop_item.shop_not_found
 # multiplayer.join_code_unavailable - 500 when creating a session finds no free join code after 8 tries.
 # multiplayer.already_in_session - 409 when two requests seat one player at the same moment (a database
 #                          race). Both read in the backend's multiplayer code on 2026-10-06, not seen live.
-# shop.real_currency_needs_checkout - 422 from the purchase route for an item priced in a currency the game's
-#                          currency config lists as real money; the route's documented responses leave it out.
-#                          Read in the backend's shop settlement code on 2026-10-15.
 # The backend also defines multiplayer.session_ended and multiplayer.invalid_connection_info, which nothing
 # raises (2026-10-06), and matchmaking.queue_has_open_tickets, which only a dashboard route sends. None has
 # a member; add one the day it can reach a game.
@@ -202,15 +207,6 @@ shop_item.shop_not_found
 #                          that does not exist, as when API URL ends in /v1, or a record a route did not find), request.method_not_allowed and
 #                          request.validation_failed (a member missing from the body) measured live 2026-10-15;
 #                          the rest read in the backend's handler.
-# payment_provider.* and shop.* below - from redeeming a store receipt (/v1/shop/validate-receipt) and opening a web
-#                          checkout (/v1/shop/checkout), each measured live by the payment routes probe on 2026-10-21.
-#                          The spec shows none of them: a route's own 422 codes are replaced there by the framework's
-#                          "Validation failed" answer, and neither route declares its 503 (read in the spec 2026-10-22).
-#                          receipt_invalid also answers 502 when the store cannot be reached, and
-#                          real_currency_settlement_unavailable 503 when the server has no webhook address.
-#                          shop.webhook_provider_unknown also comes from the webhook route the providers call.
-#                          Their members come before any call of this SDK reaches these routes: the payment plan adds
-#                          the codes first, then the store purchase call and web checkout, each in a release of its own.
 # API_CALLS_LIMIT_EXCEEDED, ANALYTICS_EVENTS_LIMIT_EXCEEDED - 429 once the studio's plan is used up, written in capitals
 #                          by the server; read in the backend's code 2026-12-29.
 API_CALLS_LIMIT_EXCEEDED
@@ -219,7 +215,6 @@ leaderboard.not_found
 analytics.currency_not_found
 multiplayer.join_code_unavailable
 multiplayer.already_in_session
-shop.real_currency_needs_checkout
 game.missing_api_key
 game.invalid_api_key
 player.missing_token
@@ -233,13 +228,6 @@ request.method_not_allowed
 request.conflict
 request.payload_too_large
 request.failed
-payment_provider.credentials_unreadable
-payment_provider.provider_not_supported_here
-payment_provider.receipt_invalid
-payment_provider.receipt_product_mismatch
-shop.not_a_real_currency_item
-shop.real_currency_settlement_unavailable
-shop.webhook_provider_unknown
 
 [waived]
 # Sent only by routes this SDK does not call (declared in the spec, or read in the backend's code) — there is no

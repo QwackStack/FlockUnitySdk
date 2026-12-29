@@ -2,7 +2,6 @@ namespace Flock.Analytics
 {
     public class FlockAnalyticsConfig
     {
-        //TODO add summary for all
         public bool Enabled { get; set; } = true;
 
         // When true, no session/event tracking happens until SetConsent(true) is called at

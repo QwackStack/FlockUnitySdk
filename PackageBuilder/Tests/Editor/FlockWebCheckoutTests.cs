@@ -18,6 +18,13 @@ namespace Flock.Tests.Editor
     // The waits resume on the main thread, so these let frames go by and send the reads due each frame, as the game's frames do.
     public class FlockWebCheckoutTests
     {
+        // A refresh still on its way would hand its answer to the next test's client.
+        [UnityTearDown]
+        public IEnumerator EveryRefreshIsAnsweredBeforeTheNextTest()
+        {
+            yield return FlockTestClient.UntilEveryRefreshIsAnswered();
+        }
+
         private const string PaymentPage = "https://checkout.stripe.com/c/pay/cs_test_a1";
         private const string Checkout = "{\"purchase_id\":\"pur-1\",\"provider\":\"stripe\",\"payment_url\":\"" + PaymentPage + "\",\"expires_at\":\"2026-10-31T13:00:00Z\"}";
         private const string Sword =

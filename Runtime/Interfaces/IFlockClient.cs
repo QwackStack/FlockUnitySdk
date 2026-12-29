@@ -9,7 +9,6 @@ namespace Flock.Interfaces
 {
     public interface IFlockClient
     {
-        //TODO add summaries
         string CurrentPlayerId { get; }
         string GameId { get; }
         string GameVersionId { get; }
