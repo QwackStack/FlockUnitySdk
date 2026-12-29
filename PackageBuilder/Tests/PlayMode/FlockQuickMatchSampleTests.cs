@@ -2,8 +2,6 @@
 using System;
 using System.Collections;
 using System.Linq;
-using System.Net;
-using System.Net.Sockets;
 using System.Threading.Tasks;
 using Flock.Http;
 using Flock.Providers;
@@ -92,8 +90,7 @@ namespace Flock.Tests.PlayMode
             GameObject holder = new GameObject("Quick Match sample");
             _manager = holder.AddComponent<NetworkManager>();
             UnityTransport transport = holder.AddComponent<UnityTransport>();
-            using (UdpClient probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
-                transport.SetConnectionData("127.0.0.1", (ushort)((IPEndPoint)probe.Client.LocalEndPoint).Port);
+            transport.SetConnectionData("127.0.0.1", (ushort)FlockNetcodeTests.FreePort());
             _manager.NetworkConfig = new NetworkConfig { NetworkTransport = transport };
             FlockQuickMatchSample sample = holder.AddComponent<FlockQuickMatchSample>();
             sample.NetworkManagerInUse = _manager;

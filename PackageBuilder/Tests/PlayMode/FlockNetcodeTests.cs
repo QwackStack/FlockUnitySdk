@@ -130,10 +130,15 @@ namespace Flock.Tests.PlayMode
 
         private static IEnumerator Done(Task task, string what, float seconds = 10f) => FlockTestWait.Until(() => task.IsCompleted, what, seconds);
 
-        private static int FreePort()
+        internal static int FreePort()
         {
-            using (UdpClient probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (UdpClient probe = new UdpClient(AddressFamily.InterNetwork))
+            {
+                // Without this, Linux can answer with a port another socket still holds.
+                FlockSockets.KeepItsPortToItself(probe.Client);
+                probe.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
                 return ((IPEndPoint)probe.Client.LocalEndPoint).Port;
+            }
         }
 
         private NetworkManager Manager(int port, bool withTransport = true)
