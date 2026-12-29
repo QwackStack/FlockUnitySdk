@@ -643,8 +643,17 @@ namespace Flock.Providers
             }
 
             // The page arrives newest-first; walk back so handlers see them in the order they were created.
+            // A handler that ends the sign-in (a sign-out, a shutdown) stops it, and the rest is raised at the player's next one.
             for (int i = fresh.Count - 1; i >= 0; i--)
+            {
+                if (askedFor != SignInToActFor)
+                {
+                    mark.NewestCreatedAt = fresh[i + 1].CreatedAt;
+                    SaveWatermark(playerId, mark);
+                    return;
+                }
                 FlockEvents.InvokeNotificationReceived(fresh[i]);
+            }
         }
 
         private static bool TryParseUtc(string timestamp, out DateTime parsed)

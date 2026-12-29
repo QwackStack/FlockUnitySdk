@@ -422,7 +422,8 @@ public class RealMoneyShop : MonoBehaviour
         Debug.Log(check.IsReady ? "The store is set up" : $"Not ready: {check.NotChecked}");
     }
 
-    // Every real-money purchase Flock delivers, the ones PurchaseAsync answers included: refresh the wallet and inventory here.
+    // Every real-money purchase Flock delivers, the ones PurchaseAsync answers included: refresh the wallet and inventory here,
+    // and after each sign-in (one delivered after FlockClient.Shutdown raises nothing).
     private void HandlePurchaseCompleted(ShopItem item, PurchaseResult result)
     {
         Debug.Log($"Delivered {item.Name}");

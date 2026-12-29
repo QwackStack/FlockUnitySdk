@@ -113,7 +113,7 @@ Both are derived from reads the game already makes. The SDK has no realtime chan
 | Event | Signature | Hooks up to |
 |-------|-----------|-------------|
 | `OnUnreadCountChanged` | `Action<int>` | Any call where the server reports a count — `GetUnreadCountAsync`, `GetSummaryAsync`, `MarkAllReadAsync`. Edge-triggered, so a repeated refresh with an unchanged count is silent. `MarkReadAsync` does *not* raise it: that route returns no new total, so the SDK would have to guess. |
-| `OnNotificationReceived` | `Action<Notification>` | A notification the SDK hasn't surfaced before, seen by `GetInboxAsync` or `GetSummaryAsync`. Raised once each, **oldest first**. The **first fetch for a player is silent** — it seeds the watermark, so an existing inbox doesn't arrive as a burst on launch. |
+| `OnNotificationReceived` | `Action<Notification>` | A notification the SDK hasn't surfaced before, seen by `GetInboxAsync` or `GetSummaryAsync`. Raised once each, **oldest first**. The **first fetch for a player is silent** — it seeds the watermark, so an existing inbox doesn't arrive as a burst on launch. A handler that signs the player out or shuts Flock down stops the rest, which the first read after that player's next sign-in raises. |
 
 The watermark is player-scoped state, not cache: it survives `ClearCache()`, so dropping cache can't replay notifications the game already handled.
 

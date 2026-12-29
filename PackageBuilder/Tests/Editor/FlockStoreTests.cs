@@ -1906,6 +1906,62 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // The start it was sent under is over: the purchase is finished in the store, and no event is raised.
+        [UnityTest]
+        public IEnumerator ASendAnsweredAfterShutdown_IsFinishedAndRaisesNothing()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                int raised = 0;
+                purchases.PurchaseCompleted += (item, result) => raised++;
+                purchases.PurchaseNotDelivered += _ => raised++;
+                TaskCompletionSource<bool> send = transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+
+                FlockClient.Shutdown();
+                send.TrySetResult(true);
+                yield return FramesUntil(() => store.Calls.Contains("finish:token-1"));
+                yield return null;
+
+                CollectionAssert.Contains(store.Calls, "finish:token-1");
+                Assert.AreEqual(0, raised);
+            }
+        }
+
+        // Flock's refusal is not raised to the next start of Flock either: the store hands the purchase back.
+        [UnityTest]
+        public IEnumerator ARefusalAnsweredAfterShutdown_RaisesNothing([Values] bool shutsDown)
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Coded(403, "payment_provider.receipt_belongs_to_another_player"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                int raised = 0;
+                purchases.PurchaseNotDelivered += _ => raised++;
+                TaskCompletionSource<bool> send = transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+
+                if (shutsDown)
+                    FlockClient.Shutdown();
+                send.TrySetResult(true);
+                if (!shutsDown)
+                    yield return FramesUntil(() => raised > 0);
+                for (int frame = 0; frame < 60; frame++)
+                    yield return null;
+
+                Assert.AreEqual(shutsDown ? 0 : 1, raised);
+                CollectionAssert.DoesNotContain(store.Calls, "finish:token-1");
+            }
+        }
+
         // Another player signing in does not use up the buyer's send: Flock refuses it as someone else's, and the buyer's next sign-in sends it.
         [UnityTest]
         public IEnumerator APurchaseSentAsAnotherPlayer_IsSentAgainWhenItsBuyerSignsIn()

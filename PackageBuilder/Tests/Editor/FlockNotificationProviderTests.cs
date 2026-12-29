@@ -986,6 +986,53 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // A handler that starts Flock again: the rest of the page was the earlier start's.
+        [Test]
+        public void Received_HandlerThatEndsTheSignIn_TheRestIsKeptForThePlayersNextOne([Values] bool shutsDown)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.OnSequence("notification?page=",
+                FlockFakeTransport.Ok(InboxSeedBody),
+                FlockFakeTransport.Ok(InboxTwoNewBody));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                FlockClient client = h.Client;
+                List<string> raised = new List<string>();
+                List<string> raisedAfterwards = new List<string>();
+                Action<Notification> next = n => raisedAfterwards.Add(n.Id);
+                Action<Notification> first = null;
+                first = n =>
+                {
+                    raised.Add(n.Id);
+                    FlockEvents.OnNotificationReceived -= first;
+                    if (shutsDown)
+                        FlockClient.Shutdown();
+                    else
+                        client.Authentication.Logout();
+                    FlockEvents.OnNotificationReceived += next;
+                };
+                FlockEvents.OnNotificationReceived += first;
+                try
+                {
+                    h.Run(() => client.Notification.GetInboxAsync());
+                    h.Run(() => client.Notification.GetInboxAsync());
+
+                    CollectionAssert.AreEqual(new[] { "n-2" }, raised);
+                    CollectionAssert.IsEmpty(raisedAfterwards, "Nobody is signed in to hear it");
+
+                    FlockClient again = shutsDown ? h.CreateAgain() : client;
+                    again.ReachabilityProbe = () => true;
+                    again.SetTokens(FlockTestClient.MakeJwt("player-a", 3600), "refresh-a");
+                    h.Run(() => again.Notification.GetInboxAsync());
+                    h.Run(() => again.Notification.GetInboxAsync());
+                    CollectionAssert.AreEqual(new[] { "n-3" }, raisedAfterwards);
+                }
+                finally { FlockEvents.OnNotificationReceived -= next; }
+            }
+        }
+
         // ---- NOTIF-39: the watermark is state, not cache, so ClearCache must not replay ----
         [Test]
         public void Received_WatermarkSurvivesClearCache()

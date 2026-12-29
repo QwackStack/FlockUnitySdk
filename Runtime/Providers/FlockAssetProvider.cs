@@ -22,7 +22,7 @@ namespace Flock.Providers
         private bool _allAssetsFetched;
         private bool _diskIndexLoaded;
         private Task<List<AssetSchema>> _allAssetsFetchTask;
-        private SemaphoreSlim _downloadSemaphore;
+        private FlockTurns _downloadTurns;
 
         public FlockAssetProvider(FlockClient client) : base(client)
         {
@@ -31,7 +31,7 @@ namespace Flock.Providers
                 client.InitConfig.AssetCacheMaxSizeMB);
             _cache.DeleteLeftOverFiles();
             int cap = client.InitConfig.AssetMaxConcurrentDownloads;
-            _downloadSemaphore = cap > 0 ? new SemaphoreSlim(cap, cap) : null;
+            _downloadTurns = cap > 0 ? new FlockTurns(cap) : null;
         }
 
         public string CacheDirectory => _cache.Directory;
@@ -240,36 +240,36 @@ namespace Flock.Providers
 
         private async Task<T> ThrottledDownloadAsync<T>(AssetSchema asset, CancellationToken cancellationToken) where T : class
         {
-            if (_downloadSemaphore == null)
+            if (_downloadTurns == null)
                 return await DownloadAsync<T>(asset, null, cancellationToken);
 
-            await _downloadSemaphore.WaitAsync(cancellationToken);
+            await _downloadTurns.TakeAsync(cancellationToken);
             try
             {
                 return await DownloadAsync<T>(asset, null, cancellationToken);
             }
             finally
             {
-                _downloadSemaphore.Release();
+                _downloadTurns.Release();
             }
         }
 
         private async Task ThrottledDownloadToCacheAsync(AssetSchema asset, CancellationToken cancellationToken)
         {
-            if (_downloadSemaphore == null)
+            if (_downloadTurns == null)
             {
                 await DownloadToCacheAsync(asset, null, cancellationToken);
                 return;
             }
 
-            await _downloadSemaphore.WaitAsync(cancellationToken);
+            await _downloadTurns.TakeAsync(cancellationToken);
             try
             {
                 await DownloadToCacheAsync(asset, null, cancellationToken);
             }
             finally
             {
-                _downloadSemaphore.Release();
+                _downloadTurns.Release();
             }
         }
 

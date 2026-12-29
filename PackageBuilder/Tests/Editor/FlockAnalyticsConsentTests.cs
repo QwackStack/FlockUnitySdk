@@ -537,6 +537,28 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // A session that timed out starts the next one once its end was sent, which may be after the game shut Flock down.
+        [Test]
+        public void ASessionStartingOnAClientThatShutDown_DoesNotStart()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Ok("{\"session_id\":\"srv-1\"}"));
+            int started = 0;
+            Action<string> heard = _ => started++;
+            using (FlockTestClient h = CreateRetryingClient(transport, queuesOnDisk: true))
+            {
+                FlockClient ended = h.Client;
+                h.Run(() => ended.Analytics.StartSessionAsync());
+                FlockClient.Shutdown();
+                FlockEvents.OnSessionStarted += heard;
+                try
+                {
+                    Assert.IsNull(h.Run(() => ended.Analytics.StartSessionAsync()));
+                    Assert.AreEqual(0, started);
+                }
+                finally { FlockEvents.OnSessionStarted -= heard; }
+            }
+        }
+
         [UnityTest]
         public IEnumerator ASessionStartedWhileAWithdrawnOnesRegistrationIsOnItsWay_IsRegisteredAtOnce()
         {

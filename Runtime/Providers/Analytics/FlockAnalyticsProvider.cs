@@ -563,8 +563,8 @@ namespace Flock.Providers
                     await DeliverSessionEndAsync(stale, cancellationToken);
             }
 
-            // Consent can be withdrawn, or the player signed out, while the earlier ends are being sent.
-            if (!_hasConsent || (wasSignedIn && !Client.IsAuthenticated))
+            // Consent can be withdrawn, the player signed out, or Flock shut down, while the earlier ends are being sent.
+            if (!_hasConsent || Client.HasShutDown || (wasSignedIn && !Client.IsAuthenticated))
                 return null;
 
             string localId = _session.Start(Client.CurrentPlayerId ?? FlockConstant.DummyUserID, Client.SignInNumber);

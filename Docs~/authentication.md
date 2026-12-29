@@ -482,6 +482,12 @@ sign-in, when it is the same player's, instead of signing the player out. When F
 waiting for its answer, the next client's refresh with the same refresh token waits for that answer and takes the sign-in
 it saved, rather than sending the token a second time.
 
+A renewal answered for another player, or with no token, is not used: the player stays signed in, an error says why, the call that
+needed the renewal fails, and the next one renews again. A renewal never writes over or deletes a saved sign-in of another player,
+which another run of the game may have saved.
+
+A login or registration that you cancel throws an `OperationCanceledException`.
+
 A client that has shut down keeps no sign-in and announces nothing: a login answered after `FlockClient.Shutdown()` fails
 with a `FlockException` saying Flock was shut down before the server answered (sign the player in again once Flock is
 initialized), and a restore, link or unlink that finishes after it raises no event for the next client's listeners.

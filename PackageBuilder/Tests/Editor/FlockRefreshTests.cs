@@ -214,6 +214,27 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // Saved, it would be found unusable at the next start and cleared, which signs the player out.
+        [Test]
+        public void ARefreshAnsweredAfterShutdownWithATokenThatCannotBeReadKeepsTheSavedSignIn()
+        {
+            Func<FlockHttpResponse> answer = null;
+            using (FlockTestClient h = FlockTestClient.Create(RefreshAnsweredBy(() => answer())))
+            {
+                h.LoginAs("player-a");
+                FlockClient client = h.Client;
+                answer = () =>
+                {
+                    FlockClient.Shutdown();
+                    return Renewed("player-a", "x", "refresh-a-2");
+                };
+
+                Assert.IsFalse(h.Run(() => client.TryRefreshTokenAsync(CancellationToken.None)));
+
+                Assert.AreEqual("refresh-player-a", client.LoadPersistedTokens()?.RefreshToken);
+            }
+        }
+
         // A refresh that cannot reach the server after its client shut down logs no error into whatever runs next; one still signed in does.
         [TestCase(true)]
         [TestCase(false)]
@@ -300,6 +321,97 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(playerB, saved?.AccessToken, "Player B's saved sign-in is kept");
                 Assert.AreEqual("refresh-shared", saved?.RefreshToken);
                 Assert.AreEqual("player-b", h.Client.CurrentPlayerId);
+            }
+        }
+
+        // Another run of the game on this computer signed player B in meanwhile: the next launch must open as B, not A.
+        [Test]
+        public void ARenewalLeavesAnotherPlayersSavedSignInAlone()
+        {
+            string renewed = FlockTestClient.MakeJwt("player-a", 3600, "renewed");
+            FlockTestClient client = null;
+            using (FlockTestClient h = client = FlockTestClient.Create(RefreshAnsweredBy(() =>
+            {
+                client.TokenStore.Save(FlockTestClient.MakeJwt("player-b", 3600), "refresh-b");
+                return Renewed("player-a", renewed, "refresh-a-2");
+            })))
+            {
+                h.LoginAs("player-a");
+
+                Assert.IsTrue(h.Run(() => h.Client.TryRefreshTokenAsync(CancellationToken.None)));
+
+                Assert.AreEqual(renewed, h.Client.PlayerAccessToken, "Player A plays on with the renewed sign-in");
+                Assert.AreEqual("refresh-b", h.Client.LoadPersistedTokens()?.RefreshToken);
+                h.LoginAs("player-a");
+                Assert.AreEqual("refresh-player-a", h.Client.LoadPersistedTokens()?.RefreshToken, "Control: a new sign-in replaces it");
+            }
+        }
+
+        // A proxy's or a server's mix-up must not turn this player into another one, with or without the client still running.
+        [TestCase(false)]
+        [TestCase(true)]
+        public void ARenewalAnsweredForAnotherPlayerIsNotTaken(bool shutDownFirst)
+        {
+            using (FlockTestClient h = FlockTestClient.Create(RefreshAnsweredBy(() =>
+            {
+                if (shutDownFirst)
+                    FlockClient.Shutdown();
+                return Renewed("player-b", FlockTestClient.MakeJwt("player-b", 3600), "refresh-b");
+            })))
+            using (SignInEvents events = new SignInEvents())
+            {
+                h.LoginAs("player-a");
+                FlockClient client = h.Client;
+
+                Assert.IsFalse(h.Run(() => client.TryRefreshTokenAsync(CancellationToken.None)));
+
+                Assert.AreEqual("refresh-player-a", client.LoadPersistedTokens()?.RefreshToken, "Player A's saved sign-in is untouched");
+                Assert.AreEqual(0, events.Refreshed + events.Expired);
+                if (shutDownFirst)
+                    return;
+                Assert.AreEqual("player-a", client.CurrentPlayerId, "Still player A");
+                Assert.IsTrue(h.Logger.Logged(h.Logger.Errors, "another player"), "It says why the sign-in was not renewed");
+            }
+        }
+
+        // An empty answer says nothing about the sign-in, so it is no reason to end it.
+        [TestCase("{}")]
+        [TestCase("{\"player_id\":\"player-a\",\"access_token\":\"\"}")]
+        public void ARenewalAnsweredWithNoTokenKeepsTheSignInWhichRenewsLater(string body)
+        {
+            FlockHttpResponse answer = FlockFakeTransport.Ok(body);
+            using (FlockTestClient h = FlockTestClient.Create(RefreshAnsweredBy(() => answer)))
+            using (SignInEvents events = new SignInEvents())
+            {
+                h.LoginAs("player-a");
+
+                Assert.IsFalse(h.Run(() => h.Client.TryRefreshTokenAsync(CancellationToken.None)));
+
+                Assert.IsTrue(h.Client.IsAuthenticated, "Still signed in");
+                Assert.AreEqual("refresh-player-a", h.Client.LoadPersistedTokens()?.RefreshToken);
+                Assert.AreEqual(0, events.Expired);
+                answer = Renewed("player-a", FlockTestClient.MakeJwt("player-a", 3600, "renewed"), "refresh-a-2");
+                Assert.IsTrue(h.Run(() => h.Client.TryRefreshTokenAsync(CancellationToken.None)), "The next one renews it");
+            }
+        }
+
+        // The game's own code, told the sign-in ended, starts Flock again: that start's listeners hear nothing of the earlier one.
+        [Test]
+        public void ASignInThatExpiredBeforeAShutdownIsNotAnnouncedToTheNextStart()
+        {
+            using (FlockTestClient h = FlockTestClient.Create(RefreshAnsweredBy(() => Refused)))
+            using (SignInEvents events = new SignInEvents())
+            {
+                h.LoginAs("player-a");
+                h.Client.OnSessionExpired += () =>
+                {
+                    FlockClient.Shutdown();
+                    events.Listen();
+                };
+
+                Assert.IsFalse(h.Run(() => h.Client.TryRefreshTokenAsync(CancellationToken.None)));
+
+                Assert.AreEqual(0, events.Expired);
             }
         }
 
@@ -489,6 +601,10 @@ namespace Flock.Tests.Editor
                 Assert.Catch<FlockAuthException>(() => h.Run(() => Provider(h).FetchAsync("c", "k", Path)));
 
                 Assert.IsFalse(h.Client.IsAuthenticated, "Player A is signed out, not carried on as player B");
+                Assert.AreEqual("refresh-b", h.Client.LoadPersistedTokens()?.RefreshToken, "Player B's saved sign-in is not this player's to delete");
+                h.LoginAs("player-a");
+                h.Client.Authentication.Logout();
+                Assert.IsNull(h.Client.LoadPersistedTokens(), "Control: a sign-out the player asks for clears it");
                 Assert.AreEqual(1, transport.CountTo(Refresh));
                 Assert.AreEqual(1, events.Expired);
                 Assert.AreEqual(0, events.Refreshed);

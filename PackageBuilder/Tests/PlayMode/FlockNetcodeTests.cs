@@ -130,15 +130,32 @@ namespace Flock.Tests.PlayMode
 
         private static IEnumerator Done(Task task, string what, float seconds = 10f) => FlockTestWait.Until(() => task.IsCompleted, what, seconds);
 
+        // Below the ports a system hands out by itself (from 32768 on Linux, 49152 on Windows), so no socket asking for any port takes it before the test does.
+        private const int FirstPort = 20000;
+        private const int Ports = 12000;
+        // Editors running side by side start at different places.
+        private static int _lastPort = System.Diagnostics.Process.GetCurrentProcess().Id;
+
         internal static int FreePort()
         {
-            using (UdpClient probe = new UdpClient(AddressFamily.InterNetwork))
+            for (int tried = 0; tried < Ports; tried++)
             {
-                // Without this, Linux can answer with a port another socket still holds.
-                FlockSockets.KeepItsPortToItself(probe.Client);
-                probe.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-                return ((IPEndPoint)probe.Client.LocalEndPoint).Port;
+                int port = FirstPort + ++_lastPort % Ports;
+                using (UdpClient probe = new UdpClient(AddressFamily.InterNetwork))
+                {
+                    FlockSockets.KeepItsPortToItself(probe.Client);
+                    try
+                    {
+                        probe.Client.Bind(new IPEndPoint(IPAddress.Any, port));
+                        return port;
+                    }
+                    catch (SocketException)
+                    {
+                        // In use or kept by the system: the next one.
+                    }
+                }
             }
+            throw new InvalidOperationException("No UDP port is free for the test");
         }
 
         private NetworkManager Manager(int port, bool withTransport = true)

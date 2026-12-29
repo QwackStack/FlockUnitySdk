@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A consume, a currency grant or a store redemption that got no answer names its own fix.** It could suggest making the call again, which
   could use a second item or add the currency twice. A consume now says to read the inventory first, a grant to read the wallet first,
   and a redemption to send the same receipt again.
+- **A login or registration you cancel ends with an `OperationCanceledException`** instead of a `FlockAuthException`. **What you need to do:** if you cancel a sign-in, catch `OperationCanceledException` too.
+- The warning for a player who is already registered says that nobody was signed in, and which login call to make.
 - The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
   Nor does it repeat one refused because the studio's Flock plan is used up.
 - The matchmaking fixes for a party that is too large and for a missing region or skill name the queue's settings as the dashboard
@@ -49,6 +51,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   purchase is delivered through `PurchaseCompleted` as usual.
 - **`PurchaseAsync` could wait forever** when the store answered with a purchase already sent in the same launch, or refused a
   product it does not have. It now ends with the delivery, or with the store's reason.
+- **On WebGL a call could wait forever**: a second call refused while the sign-in was being renewed, and a download that waited for its
+  turn behind others.
+- **Renewing one player's sign-in could replace or delete another's.** When another run of the game had saved another player's
+  sign-in, a renewal wrote over it, and a refused renewal deleted it.
+- **A renewal answered for another player turned the signed-in player into that one**, and one answered with no token (a proxy can
+  answer like this) signed the player out. Neither answer is used now: the player stays signed in, an error with its fix is logged, and the next call renews again.
+- Nothing is announced to the game's next start of Flock once the start before it has shut down: a sign-in, sign-out, expired sign-in,
+  session or store purchase that ends late raises no event. A store purchase delivered after `Shutdown` raises none on the old
+  `FlockStore` either: refresh the wallet and inventory after the next sign-in.
+- **New notifications could be raised for the wrong player, or never.** When a handler of `OnNotificationReceived` signed the player out
+  or shut Flock down, the rest of that player's new notifications were still raised. They are now raised by
+  the first inbox or summary read after that player signs in again.
 - **Saves waiting to be sent could be thrown away for a reason that had nothing to do with them.** With a wrong API URL (404 or 405), or once the
   studio's Flock plan was used up, a waiting save was dropped, or given up after 50 tries. It is now kept until the server can read it, and later
   saves wait behind it.
