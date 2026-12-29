@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   is still open counts until the player closes the dialog. Until now only a second purchase of the same product was refused.
   **What you need to do:** nothing if your shop waits for one purchase before starting the next; otherwise turn the buy buttons off
   while one runs. A web checkout is unchanged.
+- **Changes to a party, a search or a session are heard within a second or two**, where they waited for the next background read (up to 10 seconds for a
+  party). While a player holds one, the SDK keeps one request open to the server; the background reads go on at their intervals as before. A server without
+  live updates changes nothing. **What you need to do:** nothing.
+- **Up to 16 requests can be under way at once** outside WebGL. Unity's own limit of a few made the others in a burst wait.
 - The payment errors name more causes and fixes:
   - Errors that can stop a purchase the player already paid for now say to leave it unfinished in the store, and that Google Play
     refunds it after three days: unreadable payment keys, no such payment provider, a product that does not match, no such player, no

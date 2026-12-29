@@ -519,7 +519,12 @@ namespace Flock.Providers
                 cancellationToken => ReadNumberedAsync(search.SignInNumber, search.TicketId, cancellationToken),
                 reading => TakeCheck(search, reading),
                 failure => CheckStopped(search, failure));
+            search.Check.Hears = update => update == null || (update.IsAbout(LiveUpdateRecord.TicketChanges) && (search.TicketId == null || search.TicketId == update.TicketId));
         }
+
+        /// <summary>Whether a check of this ticket runs, or of the party's search still waited for, which hears what changes on it.</summary>
+        internal bool IsChecking(string ticketId)
+            => _search?.Check != null && _search.Check.IsRunning && (_search.TicketId == null || _search.TicketId == ticketId);
 
         private static void StopChecking(Search search)
         {

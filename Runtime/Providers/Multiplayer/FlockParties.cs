@@ -390,6 +390,8 @@ namespace Flock.Providers
                 cancellationToken => RefreshAsync(signInNumber, cancellationToken),
                 TakeRefresh,
                 failure => _client.Logger.LogWarning($"The party is no longer refreshed: {failure.Message}. GetMyPartyAsync starts it again."));
+            _refresh.Hears = update => update == null || update.IsAbout(LiveUpdateRecord.PartyChanges) || update.Type == LiveUpdateRecord.SessionSeated
+                || (update.IsAbout(LiveUpdateRecord.TicketChanges) && !_matchmaking.IsChecking(update.TicketId));
         }
 
         // A refresh also reads the player's own matchmaking ticket and their own session, which a leader who holds one skips: how a member's game learns of

@@ -409,6 +409,7 @@ namespace Flock.Providers
                 cancellationToken => ReadNumberedAsync(signInNumber, sessionId, cancellationToken),
                 TakeReading,
                 failure => RelayedPlayersReadStopped(sessionId, relay, failure));
+            _relayedPlayersRead.Hears = update => HearsSession(_relayedPlayersRead, update);
         }
 
         private void StopReadingForRelayedPlayers()
@@ -692,7 +693,18 @@ namespace Flock.Providers
                 cancellationToken => HeartbeatNumberedAsync(signInNumber, sessionId, cancellationToken),
                 TakeReading,
                 failure => HeartbeatStopped(sessionId, failure));
+            // Its interval stays: it is also what keeps the seat.
+            _heartbeat.Hears = update => HearsSession(_heartbeat, update);
         }
+
+        // One of the calls that read the session hears of a change to it: the read made for a wait when one runs, else the heartbeat.
+        private bool HearsSession(FlockRepeatingCall call, LiveUpdateRecord update)
+        {
+            FlockRepeatingCall reader = IsRunning(_connectionWait) ? _connectionWait : IsRunning(_relayedPlayersRead) ? _relayedPlayersRead : _heartbeat;
+            return call == reader && (update == null || (update.IsAbout(LiveUpdateRecord.SessionChanges) && update.SessionId == _held?.Id));
+        }
+
+        private static bool IsRunning(FlockRepeatingCall call) => call != null && call.IsRunning;
 
         private void StopHeartbeating()
         {
@@ -716,6 +728,7 @@ namespace Flock.Providers
                 cancellationToken => ReadNumberedAsync(signInNumber, sessionId, cancellationToken),
                 TakeReading,
                 failure => ConnectionWaitStopped(sessionId, failure));
+            _connectionWait.Hears = update => HearsSession(_connectionWait, update);
         }
 
         private void StopReadingForConnection()

@@ -398,4 +398,17 @@ namespace Flock.Providers
         [JsonProperty("members", NullValueHandling = NullValueHandling.Ignore)]
         public Dictionary<string, MatchRulesBody> Members { get; set; }
     }
+
+    internal sealed class LiveUpdatesRecord
+    {
+        [JsonProperty("cursor")]
+        public string Cursor { get; set; }
+
+        [JsonProperty("events")]
+        public List<LiveUpdateRecord> Events { get; set; }
+
+        /// <summary>Updates may have been missed, so everything is read again.</summary>
+        [JsonProperty("resync")]
+        public bool Resync { get; set; }
+    }
 }

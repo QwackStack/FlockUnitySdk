@@ -16,6 +16,7 @@ namespace Flock.Providers
         private readonly FlockParties _parties;
         private readonly FlockMultiplayerSessions _sessions;
         private readonly FlockMatchmaking _matchmaking;
+        private readonly FlockLiveUpdates _liveUpdates;
         private FlockBehaviour _frames;
 
         public FlockMultiplayerProvider(FlockClient client) : base(client)
@@ -25,6 +26,7 @@ namespace Flock.Providers
             _sessions = new FlockMultiplayerSessions(client, _repeatingCalls);
             _matchmaking = new FlockMatchmaking(client, _repeatingCalls, _sessions, FindQueueIdAsync, _queueNames.ForgetQueue);
             _parties = new FlockParties(client, _repeatingCalls, _matchmaking, _sessions, client.InitConfig.PartyRefreshInterval);
+            _liveUpdates = new FlockLiveUpdates(client, _repeatingCalls, client.InitConfig.HttpTimeout, WaitForUpdatesAsync);
         }
 
         internal FlockParties Parties => _parties;
@@ -123,6 +125,7 @@ namespace Flock.Providers
                 _frames.OnQuit -= HandleQuit;
                 _frames = null;
             }
+            _liveUpdates.Stop();
             _parties.StopForShutdown();
             _matchmaking.StopForShutdown();
             _sessions.StopForShutdown();
@@ -135,6 +138,7 @@ namespace Flock.Providers
             _sessions.EndIfSignInEnded();
             _sessions.TellIfTheRelayWasLost();
             _sessions.KeepReadingForRelayedPlayers();
+            _liveUpdates.KeepListening();
         }
 
         // The client stops the repeating calls on quitting; a search is cancelled and a seat left here.
@@ -153,6 +157,20 @@ namespace Flock.Providers
                 queues.AddRange(await ReadQueuePageAsync(page, cancellationToken));
             queues.RemoveAll(queue => queue == null);
             return queues;
+        }
+
+        // Never sent again by itself: a call that ends without news is normal, and the next one asks from the same place.
+        private Task<LiveUpdatesRecord> WaitForUpdatesAsync(int signInNumber, string cursor, int waitSeconds, CancellationToken cancellationToken)
+        {
+            string after = cursor == null ? "" : "&after=" + UnityEngine.Networking.UnityWebRequest.EscapeURL(cursor);
+            return ExecuteAsync(async () =>
+            {
+                GenericResponse<LiveUpdatesRecord> response = await FlockHttpClient.GetAsync<GenericResponse<LiveUpdatesRecord>>(
+                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.LiveUpdates}?wait={waitSeconds}{after}", Client.GetBaseHeaders(), cancellationToken);
+                if (string.IsNullOrEmpty(response?.Result?.Cursor))
+                    throw new FlockNetworkException("The server's answer is missing what this call reads") { Hint = FlockErrorHints.NotFlocksAnswer };
+                return response.Result;
+            }, "Wait for live updates", cancellationToken, maxRetriesOverride: 0, actsForSignIn: signInNumber);
         }
 
         private Task<MatchmakingQueue[]> ReadQueuePageAsync(int page, CancellationToken cancellationToken)

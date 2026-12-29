@@ -100,6 +100,9 @@ namespace Flock.Http
             return $"notification_template/by-name{query}";
         }
 
+        // Held by the server until something changes for the signed-in player, or the wait asked for is over.
+        public const string LiveUpdates = "live/updates";
+
         // Matchmaking — the queue list needs only the API key; queues are found by name from it. The page route carries on past the most one read lists.
         public const string MatchmakingQueues = "matchmaking/queues";
         public const string MatchmakingQueuesPage = "matchmaking/queues/page";

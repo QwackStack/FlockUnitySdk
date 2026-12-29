@@ -32,7 +32,8 @@ In Unity:
    of them is installed. Every player of a game must use the same major version. Verified on Unity 2021.3 with Netcode
    1.14, on Unity 6000.3 with Netcode 2.13 and on Unity 6000.7 with Netcode 3.2.
 2. In **Flock > Settings**, **Advanced Settings** tab, **Multiplayer** card, set **Party Refresh Seconds**: how often the
-   SDK reads the player's party in the background (10 by default; 0 turns it off). In code it is
+   SDK reads the player's party in the background, beside hearing of its changes from the server (10 by default; 0 turns both
+   off). In code it is
    `FlockInitConfig.PartyRefreshInterval`.
 3. Use one `NetworkManager` with Unity Transport, left at its default message size.
 4. Sign the player in before any multiplayer call (see [Authentication](authentication.md)), and make every call from the
@@ -300,7 +301,8 @@ public class PartyScreen : MonoBehaviour
 }
 ```
 
-The SDK reads the party every Party Refresh Seconds and after each change your game makes, and raises `MembersChanged`,
+The SDK hears of a change to the party, a search or a session from the server within a second or two, and reads it then. It also reads the
+party every Party Refresh Seconds and after each change your game makes. It raises `MembersChanged`,
 `LeaderChanged` and `SettingsChanged` (the size or the settings) when something moved. `Ended` is raised once, with a `FlockPartyEndReason`:
 
 | Reason | When |
@@ -498,7 +500,7 @@ if (party.IsLeader)
     await party.HostSessionAsync(new FlockMultiplayerSessionSettings { Mode = "coop" });
 ```
 
-A member's game hears it at the party's next reading (Party Refresh Seconds; with 0 it never does). A seat a member held in another session
+A member's game hears it within a second or two, or at the party's next reading (Party Refresh Seconds; with 0 it never does). A seat a member held in another session
 is given up.
 
 ## Matchmaking
@@ -994,8 +996,8 @@ address otherwise. Outside a local network, players reach that address only thro
 
 ## What counts as an API call
 
-The background reads (the party, a search, the session, waiting for the host to say where it is) and heartbeats are not
-billed. They share a limit of 120 a minute per player; the SDK's defaults use under 60. Actions are billed as usual:
+The background reads (the party, a search, the session, waiting for the host to say where it is), heartbeats and the request held for live
+updates are not billed. They share a limit of 120 a minute per player; the SDK's defaults use under 60. Actions are billed as usual:
 making or joining a party or session, starting a search, leaving, the host's check of each joining player, relay logins,
 and a relayed player telling the host its relay address (once for each address).
 

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock.Exceptions;
+using Newtonsoft.Json;
 using static System.FormattableString;
 
 namespace Flock.Providers
@@ -11,6 +12,11 @@ namespace Flock.Providers
     /// <summary>Every call the SDK repeats (a web checkout's outcome, search checks, heartbeats, party refreshes): one request at a time each, at a jittered interval, for the sign-in it started under. Held by the client and run on the game's frames.</summary>
     internal sealed class FlockRepeatingCalls
     {
+        // A call asked for before its interval waits this long after its last request, so one that is always asked for goes once a second at most.
+        internal static readonly TimeSpan ShortestWait = TimeSpan.FromSeconds(1);
+        // The same for a call that hears updates: one party refresh is three requests, and the server allows a player 120 reads a minute, heartbeats included.
+        internal static readonly TimeSpan ShortestWaitBetweenReads = TimeSpan.FromSeconds(2);
+
         private static readonly Random SharedRandom = new Random();
         private static readonly object SharedRandomLock = new object();
 
@@ -29,6 +35,41 @@ namespace Flock.Providers
         }
 
         internal int CurrentSignInNumber => _client.SignInNumber;
+
+        /// <summary>Whether a call that hears the server's live updates runs.</summary>
+        internal bool AnyHearsUpdates
+        {
+            get
+            {
+                foreach (FlockRepeatingCall call in _calls)
+                {
+                    if (call.Hears != null && call.IsRunning)
+                        return true;
+                }
+                return false;
+            }
+        }
+
+        /// <summary>Sends every call this update concerns as soon as it may go; a null update concerns them all.</summary>
+        internal void SendThoseThatHear(LiveUpdateRecord update)
+        {
+            foreach (FlockRepeatingCall call in _calls)
+            {
+                if (call.Hears != null && call.IsRunning && call.Hears(update))
+                    SendSoon(call);
+            }
+        }
+
+        /// <summary>Sends the call without waiting for its interval; after the answer on its way when there is one, as that may be older than what changed.</summary>
+        internal void SendSoon(FlockRepeatingCall call)
+        {
+            if (call.IsWaitingForAnswer)
+                call.IsAskedAgain = true;
+            else
+                call.DueAt = Later(_clock.Elapsed, call.NotBefore);
+        }
+
+        private static TimeSpan Later(TimeSpan one, TimeSpan other) => one > other ? one : other;
 
         /// <summary>Starts repeating <paramref name="send"/> one jittered interval from now, under the current sign-in; refused while a call of that name runs.</summary>
         /// <param name="useAnswer">Gets each answer, never one that arrives after the call stopped or its sign-in ended.</param>
@@ -118,13 +159,16 @@ namespace Flock.Providers
             Action<Exception> stoppedByFailure)
         {
             call.IsWaitingForAnswer = true;
+            call.NotBefore = _clock.Elapsed + (call.Hears == null ? ShortestWait : ShortestWaitBetweenReads);
             TimeSpan wait = Jittered(call.Interval);
+            bool answered = false;
             try
             {
                 T answer = await send(call.Cancellation);
                 // Stopped, or its sign-in ended, while the answer was on its way.
                 if (!call.IsRunning)
                     return;
+                answered = true;
                 HandOver(call, useAnswer, answer);
             }
             catch (Exception failure)
@@ -135,8 +179,12 @@ namespace Flock.Providers
                 if (IsWorthAnotherTry(failure))
                 {
                     TimeSpan? retryAfter = (failure as FlockNetworkException)?.RetryAfter;
-                    if (retryAfter.HasValue && retryAfter.Value > wait)
-                        wait = retryAfter.Value;
+                    if (retryAfter.HasValue)
+                    {
+                        call.NotBefore = _clock.Elapsed + retryAfter.Value;
+                        if (retryAfter.Value > wait)
+                            wait = retryAfter.Value;
+                    }
                     _client.Logger.LogDebug(Invariant($"{call.Name} failed, trying again in {wait.TotalSeconds:0.#} s: {failure.Message}"));
                     return;
                 }
@@ -147,6 +195,10 @@ namespace Flock.Providers
             {
                 call.IsWaitingForAnswer = false;
                 call.DueAt = _clock.Elapsed + wait;
+                bool askedAgain = call.IsAskedAgain;
+                call.IsAskedAgain = false;
+                if (answered && askedAgain)
+                    SendSoon(call);
             }
         }
 
@@ -195,6 +247,12 @@ namespace Flock.Providers
         internal int SignInNumber { get; }
         internal TimeSpan Interval { get; }
         internal TimeSpan DueAt { get; set; }
+        internal TimeSpan NotBefore { get; set; }
+        internal bool IsAskedAgain { get; set; }
+
+        /// <summary>Which of the server's live updates this call's answer would show; null hears none. It gets null when any update may have been missed.</summary>
+        internal Func<LiveUpdateRecord, bool> Hears { get; set; }
+
         internal bool IsWaitingForAnswer { get; set; }
         internal Func<Task> SendOnce { get; set; }
         internal CancellationToken Cancellation => _cancellation.Token;
@@ -209,5 +267,26 @@ namespace Flock.Providers
             _stopped = true;
             _cancellation.Cancel();
         }
+    }
+
+    // Beside the calls that hear it, as they ship in a build without multiplayer too.
+    /// <summary>Says what changed, never what it now looks like.</summary>
+    internal sealed class LiveUpdateRecord
+    {
+        internal const string PartyChanges = "party.";
+        internal const string TicketChanges = "ticket.";
+        internal const string SessionChanges = "session.";
+        internal const string SessionSeated = "session.seated";
+
+        [JsonProperty("type")]
+        public string Type { get; set; }
+
+        [JsonProperty("ticket_id")]
+        public string TicketId { get; set; }
+
+        [JsonProperty("session_id")]
+        public string SessionId { get; set; }
+
+        internal bool IsAbout(string changes) => Type != null && Type.StartsWith(changes, StringComparison.Ordinal);
     }
 }
