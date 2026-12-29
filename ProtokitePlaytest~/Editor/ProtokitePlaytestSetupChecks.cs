@@ -384,7 +384,7 @@ namespace Protokite.Playtest.Editor
                 return false;
             Undo.RecordObject(flock, "Use The Playtest's Game Version");
             flock.gameVersion = check.SuggestedGameVersion;
-            flock.SetResolvedGameVersion(check.SuggestedGameVersion, check.SuggestedGameVersionId);
+            flock.gameVersionId = check.SuggestedGameVersionId;
             EditorUtility.SetDirty(flock);
             // This asset only: saving every asset would write the developer's other unsaved edits too.
             AssetDatabase.SaveAssetIfDirty(flock);
