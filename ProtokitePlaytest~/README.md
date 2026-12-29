@@ -204,7 +204,7 @@ analytics consent, and exceptions the Flock SDK captures are the Flock SDK's, wh
 
 The question is drawn over the game once this build's playtest has loaded, with UI Toolkit built from code: nothing to
 import, and no EventSystem of the game's needed; it works with the Input Manager, the Input System or both. It is answered
-with the mouse, or on a keyboard with Tab and the game's Submit key: while it is on screen the cursor is shown and free, and it goes back to how the game had it once the player
+with the mouse, a keyboard or a controller: an arrow key, a controller's direction or Tab selects **Not now** first, and only the game's Submit key answers. While it is on screen the cursor is shown and free, and it goes back to how the game had it once the player
 answers. No answer is selected when it appears, so the game's own Submit key (Space, by default) presses nothing, and a
 press in its first half second, or in the half second after the pop-up shuts, is ignored. A game that locks the cursor again every frame puts each click at the screen's
 centre, so no click is taken as an answer there and a warning says so: stop locking it while `IsConsentQuestionOpen`.

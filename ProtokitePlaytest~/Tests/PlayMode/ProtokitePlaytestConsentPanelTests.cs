@@ -338,39 +338,111 @@ namespace Protokite.Playtest.Tests
         }
 
         // As a keyboard or pad does it: a direction selects an answer, and Submit presses it.
-#if UNITY_6000_0_OR_NEWER
-        // Tab reaches the panel as this event. A direction selects nothing while no answer is selected, which the player's walking keys rely on.
+        private static readonly Vector2[] Directions = { Vector2.down, Vector2.up, Vector2.left, Vector2.right };
+
+        // As an arrow key or a controller's direction does it.
+        private static void Move(VisualElement from, Vector2 direction)
+        {
+            using (NavigationMoveEvent move = NavigationMoveEvent.GetPooled(direction))
+            {
+                move.target = from;
+                from.SendEvent(move);
+            }
+        }
+
+        private static string Selected() => (ProtokitePlaytest.ConsentQuestionForTesting.focusController.focusedElement as VisualElement)?.name;
+
         [UnityTest]
-        public IEnumerator TabThenSubmit_AnswersWithoutAMouse()
+        public IEnumerator ADirection_SelectsNotNowFirst_AndOnlySubmitAnswers()
         {
             yield return ReadTheQuestion();
             VisualElement question = ProtokitePlaytest.ConsentQuestionForTesting;
-            FocusController focus = question.focusController;
-            foreach (Vector2 direction in new[] { Vector2.down, Vector2.up, Vector2.left, Vector2.right })
-            {
-                using (NavigationMoveEvent move = NavigationMoveEvent.GetPooled(direction))
-                {
-                    move.target = question;
-                    question.SendEvent(move);
-                }
-                yield return null;
-                Assert.AreSame(question, focus.focusedElement, $"Walking {direction} selects no answer");
-            }
             string notNow = ProtokitePlaytestConsentQuestionView.ButtonName(ProtokitePlaytestConsentChoice.Nothing);
-            for (int tabs = 0; tabs < 4 && ((VisualElement)focus.focusedElement).name != notNow; tabs++)
+            foreach (Vector2 direction in Directions)
             {
-                VisualElement from = (VisualElement)focus.focusedElement;
+                question.Focus();
+                yield return null;
+                Move(question, direction);
+                yield return null;
+                Assert.AreEqual(notNow, Selected(), $"{direction} with nothing selected");
+            }
+            List<string> reached = new List<string> { notNow };
+            for (int i = 0; i < reached.Count; i++)
+            {
+                foreach (Vector2 direction in Directions)
+                {
+                    VisualElement from = question.Q(reached[i]);
+                    from.Focus();
+                    yield return null;
+                    Move(from, direction);
+                    yield return null;
+                    if (!reached.Contains(Selected()))
+                        reached.Add(Selected());
+                }
+            }
+            CollectionAssert.AreEquivalent(question.Query<Button>().ToList().ConvertAll(button => button.name), reached, "Directions reach every button, and nothing else");
+            Assert.IsTrue(question.focusable, "And the question still takes keys once nothing is selected");
+            Assert.IsTrue(ProtokitePlaytest.IsConsentQuestionOpen, "Selecting answers nothing");
+            Assert.AreEqual(ProtokitePlaytestConsentChoice.NotAnswered, ProtokitePlaytest.PlaytestConsent);
+
+            Press(ButtonFor(ProtokitePlaytestConsentChoice.Nothing));
+            yield return Until(() => !ProtokitePlaytest.IsConsentQuestionOpen, "Submit answers it");
+            Assert.AreEqual(ProtokitePlaytestConsentChoice.Nothing, ProtokitePlaytest.PlaytestConsent);
+        }
+
+        [UnityTest]
+        public IEnumerator SubmitTooSoon_LeavesTheQuestionToTheNextDirection()
+        {
+            // Put again, so its first half second is this test's own.
+            yield return ReadTheQuestion();
+            Press(ButtonFor(ProtokitePlaytestConsentChoice.Nothing));
+            yield return Until(() => !ProtokitePlaytest.IsConsentQuestionOpen, "Precondition: answered");
+            Assert.IsTrue(ProtokitePlaytest.AskForPlaytestConsent());
+            yield return null;
+            VisualElement question = ProtokitePlaytest.ConsentQuestionForTesting;
+            Move(question, Vector2.down);
+            Press(ButtonFor(ProtokitePlaytestConsentChoice.Nothing));
+            yield return ReadTheQuestion();
+            Assert.IsTrue(ProtokitePlaytest.IsConsentQuestionOpen, "Precondition: the press came too soon");
+            Assert.AreSame(question, question.focusController.focusedElement, "The question holds focus, or no key would reach it");
+        }
+
+        [UnityTest]
+        public IEnumerator ADirection_SelectsBack_OnWhatIsCollected()
+        {
+            yield return ReadTheQuestion();
+            Press(ButtonInPanel(ProtokitePlaytestConsentQuestionView.WhatIsCollectedLinkName));
+            yield return null;
+            Move(WhatIsCollectedOnScreen(), Vector2.down);
+            yield return null;
+            Assert.AreEqual(ProtokitePlaytestConsentQuestionView.BackName, Selected());
+            Press(ButtonInPanel(ProtokitePlaytestConsentQuestionView.BackName));
+            yield return null;
+            Assert.IsNull(WhatIsCollectedOnScreen(), "Back shuts it");
+            Assert.AreSame(ProtokitePlaytest.ConsentQuestionForTesting, ProtokitePlaytest.ConsentQuestionForTesting.focusController.focusedElement);
+        }
+
+#if UNITY_6000_0_OR_NEWER
+        // Tab reaches the panel as this event.
+        [UnityTest]
+        public IEnumerator Tab_SelectsNotNowFirst()
+        {
+            yield return ReadTheQuestion();
+            List<string> selected = new List<string>();
+            for (int tabs = 0; tabs < 2; tabs++)
+            {
+                VisualElement from = (VisualElement)ProtokitePlaytest.ConsentQuestionForTesting.focusController.focusedElement;
                 using (NavigationMoveEvent tab = NavigationMoveEvent.GetPooled(NavigationMoveEvent.Direction.Next))
                 {
                     tab.target = from;
                     from.SendEvent(tab);
                 }
                 yield return null;
+                selected.Add(Selected());
             }
-            Assert.AreEqual(notNow, ((VisualElement)focus.focusedElement).name, "Tab reaches it");
-            Press((Button)focus.focusedElement);
-            yield return Until(() => !ProtokitePlaytest.IsConsentQuestionOpen, "Submit answers it");
-            Assert.AreEqual(ProtokitePlaytestConsentChoice.Nothing, ProtokitePlaytest.PlaytestConsent);
+            Assert.AreEqual(ProtokitePlaytestConsentQuestionView.ButtonName(ProtokitePlaytestConsentChoice.Nothing), selected[0]);
+            Assert.AreNotEqual(selected[0], selected[1], "And goes on from there");
+            Assert.AreEqual(ProtokitePlaytestConsentChoice.NotAnswered, ProtokitePlaytest.PlaytestConsent);
         }
 #endif
 

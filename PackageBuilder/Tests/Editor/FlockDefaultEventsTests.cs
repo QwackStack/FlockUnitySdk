@@ -109,7 +109,11 @@ namespace Flock.Tests.Editor
             Assert.AreEqual(SystemInfo.deviceModel, (string)properties["flock_device_model"]);
             Assert.AreEqual(Application.version, (string)properties["flock_app_version"]);
             Assert.AreEqual(FlockSdkVersion.Current, (string)properties["flock_sdk_version"]);
-            StringAssert.IsMatch("^[a-z]{2}(-[A-Za-z0-9-]+)?$", (string)properties["flock_language"], "A language tag, as every engine sends it");
+            // A build machine can have no language set.
+            if (Application.systemLanguage == SystemLanguage.Unknown)
+                Assert.IsNull(properties["flock_language"], "A language the device does not name is left out, never sent empty");
+            else
+                StringAssert.IsMatch("^[a-z]{2}(-[A-Za-z0-9-]+)?$", (string)properties["flock_language"], "A language tag, as every engine sends it");
             Assert.IsNull(properties["flock_session_number"], "No session runs, so no session number");
             Assert.AreEqual(3, (int)properties["level"]);
             Assert.AreEqual(2, mine.Count, "The game's own dictionary is never changed");

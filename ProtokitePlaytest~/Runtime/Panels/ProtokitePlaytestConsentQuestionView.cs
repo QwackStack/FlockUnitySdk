@@ -102,6 +102,8 @@ namespace Protokite.Playtest
             Texture2D logo = Resources.Load<Texture2D>(QwacksLogoResource);
             if (logo != null)
                 view.Insert(0, QwacksLogo(logo));
+            // Never Yes: the keys a player walks and jumps with would then give consent by accident.
+            ProtokitePlaytestPanel.SelectFirst(view, view.Q<Button>(ButtonName(ProtokitePlaytestConsentChoice.Nothing)));
             ProtokitePlaytestPanel.DrawIn(view, language);
             return view;
         }
@@ -142,6 +144,7 @@ namespace Protokite.Playtest
             backButton.style.marginTop = 4;
             backButton.style.marginBottom = 0;
             view.Add(backButton);
+            ProtokitePlaytestPanel.SelectFirst(view, backButton);
             ProtokitePlaytestPanel.DrawIn(view, language);
             return view;
         }

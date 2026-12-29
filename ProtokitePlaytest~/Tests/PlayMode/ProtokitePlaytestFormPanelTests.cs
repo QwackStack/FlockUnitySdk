@@ -425,12 +425,13 @@ namespace Protokite.Playtest.Tests
                 yield return null;
                 VisualElement row = Form().Q(ProtokitePlaytestFormView.LogoRowName);
                 Assert.AreEqual(4, row.childCount);
+                // Each edge is laid out on a whole pixel, so a height is up to a pixel from the image's own; in a small window a pixel is over a point.
+                float aPixel = row.panel.visualTree.layout.height / Screen.height;
                 for (int i = 0; i < 4; i++)
                 {
                     Assert.AreEqual(row[0].worldBound.y, row[i].worldBound.y, 0.5f, "On one row");
                     Assert.LessOrEqual(row[i].worldBound.xMax, row.worldBound.xMax + 0.5f, "Inside it");
-                    // A height is laid out on whole pixels, so it is up to half a point from the image's own.
-                    Assert.AreEqual(row[i].layout.width / 10f, row[i].layout.height, 0.5f, "In its own shape");
+                    Assert.AreEqual(row[i].layout.width / 10f, row[i].layout.height, aPixel, "In its own shape");
                 }
                 ProtokitePlaytest.CloseFeedbackForm();
             }

@@ -273,7 +273,7 @@ your event already sets under one of these names keeps your value. They stay whe
 `session_end` for a session a crashed launch left open carries the versions that launch ran, not the updated ones.
 
 - `flock_platform` is `windows`, `macos`, `linux`, `android`, `ios` or `web`; any other platform is Unity's name in lower case.
-- `flock_language` is the device's language as a language tag, such as `en-US`, or the language alone (`en`) when its region is not known.
+- `flock_language` is the device's language as a language tag, such as `en-US`, or the language alone (`en`) when its region is not known. It is left out when the device names no language.
 
 **The `session_end` event.** It is credited to the player whose session it was. Its properties:
 

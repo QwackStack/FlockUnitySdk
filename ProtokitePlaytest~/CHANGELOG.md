@@ -17,6 +17,8 @@ It is released with the Flock SDK, at the Flock SDK's version.
   player saw them. **What you need to do:** nothing.
 - With **Ask For Playtest Consent On Every Launch** on, the question about upload networks is asked on every launch too, and the question says so.
   Forgetting the consent answer forgets the answer about upload networks. **What you need to do:** nothing.
+- **The consent question can be answered with a controller or the arrow keys.** With nothing selected, a direction or Tab selects **Not now**, never **Yes**,
+  and only the game's Submit key answers. A direction selected nothing before, so a player with a controller alone was stuck. **What you need to do:** nothing.
 - Feedback form logos stay on one row, all drawn smaller when they do not fit. They wrapped or ran past the form.
 
 ### Added
@@ -26,6 +28,7 @@ It is released with the Flock SDK, at the Flock SDK's version.
 - **A recording ended for good when one frame came out of order.** That frame is left out, and the Console counts it.
 - A session still starting as **Session Length Minutes** ran out stayed open for the rest of the launch. It is ended as soon as it starts.
 - Changing the computer's clock no longer moves the session length, the wait while quitting or the wait before a recording starts.
+- Submit pressed in the consent question's first half second left nothing for a later key to reach. The question takes keys again now.
 - A logo height saved outside its range, or not a number, is read within the range.
 
 ## [1.112.2]
