@@ -102,6 +102,8 @@ namespace Flock.Providers
         private UnityTransport _transport;
         private readonly Dictionary<ulong, FlockRelayPeer> _relayedPlayers = new Dictionary<ulong, FlockRelayPeer>();
         private readonly Action<ulong> _clientLeft;
+        // Removed by the host while the netcode runs: Flock refuses them a new token, and one checked just before is refused here.
+        private readonly HashSet<string> _kicked = new HashSet<string>(StringComparer.Ordinal);
 
         private FlockJoinChecks(FlockMultiplayerSession session, NetworkManager networkManager, Action<FlockJoiningPlayer, NetworkManager.ConnectionApprovalResponse> gamesCheck)
         {
@@ -120,6 +122,8 @@ namespace Flock.Providers
             networkManager.NetworkConfig.ConnectionApproval = true;
             networkManager.ConnectionApprovalCallback = checks._approve;
             networkManager.OnServerStopped += checks._netcodeStopped;
+            networkManager.OnClientConnectedCallback += checks.DisconnectIfKicked;
+            session.PlayerKicked += checks.Disconnect;
             Running.Remove(session);
             Running.Add(session, checks);
             return checks;
@@ -150,12 +154,31 @@ namespace Flock.Providers
             if (Running.TryGetValue(_session, out FlockJoinChecks current) && current == this)
                 Running.Remove(_session);
             _networkManager.OnServerStopped -= _netcodeStopped;
+            _networkManager.OnClientConnectedCallback -= DisconnectIfKicked;
+            _session.PlayerKicked -= Disconnect;
             _networkManager.OnClientDisconnectCallback -= _clientLeft;
             if (_networkManager.ConnectionApprovalCallback == _approve)
             {
                 _networkManager.ConnectionApprovalCallback = null;
                 _networkManager.NetworkConfig.ConnectionApproval = _approvalWasOn;
             }
+        }
+
+        private void Disconnect(string playerId)
+        {
+            _kicked.Add(playerId);
+            foreach (ulong clientId in _players.Keys.ToList())
+            {
+                if (string.Equals(_players[clientId], playerId, StringComparison.Ordinal) && _networkManager.ConnectedClientsIds.Contains(clientId))
+                    _networkManager.DisconnectClient(clientId, FlockMultiplayerSessionEndReason.Kicked);
+            }
+        }
+
+        // Removed after their check let them in and before the netcode counted them as connected.
+        private void DisconnectIfKicked(ulong clientId)
+        {
+            if (_players.TryGetValue(clientId, out string playerId) && _kicked.Contains(playerId))
+                _networkManager.DisconnectClient(clientId, FlockMultiplayerSessionEndReason.Kicked);
         }
 
         private string PlayerOf(ulong clientId)
@@ -238,6 +261,8 @@ namespace Flock.Providers
             }
             if (refused == null && IsConnectedElsewhere(playerId, clientId))
                 refused = FlockNetcodeRefusedReason.AlreadyConnected;
+            if (refused == null && _kicked.Contains(playerId))
+                refused = FlockMultiplayerSessionEndReason.Kicked;
             if (refused != null)
             {
                 if (refused == FlockNetcodeRefusedReason.FlockUnreachable && unreachableBecause != null)

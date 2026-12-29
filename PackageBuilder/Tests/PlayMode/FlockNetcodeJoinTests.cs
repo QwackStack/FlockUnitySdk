@@ -107,6 +107,83 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator APlayerTheHostRemoves_IsDisconnectedAtOnce_AndNotLetInOnATokenCheckedBefore([Values] bool answerLost)
+        {
+            Hosting hosting = new Hosting();
+            yield return HostedWithNetcode(hosting);
+            string token = SeatedWithToken(hosting, B);
+            NetworkManager player = PlayerConnecting(hosting.Port, WithToken(token));
+            yield return LetIn(hosting.Manager, player, 2);
+            Task<FlockMultiplayerSession> read = _h.Client.Multiplayer.GetSessionAsync(hosting.Session.Id);
+            yield return Done(read, "B is seated");
+
+            // A check on its way when the player is removed: Flock had vouched for them already.
+            FakeSessionServer.Held check = _server.HoldNext(FakeSessionServer.Verify);
+            NetworkManager again = PlayerConnecting(hosting.Port, WithToken(_server.MintsJoinToken(hosting.OnServer, B)));
+            yield return FlockTestWait.Until(() => check.Arrived, "the second check is on its way", 15f);
+            if (answerLost)
+            {
+                // The server removed them, and this game only learns of it from its next reading.
+                _server.Kicks(hosting.OnServer, B);
+                yield return Done(_h.Client.Multiplayer.GetSessionAsync(hosting.Session.Id), "read again");
+            }
+            else
+            {
+                Task removed = hosting.Session.KickAsync(B);
+                yield return Done(removed, "removed");
+                Assert.IsFalse(removed.IsFaulted, removed.Exception?.ToString());
+            }
+            yield return RefusedWith(player, FlockMultiplayerSessionEndReason.Kicked);
+            yield return FlockTestWait.Until(() => hosting.Manager.ConnectedClientsIds.Count == 1, "only the host is left", 15f);
+            check.Release();
+            yield return RefusedWith(again, FlockMultiplayerSessionEndReason.Kicked);
+            Assert.AreEqual(1, hosting.Manager.ConnectedClientsIds.Count);
+        }
+
+        private sealed class LateInTheFrame : MonoBehaviour
+        {
+            internal System.Action Once;
+
+            private void LateUpdate()
+            {
+                System.Action once = Once;
+                Once = null;
+                once?.Invoke();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator APlayerRemovedAsTheyAreLetIn_IsDisconnectedOnceConnected()
+        {
+            Hosting hosting = new Hosting();
+            // Late in the frame that approved them, before the netcode connects them in the next one.
+            LateInTheFrame late = new GameObject("late in the frame").AddComponent<LateInTheFrame>();
+            bool connectedAlready = false;
+            yield return HostedWithNetcode(hosting, new FlockNetcodeOptions
+            {
+                ApproveJoiningPlayer = (joining, response) =>
+                {
+                    // Asked about the host's own connection too.
+                    if (joining.PlayerId != B)
+                        return;
+                    late.Once = () =>
+                    {
+                        connectedAlready = hosting.Manager.ConnectedClientsIds.Count > 1;
+                        hosting.Session.TellPlayersKicked(new SessionRecord
+                        {
+                            Participants = new List<SessionParticipantRecord> { new SessionParticipantRecord { PlayerId = B, Status = "kicked" } }
+                        });
+                    };
+                }
+            });
+            NetworkManager player = PlayerConnecting(hosting.Port, WithToken(SeatedWithToken(hosting, B)));
+            yield return RefusedWith(player, FlockMultiplayerSessionEndReason.Kicked);
+            UnityEngine.Object.Destroy(late.gameObject);
+            Assert.IsFalse(connectedAlready, "Control: removed before they were connected");
+            yield return FlockTestWait.Until(() => hosting.Manager.ConnectedClientsIds.Count == 1, "only the host is left", 15f);
+        }
+
+        [UnityTest]
         public IEnumerator APlayerWithNoToken_IsRefused_WithoutAskingFlock()
         {
             Hosting hosting = new Hosting();

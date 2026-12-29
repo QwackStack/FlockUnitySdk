@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -205,12 +204,12 @@ namespace Flock.Providers
 
         public string Id { get; }
 
-        /// <summary>The code other players join with, through <see cref="FlockMultiplayerProvider.JoinSessionAsync"/>. Letter case does not matter. Only the host reads it: the other players of a private session, a matched one included, find it empty, so the host's game shows or sends it.</summary>
+        /// <summary>The code other players join with, through <see cref="FlockMultiplayerProvider.JoinSessionAsync"/>. Letter case does not matter. Every seated player reads a public session's; a private one's, a matched one included, only the host does, so the host's game shows or sends it.</summary>
         public string JoinCode { get; private set; }
 
         public string HostPlayerId { get; private set; }
 
-        /// <summary>True when the signed-in player hosts: only the host can publish the connection, end the session, hand hosting over or verify join tokens.</summary>
+        /// <summary>True when the signed-in player hosts: only the host can publish the connection, change the session, remove players, end it, hand hosting over or verify join tokens.</summary>
         public bool IsHost => string.Equals(HostPlayerId, _playerId, StringComparison.Ordinal);
 
         /// <summary>The players seated now, longest seated first: when the host leaves, the first of the others hosts. A new list on every change.</summary>
@@ -218,7 +217,19 @@ namespace Flock.Providers
 
         public int MaxPlayers { get; private set; }
 
-        /// <summary>The game's own data on the session, set when it was hosted. Read one value with <see cref="TryGetData{T}"/>.</summary>
+        /// <summary>True when any player can find and join the session; false when only its join code lets players in.</summary>
+        public bool Public { get; private set; }
+
+        /// <summary>False while the host has closed the session to new players.</summary>
+        public bool OpenToNewPlayers { get; private set; }
+
+        /// <summary>The first label players filter on, or null.</summary>
+        public string Mode { get; private set; }
+
+        /// <summary>The second label players filter on, or null.</summary>
+        public string Map { get; private set; }
+
+        /// <summary>The game's own data on the session, as the host last set it. Read one value with <see cref="TryGetData{T}"/>.</summary>
         public IReadOnlyDictionary<string, object> Data { get; private set; }
 
         /// <summary>How to reach the host, or null until the host publishes it. When hosting moves it is cleared until the new host publishes; <see cref="ConnectionChanged"/> is raised both times.</summary>
@@ -239,6 +250,9 @@ namespace Flock.Providers
         /// <summary>The host published how to reach it or published again, or hosting moved and the address was cleared.</summary>
         public event Action ConnectionChanged;
 
+        /// <summary>The host changed the session: <see cref="Public"/>, <see cref="OpenToNewPlayers"/>, <see cref="Mode"/>, <see cref="Map"/>, <see cref="MaxPlayers"/>, <see cref="Data"/> or <see cref="JoinCode"/>.</summary>
+        public event Action SettingsChanged;
+
         /// <summary>The session stopped being the player's, raised once with the reason. Not raised when Flock shuts down or the game quits.</summary>
         public event Action<string> Ended;
 
@@ -256,13 +270,7 @@ namespace Flock.Providers
         internal IReadOnlyDictionary<string, FlockRelayPeer> SeatRelayAddresses { get; private set; }
 
         /// <summary>Reads one <see cref="Data"/> value as <typeparamref name="T"/>. False when the key is absent or the value cannot become a T.</summary>
-        public bool TryGetData<T>(string key, out T value)
-        {
-            value = default;
-            if (string.IsNullOrEmpty(key) || !Data.TryGetValue(key, out object raw))
-                return false;
-            return FlockJsonValues.TryConvert(raw, out value);
-        }
+        public bool TryGetData<T>(string key, out T value) => FlockJsonValues.TryRead(Data, key, out value);
 
         /// <summary>Gives up the player's seat. If the server says the player is already out, that counts as leaving. When the host leaves, the longest seated of the others hosts.</summary>
         public Task LeaveAsync(CancellationToken cancellationToken = default) => _owner.LeaveAsync(this, cancellationToken);
@@ -272,6 +280,31 @@ namespace Flock.Providers
 
         /// <summary>Hands hosting to another seated player, who then publishes their own connection. Host only.</summary>
         public Task MakeHostAsync(string playerId, CancellationToken cancellationToken = default) => _owner.MakeHostAsync(this, playerId, cancellationToken);
+
+        /// <summary>Changes what <paramref name="settings"/> sets and leaves the rest. The other players' games hear <see cref="SettingsChanged"/> within seconds. Host only.</summary>
+        public Task UpdateAsync(FlockMultiplayerSessionSettings settings, CancellationToken cancellationToken = default) => _owner.UpdateAsync(this, settings, cancellationToken);
+
+        /// <summary>Removes a player, who cannot join this session again; their session ends as <c>kicked</c>. A netcode StartNetcodeAsync started disconnects them at once. Host only; the host cannot remove themselves.</summary>
+        public Task KickAsync(string playerId, CancellationToken cancellationToken = default) => _owner.KickAsync(this, playerId, cancellationToken);
+
+        /// <summary>Replaces <see cref="JoinCode"/>: the old code stops working at once, and players already seated keep their seats. Host only.</summary>
+        public Task NewJoinCodeAsync(CancellationToken cancellationToken = default) => _owner.NewJoinCodeAsync(this, cancellationToken);
+
+        /// <summary>Raised once with the id of each player a reading shows removed, for the netcode running for the session.</summary>
+        internal event Action<string> PlayerKicked;
+        private readonly HashSet<string> _toldKicked = new HashSet<string>(StringComparer.Ordinal);
+
+        // Told from the readings, not the kick's own answer: that one can be lost, and the player must not stay connected.
+        internal void TellPlayersKicked(SessionRecord session)
+        {
+            if (session.Participants == null)
+                return;
+            foreach (SessionParticipantRecord participant in session.Participants)
+            {
+                if (participant.Status == SessionWireValues.SeatKicked && participant.PlayerId != null && _toldKicked.Add(participant.PlayerId))
+                    PlayerKicked?.Invoke(participant.PlayerId);
+            }
+        }
 
         /// <summary>Says how to reach the host: a mode (32 characters at most) and the values it needs; under 4 KB in all. Replaces what was published before. Host only.</summary>
         public Task PublishConnectionAsync(string mode, IReadOnlyDictionary<string, object> values = null, CancellationToken cancellationToken = default)
@@ -308,16 +341,18 @@ namespace Flock.Providers
         /// <summary>What a newer reading changed, raised by the owner once the SDK's own state follows the reading.</summary>
         internal readonly struct ReadingChanges
         {
-            internal ReadingChanges(bool players, bool host, bool connection)
+            internal ReadingChanges(bool players, bool host, bool connection, bool settings)
             {
                 Players = players;
                 Host = host;
                 Connection = connection;
+                Settings = settings;
             }
 
             internal bool Players { get; }
             internal bool Host { get; }
             internal bool Connection { get; }
+            internal bool Settings { get; }
         }
 
         // Takes a newer reading of the session and says what it changed; nothing is raised until the owner calls RaiseChanges.
@@ -328,11 +363,16 @@ namespace Flock.Providers
             bool hostChanged = session.HostEpoch != HostEpoch || !string.Equals(session.HostPlayerId, HostPlayerId, StringComparison.Ordinal);
             bool connectionEpochMoved = session.ConnectionEpoch != ConnectionEpoch;
             bool hadConnection = Connection != null;
+            (bool, bool, string, string, int, string) settingsBefore = SettingsNow();
+            IReadOnlyDictionary<string, object> dataBefore = Data;
             CopyFrom(session);
+            bool settingsChanged = !settingsBefore.Equals(SettingsNow()) || !FlockJsonValues.Same(dataBefore, Data);
             // A publish moves the epoch; hosting moving on clears the address without moving it.
             bool connectionChanged = connectionEpochMoved || hadConnection != (Connection != null);
-            return new ReadingChanges(playersChanged, hostChanged, connectionChanged);
+            return new ReadingChanges(playersChanged, hostChanged, connectionChanged, settingsChanged);
         }
+
+        private (bool, bool, string, string, int, string) SettingsNow() => (Public, OpenToNewPlayers, Mode, Map, MaxPlayers, JoinCode);
 
         internal void RaiseChanges(ReadingChanges changes)
         {
@@ -342,6 +382,8 @@ namespace Flock.Providers
                 FlockEvents.InvokeEach(HostChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(HostChanged)}");
             if (changes.Connection)
                 FlockEvents.InvokeEach(ConnectionChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(ConnectionChanged)}");
+            if (changes.Settings)
+                FlockEvents.InvokeEach(SettingsChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(SettingsChanged)}");
         }
 
         // The last reading of a session that has ended for the player: kept for what it says, without raising changes.
@@ -403,7 +445,11 @@ namespace Flock.Providers
             HostPlayerId = session.HostPlayerId;
             HostEpoch = session.HostEpoch;
             MaxPlayers = session.MaxPlayers;
-            Data = ReadOnlyCopy(session.Data);
+            Data = FlockJsonValues.ReadOnlyCopy(session.Data);
+            Public = FlockMultiplayerSessionSettings.IsPublic(session.Visibility);
+            OpenToNewPlayers = session.Joinable ?? true;
+            Mode = session.Mode;
+            Map = session.Map;
 
             List<FlockMultiplayerSessionPlayer> players = new List<FlockMultiplayerSessionPlayer>();
             foreach (string playerId in SeatedPlayers(session))
@@ -426,7 +472,7 @@ namespace Flock.Providers
             HeartbeatInterval = session.HeartbeatIntervalSeconds > 0 ? TimeSpan.FromSeconds(session.HeartbeatIntervalSeconds.Value) : HeartbeatWhenNoneIsGiven;
             // The server blanks the address for a player without a seat, and sends none before the host first publishes.
             Connection = session.ConnectionInfo != null && session.ConnectionInfo.TryGetValue("mode", out object mode)
-                ? new FlockMultiplayerSessionConnection(mode as string, ReadOnlyCopy(session.ConnectionInfo), _owner.DirectAddresses, SignInNumber)
+                ? new FlockMultiplayerSessionConnection(mode as string, FlockJsonValues.ReadOnlyCopy(session.ConnectionInfo), _owner.DirectAddresses, SignInNumber)
                 : null;
         }
 
@@ -440,13 +486,6 @@ namespace Flock.Providers
                     return false;
             }
             return true;
-        }
-
-        private static IReadOnlyDictionary<string, object> ReadOnlyCopy(Dictionary<string, object> source)
-        {
-            return new ReadOnlyDictionary<string, object>(source == null
-                ? new Dictionary<string, object>()
-                : new Dictionary<string, object>(source));
         }
     }
 

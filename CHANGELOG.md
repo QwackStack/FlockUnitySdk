@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - `FlockMultiplayerSessionEndReason.Kicked`: the host removed the player from the session. The player cannot join it again.
 - `FlockErrorCode.GameCommandCurrencyServerOnly`, for a game whose currency only the server changes, and `MultiplayerKicked`, `MultiplayerSessionClosed`,
   `MultiplayerCannotKickHost` and `MultiplayerMaxPlayersBelowSeated`, each with its fix. All were `Unknown` before.
+- **Public sessions.** `Multiplayer.HostSessionAsync` takes a `FlockMultiplayerSessionSettings`: public or private, open to new players or
+  closed, a mode and a map players filter on, seats and data. `BrowseSessionsAsync` lists the public sessions a player could join,
+  `JoinSessionByIdAsync` joins one, and `QuickJoinAsync` takes a seat in one or hosts a new one.
+- **The host can change a session**: `UpdateAsync` for its settings and data, `KickAsync` to remove a player (the netcode disconnects them at
+  once) and `NewJoinCodeAsync`. `Public`, `OpenToNewPlayers`, `Mode` and `Map` say how it is set, and `SettingsChanged` is raised on every player's game.
+- **A party plays together without matchmaking**: `FlockParty.HostSessionAsync` hosts a session with every member seated, and `SessionHosted`
+  tells their games. `FlockParty.SettingsChanged` is raised when the leader changed the party's size or settings.
+- `Multiplayer.GetMatchmakingQueuesAsync` lists the game's matchmaking queues: name, players, teams and data.
+- **What you need to do:** nothing, unless your code calls `HostSessionAsync(default)`, which no longer says which overload it means: call
+  `HostSessionAsync()`.
 
 ### Changed
 
@@ -87,6 +97,13 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
+  replace a newer reading of it.
+- **A party call you cancelled could block the next one** with `PartyAlreadyInParty`: the server had made the party, or seated the player. It is left
+  before the next create or join is sent.
+- **A queue made after the game's first 200 was not found** by name.
+- **Cancelling a host or join that had reached the server left the player seated** in a session the game did not know. It is given up in the background.
+- **Two changes to a session at once could leave the older one showing** until the next heartbeat.
 - **A save made while a browser is offline is kept and sent later.** Unity always says a browser is online, so on WebGL the save failed instead.
 - **After one read with no connection, old data stayed until the game restarted.** Shop items, configs, templates, leaderboards, assets and game
   details served from disk are now asked for again once there is a connection. When the server gives no answer, the saved copy answers

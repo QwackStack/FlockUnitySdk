@@ -100,8 +100,9 @@ namespace Flock.Http
             return $"notification_template/by-name{query}";
         }
 
-        // Matchmaking — the queue list needs only the API key; queues are found by name from it, since no by-name route exists.
+        // Matchmaking — the queue list needs only the API key; queues are found by name from it. The page route carries on past the most one read lists.
         public const string MatchmakingQueues = "matchmaking/queues";
+        public const string MatchmakingQueuesPage = "matchmaking/queues/page";
         // The ticket routes act as the signed-in player; a party member finds the ticket the leader made through "current".
         public const string MatchmakingTicket = "matchmaking/ticket";
         public const string MatchmakingTicketCurrent = "matchmaking/ticket/current";
@@ -119,11 +120,15 @@ namespace Flock.Http
         // Multiplayer sessions — every route acts as the signed-in player and answers with the whole session.
         public const string Sessions = "multiplayer/sessions";
         public const string SessionJoin = "multiplayer/sessions/join";
+        public const string SessionQuickJoin = "multiplayer/sessions/quick-join";
         public const string SessionCurrent = "multiplayer/sessions/current";
         public static string SessionById(string sessionId) => $"multiplayer/sessions/{Uri.EscapeDataString(sessionId)}";
         public static string SessionLeave(string sessionId) => $"{SessionById(sessionId)}/leave";
         public static string SessionHeartbeat(string sessionId) => $"{SessionById(sessionId)}/heartbeat";
         public static string SessionEnd(string sessionId) => $"{SessionById(sessionId)}/end";
+        public static string SessionJoinById(string sessionId) => $"{SessionById(sessionId)}/join";
+        public static string SessionKick(string sessionId) => $"{SessionById(sessionId)}/kick";
+        public static string SessionJoinCode(string sessionId) => $"{SessionById(sessionId)}/join-code";
         public static string SessionHost(string sessionId) => $"{SessionById(sessionId)}/host";
         public static string SessionConnection(string sessionId) => $"{SessionById(sessionId)}/connection-info";
         // How to reach the signed-in player, for its own seat; the host reads it.

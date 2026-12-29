@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using Flock.Exceptions;
 using Flock.Http;
 using Flock.Models;
 using UnityEngine;
@@ -23,7 +24,7 @@ namespace Flock.Providers
             _queueNames = new FlockMatchmakingQueueNames(ReadQueuesAsync, client.Logger);
             _sessions = new FlockMultiplayerSessions(client, _repeatingCalls);
             _matchmaking = new FlockMatchmaking(client, _repeatingCalls, _sessions, FindQueueIdAsync, _queueNames.ForgetQueue);
-            _parties = new FlockParties(client, _repeatingCalls, _matchmaking, client.InitConfig.PartyRefreshInterval);
+            _parties = new FlockParties(client, _repeatingCalls, _matchmaking, _sessions, client.InitConfig.PartyRefreshInterval);
         }
 
         internal FlockParties Parties => _parties;
@@ -49,7 +50,25 @@ namespace Flock.Providers
         /// <param name="data">The game's own data on the session, such as a map; set once, read by every player.</param>
         /// <param name="sameVersionOnly">True (the default) refuses players whose game sends another Game Version with <c>MultiplayerVersionMismatch</c>; false lets any build join.</param>
         public Task<FlockMultiplayerSession> HostSessionAsync(int? maxPlayers = null, IReadOnlyDictionary<string, object> data = null, bool sameVersionOnly = true, CancellationToken cancellationToken = default)
-            => _sessions.HostAsync(maxPlayers, data, sameVersionOnly, cancellationToken);
+            => _sessions.HostAsync(new SessionSettingsBody { MaxPlayers = maxPlayers, Data = data, SameVersionOnly = sameVersionOnly ? (bool?)null : false }, cancellationToken);
+
+        /// <summary>Hosts a session set up as <paramref name="settings"/> says: public or private, open to new players or closed, its labels, seats and data. What it leaves null takes the server's default, a private session others join with its join code. A player holds one seat at a time, so a session held until now ends.</summary>
+        public Task<FlockMultiplayerSession> HostSessionAsync(FlockMultiplayerSessionSettings settings, CancellationToken cancellationToken = default)
+            => _sessions.HostAsync(settings.ForHosting(), cancellationToken);
+
+        /// <summary>Seats the player in the fullest public session open to new players that carries the <c>Mode</c> and <c>Map</c> of <paramref name="settings"/> and that this build may join; with none, hosts a public one set up as <paramref name="settings"/> says (<see cref="FlockMultiplayerSession.IsHost"/> says which). For one player: a party hosts with <see cref="FlockParty.HostSessionAsync"/>.</summary>
+        public Task<FlockMultiplayerSession> QuickJoinAsync(FlockMultiplayerSessionSettings settings = default, CancellationToken cancellationToken = default)
+            => _sessions.QuickJoinAsync(settings.ForQuickJoin(), cancellationToken);
+
+        /// <summary>The public sessions the player could join now, newest first: open to new players, with a free seat, on a Game Version this build may join, and carrying <paramref name="mode"/> and <paramref name="map"/> when given (letter case included). A player may list sessions 30 times a minute unless the server is set otherwise, so refresh the list when the player asks, not every frame.</summary>
+        /// <param name="page">Counted from 1.</param>
+        /// <param name="limit">From 1 to 50 sessions a page.</param>
+        public Task<FlockMultiplayerSessionListPage> BrowseSessionsAsync(string mode = null, string map = null, int page = 1, int limit = 20, CancellationToken cancellationToken = default)
+            => _sessions.BrowseAsync(mode, map, page, limit, cancellationToken);
+
+        /// <summary>Takes a seat in a public session by the id <see cref="BrowseSessionsAsync"/> listed, or comes back to a private one the player held a seat in and lost. Joining the session the player is seated in returns it; a session held until now ends.</summary>
+        public Task<FlockMultiplayerSession> JoinSessionByIdAsync(string sessionId, CancellationToken cancellationToken = default)
+            => _sessions.JoinByIdAsync(sessionId, cancellationToken);
 
         /// <summary>The session the player is seated in, found without its id (after a restart, or a session a party leader made), or null when seated nowhere. Returns the same object while the session lasts.</summary>
         public Task<FlockMultiplayerSession> GetMySessionAsync(CancellationToken cancellationToken = default)
@@ -66,6 +85,13 @@ namespace Flock.Providers
         /// <summary>Searches for a match alone in the queue named exactly <paramref name="queueName"/> (letter case included), and hands back the session the match seats the player in, held like any other. A search the server ends without a match (nobody found within 5 minutes, or another game of this player stopping it) comes back as its outcome, not an error. Cancelling the token cancels the search on the server; a match that landed meanwhile gives its seat up. A cancel that failed while the search still runs throws a <see cref="Flock.Exceptions.FlockException"/> instead. A search of the player's own left from an earlier launch is cancelled first. To search as a party, use <see cref="FlockParty.FindMatchAsync"/>.</summary>
         public Task<FlockMatchmakingResult> FindMatchAsync(string queueName, FlockMatchmakingOptions options = null, CancellationToken cancellationToken = default)
             => _matchmaking.FindAloneAsync(queueName, options, cancellationToken);
+
+        /// <summary>The game's matchmaking queues, oldest first, read now: to offer them to the player, or to check a name before searching.</summary>
+        public async Task<IReadOnlyList<FlockMatchmakingQueue>> GetMatchmakingQueuesAsync(CancellationToken cancellationToken = default)
+        {
+            List<MatchmakingQueue> queues = await ReadQueuesAsync(cancellationToken);
+            return queues.ConvertAll(queue => new FlockMatchmakingQueue(queue)).AsReadOnly();
+        }
 
         /// <summary>The id of the matchmaking queue named exactly <paramref name="queueName"/>, found without starting a search.</summary>
         internal Task<string> FindQueueIdAsync(string queueName, CancellationToken cancellationToken)
@@ -119,7 +145,30 @@ namespace Flock.Providers
             _matchmaking.CancelForQuit();
         }
 
-        private Task<List<MatchmakingQueue>> ReadQueuesAsync(CancellationToken cancellationToken)
+        // One read lists the oldest 200, which is every queue of nearly every game; past that the rest is read a page at a time.
+        private async Task<List<MatchmakingQueue>> ReadQueuesAsync(CancellationToken cancellationToken)
+        {
+            List<MatchmakingQueue> queues = new List<MatchmakingQueue>(await ReadOldestQueuesAsync(cancellationToken));
+            for (int page = 2; queues.Count == (page - 1) * FlockMatchmakingQueueNames.MostQueuesListed; page++)
+                queues.AddRange(await ReadQueuePageAsync(page, cancellationToken));
+            queues.RemoveAll(queue => queue == null);
+            return queues;
+        }
+
+        private Task<MatchmakingQueue[]> ReadQueuePageAsync(int page, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(async () =>
+            {
+                PaginatedResponse<MatchmakingQueue> response = await FlockHttpClient.GetAsync<PaginatedResponse<MatchmakingQueue>>(
+                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.MatchmakingQueuesPage}?page={page}&limit={FlockMatchmakingQueueNames.MostQueuesListed}",
+                    Client.GetBaseHeaders(), cancellationToken);
+                if (response?.Items == null)
+                    throw new FlockNetworkException("The server's answer is missing what this call reads") { Hint = FlockErrorHints.NotFlocksAnswer };
+                return response.Items;
+            }, "Read matchmaking queues", cancellationToken);
+        }
+
+        private Task<List<MatchmakingQueue>> ReadOldestQueuesAsync(CancellationToken cancellationToken)
         {
             return ExecuteAsync(async () =>
             {

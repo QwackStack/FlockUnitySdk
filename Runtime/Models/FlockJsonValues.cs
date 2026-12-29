@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -45,5 +47,19 @@ namespace Flock.Models
                 return false;
             }
         }
+
+        /// <summary>Reads one value of <paramref name="values"/> as T; false when the key is absent or the value cannot become a T.</summary>
+        internal static bool TryRead<T>(IReadOnlyDictionary<string, object> values, string key, out T value)
+        {
+            value = default;
+            return !string.IsNullOrEmpty(key) && values.TryGetValue(key, out object raw) && TryConvert(raw, out value);
+        }
+
+        internal static IReadOnlyDictionary<string, object> ReadOnlyCopy(Dictionary<string, object> source)
+            => new ReadOnlyDictionary<string, object>(source == null ? new Dictionary<string, object>() : new Dictionary<string, object>(source));
+
+        /// <summary>Whether two objects the server sent hold the same values, whatever the order of their keys.</summary>
+        internal static bool Same(IReadOnlyDictionary<string, object> one, IReadOnlyDictionary<string, object> other)
+            => JToken.DeepEquals(JToken.FromObject(one), JToken.FromObject(other));
     }
 }

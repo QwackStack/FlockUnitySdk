@@ -11,6 +11,21 @@ namespace Flock.Providers
 
         [JsonProperty("name")]
         public string Name { get; set; }
+
+        [JsonProperty("min_players")]
+        public int MinPlayers { get; set; }
+
+        [JsonProperty("max_players")]
+        public int MaxPlayers { get; set; }
+
+        [JsonProperty("team_count")]
+        public int? TeamCount { get; set; }
+
+        [JsonProperty("team_size")]
+        public int? TeamSize { get; set; }
+
+        [JsonProperty("data")]
+        public Dictionary<string, object> Data { get; set; }
     }
 
     /// <summary>A party as every party route answers it; only the two reads add the members.</summary>
@@ -109,6 +124,23 @@ namespace Flock.Providers
 
         [JsonProperty("heartbeat_interval_seconds")]
         public int? HeartbeatIntervalSeconds { get; set; }
+
+        // The match that made the session; null for one a player hosted.
+        [JsonProperty("match_id")]
+        public string MatchId { get; set; }
+
+        [JsonProperty("visibility")]
+        public string Visibility { get; set; }
+
+        // Open unless a server says otherwise: one from before the setting leaves it out.
+        [JsonProperty("joinable")]
+        public bool? Joinable { get; set; }
+
+        [JsonProperty("mode")]
+        public string Mode { get; set; }
+
+        [JsonProperty("map")]
+        public string Map { get; set; }
     }
 
     internal sealed class SessionParticipantRecord
@@ -124,8 +156,25 @@ namespace Flock.Providers
         public Dictionary<string, object> ConnectionInfo { get; set; }
     }
 
-    internal sealed class HostSessionBody
+    /// <summary>A session's settings as a host, a quick join or an update sends them; what is not given is left out.</summary>
+    internal sealed class SessionSettingsBody
     {
+        [JsonProperty("party_id", NullValueHandling = NullValueHandling.Ignore)]
+        public string PartyId { get; set; }
+
+        [JsonProperty("visibility", NullValueHandling = NullValueHandling.Ignore)]
+        public string Visibility { get; set; }
+
+        [JsonProperty("joinable", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? Joinable { get; set; }
+
+        // An empty label clears the one the session has.
+        [JsonProperty("mode", NullValueHandling = NullValueHandling.Ignore)]
+        public string Mode { get; set; }
+
+        [JsonProperty("map", NullValueHandling = NullValueHandling.Ignore)]
+        public string Map { get; set; }
+
         [JsonProperty("max_players", NullValueHandling = NullValueHandling.Ignore)]
         public int? MaxPlayers { get; set; }
 
@@ -135,6 +184,40 @@ namespace Flock.Providers
         // Sent only as false: the server keeps a session to its host's game version unless told otherwise.
         [JsonProperty("same_version_only", NullValueHandling = NullValueHandling.Ignore)]
         public bool? SameVersionOnly { get; set; }
+    }
+
+    /// <summary>One public session as the session list answers it.</summary>
+    internal sealed class SessionListingRecord
+    {
+        [JsonProperty("id")]
+        public string Id { get; set; }
+
+        [JsonProperty("host_player_id")]
+        public string HostPlayerId { get; set; }
+
+        [JsonProperty("max_players")]
+        public int MaxPlayers { get; set; }
+
+        [JsonProperty("seated_count")]
+        public int SeatedCount { get; set; }
+
+        [JsonProperty("free_seats")]
+        public int FreeSeats { get; set; }
+
+        [JsonProperty("mode")]
+        public string Mode { get; set; }
+
+        [JsonProperty("map")]
+        public string Map { get; set; }
+
+        [JsonProperty("data")]
+        public Dictionary<string, object> Data { get; set; }
+
+        [JsonProperty("game_version_id")]
+        public string GameVersionId { get; set; }
+
+        [JsonProperty("same_version_only")]
+        public bool SameVersionOnly { get; set; }
     }
 
     internal sealed class JoinSessionBody

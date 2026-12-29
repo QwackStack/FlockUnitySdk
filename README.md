@@ -37,7 +37,7 @@ The Flock Unity SDK provides access to Flock's game backend services from Unity 
 - Player ban lookup
 - Notification inbox (list, unread count, mark read), server-side scheduling of dashboard-authored templates, and push device-token registration
 - Asset listing and lookup by ID or name
-- Multiplayer — parties, matchmaking and sessions, with players connected over Netcode for GameObjects 1.x, 2.x or 3.x, directly or through Flock's relay, and a new host taking over when the host leaves
+- Multiplayer — parties, matchmaking and sessions, public ones players can browse or quick join included, with players connected over Netcode for GameObjects 1.x, 2.x or 3.x, directly or through Flock's relay, and a new host taking over when the host leaves
 - Analytics (gameplay events, session tracking, transactions, diagnostics — no-op safe when disabled)
 - Automatic retry with exponential backoff
 - Offline-safe init (no network at startup) — plus disk-cached static content that keeps serving without network after one online session

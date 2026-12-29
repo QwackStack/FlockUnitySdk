@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock.Models;
@@ -81,6 +80,12 @@ namespace Flock.Providers
         /// <summary>Another player leads the party now.</summary>
         public event Action LeaderChanged;
 
+        /// <summary>The leader changed <see cref="MaxSize"/>, <see cref="Settings"/> or both.</summary>
+        public event Action SettingsChanged;
+
+        /// <summary>The leader hosted a session for the party with <see cref="HostSessionAsync"/>, and the server seated this player in it. Every member's game hears it: the leader's from its call, the others' from the party's refresh (Party Refresh Seconds).</summary>
+        public event Action<FlockMultiplayerSession> SessionHosted;
+
         /// <summary>The party stopped being the player's, raised once. Not raised when Flock shuts down.</summary>
         public event Action<FlockPartyEndReason> Ended;
 
@@ -94,16 +99,11 @@ namespace Flock.Providers
         public event Action<FlockMatchmakingResult> SearchEnded;
 
         internal int SignInNumber { get; }
+        internal string PlayerId => _playerId;
         internal FlockPartyEndReason EndReasonSet => _endReason;
 
         /// <summary>Reads one <see cref="Settings"/> value as <typeparamref name="T"/>. False when the key is absent or the value cannot become a T.</summary>
-        public bool TryGetSetting<T>(string key, out T value)
-        {
-            value = default;
-            if (string.IsNullOrEmpty(key) || !Settings.TryGetValue(key, out object raw))
-                return false;
-            return FlockJsonValues.TryConvert(raw, out value);
-        }
+        public bool TryGetSetting<T>(string key, out T value) => FlockJsonValues.TryRead(Settings, key, out value);
 
         /// <summary>Leaves the party. If the server says the player is already out of it, that counts as leaving. When the leader leaves, the first of the others leads; the last one out disbands it.</summary>
         public Task LeaveAsync(CancellationToken cancellationToken = default) => _owner.LeaveAsync(this, cancellationToken);
@@ -125,6 +125,12 @@ namespace Flock.Providers
         public Task<FlockMatchmakingResult> FindMatchAsync(string queueName, FlockMatchmakingOptions options = null, CancellationToken cancellationToken = default)
             => _owner.FindMatchAsync(this, queueName, options, cancellationToken);
 
+        /// <summary>Hosts a session with every player in the party seated in it, set up as <paramref name="settings"/> says; <see cref="SessionHosted"/> tells every member's game. Leader only. A seat a member held in another session is given up.</summary>
+        public Task<FlockMultiplayerSession> HostSessionAsync(FlockMultiplayerSessionSettings settings = default, CancellationToken cancellationToken = default)
+            => _owner.HostSessionAsync(this, settings, cancellationToken);
+
+        internal void RaiseSessionHosted(FlockMultiplayerSession session) => FlockEvents.InvokeEach(SessionHosted, session, $"{nameof(FlockParty)}.{nameof(SessionHosted)}");
+
         internal void RaiseSearchStarted() => FlockEvents.InvokeEach(SearchStarted, $"{nameof(FlockParty)}.{nameof(SearchStarted)}");
 
         internal void RaiseSearchEnded(FlockMatchmakingResult result) => FlockEvents.InvokeEach(SearchEnded, result, $"{nameof(FlockParty)}.{nameof(SearchEnded)}");
@@ -132,14 +138,16 @@ namespace Flock.Providers
         /// <summary>What a newer reading changed, raised by the owner once the SDK's own state follows the reading.</summary>
         internal readonly struct ReadingChanges
         {
-            internal ReadingChanges(bool members, bool leader)
+            internal ReadingChanges(bool members, bool leader, bool settings)
             {
                 Members = members;
                 Leader = leader;
+                Settings = settings;
             }
 
             internal bool Members { get; }
             internal bool Leader { get; }
+            internal bool Settings { get; }
         }
 
         // Takes a newer reading of the party and says what it changed; nothing is raised until the owner calls RaiseChanges.
@@ -147,8 +155,10 @@ namespace Flock.Providers
         {
             bool membersChanged = !SameMembers(memberIds);
             bool leaderChanged = !string.Equals(LeaderPlayerId, party.LeaderPlayerId, StringComparison.Ordinal);
+            int maxSizeBefore = MaxSize;
+            IReadOnlyDictionary<string, object> settingsBefore = Settings;
             CopyFrom(party, memberIds);
-            return new ReadingChanges(membersChanged, leaderChanged);
+            return new ReadingChanges(membersChanged, leaderChanged, maxSizeBefore != MaxSize || !FlockJsonValues.Same(settingsBefore, Settings));
         }
 
         internal void RaiseChanges(ReadingChanges changes)
@@ -157,6 +167,8 @@ namespace Flock.Providers
                 FlockEvents.InvokeEach(MembersChanged, $"{nameof(FlockParty)}.{nameof(MembersChanged)}");
             if (changes.Leader)
                 FlockEvents.InvokeEach(LeaderChanged, $"{nameof(FlockParty)}.{nameof(LeaderChanged)}");
+            if (changes.Settings)
+                FlockEvents.InvokeEach(SettingsChanged, $"{nameof(FlockParty)}.{nameof(SettingsChanged)}");
         }
 
         internal void End(FlockPartyEndReason reason, bool raise)
@@ -171,14 +183,22 @@ namespace Flock.Providers
             InviteCode = party.InviteCode;
             LeaderPlayerId = party.LeaderPlayerId;
             MaxSize = party.MaxSize;
-            Settings = new ReadOnlyDictionary<string, object>(party.Settings == null
-                ? new Dictionary<string, object>()
-                : new Dictionary<string, object>(party.Settings));
+            Settings = FlockJsonValues.ReadOnlyCopy(party.Settings);
 
             List<FlockPartyMember> members = new List<FlockPartyMember>(memberIds.Count);
             foreach (string memberId in memberIds)
                 members.Add(new FlockPartyMember(memberId));
             Members = members.AsReadOnly();
+        }
+
+        internal bool HasMember(string playerId)
+        {
+            foreach (FlockPartyMember member in Members)
+            {
+                if (string.Equals(member.PlayerId, playerId, StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
         }
 
         private bool SameMembers(IReadOnlyList<string> memberIds)
