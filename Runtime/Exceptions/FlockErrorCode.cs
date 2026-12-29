@@ -167,6 +167,10 @@ namespace Flock.Exceptions
         RequestUnauthorized,                        // request.unauthorized
         RequestValidationFailed,                    // request.validation_failed
 
+        // The studio's Flock plan: the server writes these two in capitals.
+        AnalyticsEventsLimitExceeded,               // ANALYTICS_EVENTS_LIMIT_EXCEEDED
+        ApiCallsLimitExceeded,                      // API_CALLS_LIMIT_EXCEEDED
+
         // shop.* (PlayerMismatch and PlayerRequired come from the purchase routes' check of which player a call acts for)
         ShopCurrencyNotHeld,                        // shop.currency_not_held
         ShopCurrencyTemplateNotFound,               // shop.currency_template_not_found
@@ -208,7 +212,7 @@ namespace Flock.Exceptions
             {
                 name.Append(char.ToUpperInvariant(part[0]));
                 if (part.Length > 1)
-                    name.Append(part.Substring(1));
+                    name.Append(part.Substring(1).ToLowerInvariant());
             }
 
             bool tryParse = Enum.TryParse<FlockErrorCode>(name.ToString(), false, out FlockErrorCode parsed);

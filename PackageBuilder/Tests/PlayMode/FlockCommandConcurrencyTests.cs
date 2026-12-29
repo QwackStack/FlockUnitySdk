@@ -205,7 +205,7 @@ namespace Flock.Tests.PlayMode
             // Signed out, a write loads the signed-out queue; signing back in, the next write reloads A's from disk.
             _h.Client.Authentication.Logout();
             _h.SetReachable(false);
-            _h.Run(() => _h.Client.Commands.UpdatePlayerDataAsync("pd-nobody", Level("0")));
+            Assert.Throws<FlockAuthException>(() => _h.Run(() => _h.Client.Commands.UpdatePlayerDataAsync("pd-nobody", Level("0"))));
             _h.SetReachable(true);
             _h.LoginAs("player-a");
             Task<PlayerData> a3 = _h.Client.Commands.UpdatePlayerDataAsync("pd-a3", Level("3"));
@@ -284,6 +284,28 @@ namespace Flock.Tests.PlayMode
             yield return FlockTestWait.UntilDone(Task.WhenAll(first, last));
             Assert.IsInstanceOf<FlockException>(bad.Exception?.InnerException);
             CollectionAssert.AreEqual(new[] { "1", "3" }, LevelsSent(transport));
+        }
+
+        // The connection drops with a save on its way and one behind it, and nobody is signed in: the waiting one is kept for no one, so it fails.
+        [UnityTest]
+        public IEnumerator ASaveWaitingWithNobodySignedIn_WhenTheConnectionDrops_IsRefused()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(401, "player.missing_token"));
+            _h = FlockTestClient.Create(transport);
+            _h.SetReachable(true);
+            transport.GateNext(FlockEndpoints.CommandUpdatePlayerData);
+            Task first = _h.Client.Commands.UpdatePlayerDataAsync("pd-1", Level("1"));
+            Task second = _h.Client.Commands.UpdatePlayerDataAsync("pd-1", Level("2"));
+            _h.SetReachable(false);
+            yield return null;
+            yield return null;
+            Assert.IsFalse(second.IsCompleted, "Not answered as done while it waits.");
+            transport.ReleaseGate();
+            yield return FlockTestWait.Until(() => first.IsCompleted && second.IsCompleted, "Both saves end.");
+            Assert.IsInstanceOf<FlockAuthException>(second.Exception?.InnerException);
+            _h.SetReachable(true);
+            _h.Run(() => _h.Client.Commands.FlushPendingWritesAsync());
+            Assert.AreEqual(1, transport.CountTo(FlockEndpoints.CommandUpdatePlayerData), "Nothing was kept to be sent.");
         }
 
         [UnityTest]

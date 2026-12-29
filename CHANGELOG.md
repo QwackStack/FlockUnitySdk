@@ -7,8 +7,16 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ## [1.113.0]
 
+### Added
+
+- `FlockErrorCode.ApiCallsLimitExceeded` and `FlockErrorCode.AnalyticsEventsLimitExceeded`, with fixes, for a studio that used up its
+  Flock plan. Both were `Unknown` before.
+
 ### Changed
 
+- **A save made offline with nobody signed in throws a `FlockAuthException`**, as other calls do. It answered as if the save was done,
+  and the save was never sent. **What you need to do:** sign the player in before saving, or catch the exception; nothing if your game
+  already signs in first.
 - **One store purchase at a time.** While a phone's store purchase is under way, `Shop.PurchaseAsync` refuses another real-money
   item with a `FlockValidationException`, "Another store purchase is under way". A call that was cancelled while the store's dialog
   is still open counts until the player closes the dialog. Until now only a second purchase of the same product was refused.
@@ -29,6 +37,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A consume, a currency grant or a store redemption that got no answer names its own fix.** It could suggest making the call again, which
   could use a second item or add the currency twice. A consume now says to read the inventory first, a grant to read the wallet first,
   and a redemption to send the same receipt again.
+- The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
+  Nor does it repeat one refused because the studio's Flock plan is used up.
 - The matchmaking fixes for a party that is too large and for a missing region or skill name the queue's settings as the dashboard
   shows them: "Max Players", "Players per team", "Same region only", "Similar skill only".
 
@@ -39,6 +49,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   purchase is delivered through `PurchaseCompleted` as usual.
 - **`PurchaseAsync` could wait forever** when the store answered with a purchase already sent in the same launch, or refused a
   product it does not have. It now ends with the delivery, or with the store's reason.
+- **Saves waiting to be sent could be thrown away for a reason that had nothing to do with them.** With a wrong API URL (404 or 405), or once the
+  studio's Flock plan was used up, a waiting save was dropped, or given up after 50 tries. It is now kept until the server can read it, and later
+  saves wait behind it.
+- **A player's record made after the first read was never found.** `GetMyDataByTemplateAsync`, and the calls that look a record up by
+  its tag, answered null until `ClearCache`. A record missing from memory is now asked for again while online, so each such call is a
+  server read, and can fail like one: do not make it every frame for a record the player does not have.
+- A read already on its way when a local player was removed could be answered with the saved copy. It now fails like any call of a
+  removed player.
 - **A purchase interrupted by a sign-out, or by a sign-in that expired, waited for the next launch.** It is now sent again at the
   player's next sign-in, and no longer reported through `PurchaseNotDelivered`.
 - **A purchase sent while another player was signed in waited for the next launch.** Flock refuses it as another player's; it is now

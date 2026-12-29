@@ -116,8 +116,7 @@ namespace Flock.Providers
                     }
                     else
                     {
-                        // A refusal of the game's API key or version says nothing about the write, so however long either is wrong the write is kept.
-                        if (!failure.IsAboutTheGameVersion && !(failure is FlockAuthException refused && refused.IsAboutTheGamesApiKey))
+                        if (!SaysNothingAboutTheWrite(failure))
                             write.Attempts++;
 
                         // transient/401 -> keep queued; permanent 4xx will never succeed -> drop so it cant block the queue.
@@ -498,16 +497,19 @@ namespace Flock.Providers
 
         private PlayerData KeepAndFlush(Func<PlayerData> keep)
         {
+            // Kept for no one, it would be answered as done and never sent.
+            if (string.IsNullOrEmpty(Client.CurrentPlayerId))
+                throw Client.NoPlayerSignedIn();
             PlayerData queued = keep();
             if (IsServerReachable())
                 TriggerFlush();
             return queued;
         }
 
-        // Puts the signed-in player's writes waiting their turn into the queue, oldest first, so that none is lost if the game closes before then.
+        // Puts the signed-in player's writes waiting their turn into the queue, oldest first, so that none is lost if the game closes before then. With nobody signed in each is refused at its turn.
         private void KeepWaitingWrites()
         {
-            if (_liveWrites == null || _liveWrites.PlayerId != Client.CurrentPlayerId)
+            if (_liveWrites == null || string.IsNullOrEmpty(Client.CurrentPlayerId) || _liveWrites.PlayerId != Client.CurrentPlayerId)
                 return;
             foreach (WaitingWrite write in _liveWrites.Waiting.ToArray())
             {
@@ -606,7 +608,16 @@ namespace Flock.Providers
             }
         }
 
-        // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 (re-login) and another game's version (a corrected build) are recoverable -> keep queued.
+        // Refused before the server read the write: a wrong API key, Game Version or API URL (a 404 or 405 no route answered), or too many calls
+        // for now or for the studio's plan. However long that lasts, the write is kept.
+        private static bool SaysNothingAboutTheWrite(FlockException ex)
+            => ex.IsAboutTheGameVersion
+                || (ex is FlockAuthException refused && refused.IsAboutTheGamesApiKey)
+                || (ex.StatusCode == 404 && (string.IsNullOrEmpty(ex.Code) || ex.ErrorCode == FlockErrorCode.RequestNotFound))
+                || ex.StatusCode == 405
+                || ex.StatusCode == 429;
+
+        // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 (re-login) and what says nothing about the write are recoverable -> keep queued.
         private static bool IsPermanentFailure(FlockException ex)
         {
             // Not permanent: a captive portal means the server never saw the write, and we cannot tell that
@@ -618,7 +629,7 @@ namespace Flock.Providers
             if (ex is FlockAuthException)
                 return ex.StatusCode == 403 && !string.IsNullOrEmpty(ex.Code);
 
-            return FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion;
+            return FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !SaysNothingAboutTheWrite(ex);
         }
 
         // Evicts the optimistic cache row a rejected write had written, so the next read pulls authoritative state.
@@ -657,7 +668,8 @@ namespace Flock.Providers
 
             _pendingWrites = new Queue<PendingDataWrite>();
             FlockSnapshotStore store = Client.SnapshotStore;
-            if (store != null && store.TryRead(GetQueueScope(), PendingWritesKey, out List<PendingDataWrite> saved) && saved != null)
+            // With nobody signed in there is no queue: what an earlier version kept for no one is never sent, and must not hold back other writes.
+            if (store != null && !string.IsNullOrEmpty(playerId) && store.TryRead(GetQueueScope(), PendingWritesKey, out List<PendingDataWrite> saved) && saved != null)
                 _pendingWrites = new Queue<PendingDataWrite>(saved);
         }
 

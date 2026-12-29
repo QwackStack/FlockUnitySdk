@@ -216,7 +216,8 @@ namespace Flock.Providers
         /// Resolves the current authenticated player's PlayerData for a given template,
         /// using <see cref="FlockClient.CurrentPlayerId"/>. Returns null if no row exists.
         /// First call paginates and caches all the player's PlayerData; subsequent
-        /// calls (any template) are served from memory until <see cref="ClearCache"/>.
+        /// calls (any template) are served from memory until <see cref="ClearCache"/>,
+        /// except that a row missing from memory is asked for again while online.
         /// </summary>
         public async Task<PlayerData> GetMyDataByTemplateAsync(string playerTemplateId, CancellationToken cancellationToken = default)
         {
@@ -226,7 +227,10 @@ namespace Flock.Providers
                 throw Client.NoPlayerSignedIn();
             RequireNotEmpty(playerId, "Signed-in player's id", FlockErrorHints.SignInFirst);
 
-            Dictionary<string, PlayerData> byTemplate = await GetOrFetchByTemplateAsync(playerId, cancellationToken);
+            bool keptEarlier = _playerDataByPlayerCache.TryGetValue(playerId, out Dictionary<string, PlayerData> byTemplate);
+            // The server may have made the row since the kept ones were read.
+            if (!keptEarlier || (!byTemplate.ContainsKey(playerTemplateId) && IsServerReachable()))
+                byTemplate = await FetchByTemplateAsync(playerId, cancellationToken);
             if (byTemplate.TryGetValue(playerTemplateId, out PlayerData pd))
                 return pd;
 
@@ -264,10 +268,8 @@ namespace Flock.Providers
             return FlockWallet.From(wallet);
         }
 
-        private Task<Dictionary<string, PlayerData>> GetOrFetchByTemplateAsync(string playerId, CancellationToken cancellationToken)
+        private Task<Dictionary<string, PlayerData>> FetchByTemplateAsync(string playerId, CancellationToken cancellationToken)
         {
-            if (_playerDataByPlayerCache.TryGetValue(playerId, out Dictionary<string, PlayerData> cached))
-                return Task.FromResult(cached);
             if (_playerDataFetchTasks.TryGetValue(playerId, out Task<Dictionary<string, PlayerData>> inFlight))
                 return inFlight;
 
@@ -290,8 +292,8 @@ namespace Flock.Providers
                 // The server has not had the writes still queued for it, so they are laid over its answer as they were over the copy.
                 Client.Commands?.OverlayQueuedWrites(byTemplate.Values);
 #endif
-                // Dropped while on its way: the answer may be from before a change, so it is handed back but not kept.
-                if (_playerDataDrops == dropsWhenSent)
+                // Dropped while on its way, the answer may be from before a change; with its player gone, it lacks their queued writes: handed back, not kept.
+                if (_playerDataDrops == dropsWhenSent && Client.CurrentPlayerId == playerId)
                     _playerDataByPlayerCache[playerId] = byTemplate;
                 return byTemplate;
             }

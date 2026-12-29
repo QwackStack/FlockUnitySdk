@@ -99,8 +99,8 @@ namespace Flock.Http
             if (ex is FlockNetworkException net && FlockNetworkException.IsPermanentStatus(net.StatusCode))
                 return false;
 
-            // A 5xx that names one of the game's own settings stays the same until the studio fixes it.
-            if (ex is FlockException coded && IsAGameSetting(coded.ErrorCode))
+            // One that names a setting of the game or the studio's plan stays the same until the studio changes it.
+            if (ex is FlockException coded && IsForTheStudioToSettle(coded.ErrorCode))
                 return false;
 
             // Non-idempotent callers only retry failures the server provably didn't process (408/429);
@@ -108,9 +108,11 @@ namespace Flock.Http
             return retryAmbiguousFailures || IsNotProcessed(ex);
         }
 
-        // Keys the server cannot read (503), and no address for a payment provider to confirm a payment (503).
-        private static bool IsAGameSetting(FlockErrorCode code)
-            => code == FlockErrorCode.PaymentProviderCredentialsUnreadable || code == FlockErrorCode.ShopRealCurrencySettlementUnavailable;
+        // Keys the server cannot read (503), no address for a payment provider to confirm a payment (503), a game without its signing key (500), and a used-up plan (429).
+        private static bool IsForTheStudioToSettle(FlockErrorCode code)
+            => code == FlockErrorCode.PaymentProviderCredentialsUnreadable || code == FlockErrorCode.ShopRealCurrencySettlementUnavailable
+                || code == FlockErrorCode.PlayerGameJwkNotConfigured
+                || code == FlockErrorCode.ApiCallsLimitExceeded || code == FlockErrorCode.AnalyticsEventsLimitExceeded;
 
         // 408/429 mean the server rejected the request before processing it, so a retry can't double-apply.
         private static bool IsNotProcessed(Exception ex)

@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using Flock.Exceptions;
 using Flock.Http;
 using Flock.Models;
+using Flock.Models.CustomModels;
+using Flock.Providers;
 using Flock.Tests.Support;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -928,6 +930,74 @@ namespace Flock.Tests.Editor
 
                 Assert.IsTrue(h.Client.IsAuthenticated, "Still signed in");
                 Assert.AreEqual(2, ReplayRemaining(h, transport), "Both writes are kept past the attempt cap.");
+            }
+        }
+
+        // A 404 no route answered is a wrong API URL, and a used-up plan refuses every call: neither says anything about the write.
+        [TestCase(404, "{\"detail\":\"Not Found\"}")]
+        [TestCase(404, "<html>nginx</html>")]
+        [TestCase(405, "<html>nginx</html>")]
+        [TestCase(404, "{\"detail\":{\"code\":\"request.not_found\",\"message\":\"Not Found\"}}")]
+        [TestCase(429, "{\"detail\":{\"code\":\"API_CALLS_LIMIT_EXCEEDED\",\"usage\":11,\"cap\":10}}")]
+        public void Flush_WhileNothingReadsTheWrite_KeepsEveryWriteHoweverLong(int status, string body)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Status(status, body));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                EnqueueTwoOfflineUpdates(h);
+                h.SetReachable(true);
+
+                for (int i = 0; i < 110; i++)
+                    h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+
+                Assert.AreEqual(2, ReplayRemaining(h, transport), "Both writes are kept.");
+            }
+        }
+
+        // With nobody signed in there is no player to keep an offline write for, so the call says so instead of answering as done.
+        [Test]
+        public void AnOfflineWriteWithNobodySignedIn_IsRefused_AndKeptForNoOne()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(401, "player.missing_token"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(false);
+
+                FlockAuthException refused = Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("a", "1") })));
+                Assert.AreEqual(FlockErrorHints.SignInFirst, refused.Hint);
+
+                h.SetReachable(true);
+                FlockAuthException answered = Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("a", "1") })));
+                Assert.AreEqual(401, answered.StatusCode, "Control: online, the server answers; nothing refused before was kept in front of it.");
+            }
+        }
+
+        // A write an earlier version kept for nobody never holds back what the server can answer.
+        [Test]
+        public void AWriteAnEarlierVersionKeptForNobody_DoesNotHoldBackAnother()
+        {
+            string sharedDir = Path.Combine(Path.GetTempPath(), "flock_nobody_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                FlockFakeTransport transport = new FlockFakeTransport();
+                transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(401, "player.missing_token"));
+                using (FlockTestClient h = FlockTestClient.Create(transport, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h.SetReachable(true);
+                    h.Client.SnapshotStore.Write($"{FlockSnapshotStore.StateScope}/command/", "pending_writes", new List<PendingDataWrite> { new PendingDataWrite { Path = FlockEndpoints.CommandUpdatePlayerData, PayloadJson = "{}", Context = "old" } });
+
+                    Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("a", "1") })));
+
+                    Assert.AreEqual(1, transport.CountTo(FlockEndpoints.CommandUpdatePlayerData), "The server was asked.");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
             }
         }
 

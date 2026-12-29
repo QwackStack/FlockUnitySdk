@@ -300,6 +300,13 @@ namespace Flock.Tests
             Assert.AreEqual(FlockErrorCode.Unknown, FlockErrorCodes.Parse(""));
         }
 
+        [Test]
+        public void Parse_CodeTheServerWritesInCapitals_IsItsMember()
+        {
+            Assert.AreEqual("ApiCallsLimitExceeded", FlockErrorCodes.Parse("API_CALLS_LIMIT_EXCEEDED").ToString());
+            Assert.AreEqual("AnalyticsEventsLimitExceeded", FlockErrorCodes.Parse("ANALYTICS_EVENTS_LIMIT_EXCEEDED").ToString());
+        }
+
         // The settings a matchmaking fix sends a developer to, by the names the dashboard shows.
         [TestCase(FlockErrorCode.MatchmakingPartyTooLarge, "Max Players")]
         [TestCase(FlockErrorCode.MatchmakingPartyTooLarge, "Players per team")]

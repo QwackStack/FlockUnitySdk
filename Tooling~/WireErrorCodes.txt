@@ -204,6 +204,10 @@ shop_item.shop_not_found
 #                          shop.webhook_provider_unknown also comes from the webhook route the providers call.
 #                          Their members come before any call of this SDK reaches these routes: the payment plan adds
 #                          the codes first, then the store purchase call and web checkout, each in a release of its own.
+# API_CALLS_LIMIT_EXCEEDED, ANALYTICS_EVENTS_LIMIT_EXCEEDED - 429 once the studio's plan is used up, written in capitals
+#                          by the server; read in the backend's code 2026-12-29.
+API_CALLS_LIMIT_EXCEEDED
+ANALYTICS_EVENTS_LIMIT_EXCEEDED
 leaderboard.not_found
 analytics.currency_not_found
 multiplayer.join_code_unavailable

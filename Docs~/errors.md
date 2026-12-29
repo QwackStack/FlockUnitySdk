@@ -303,6 +303,8 @@ A wallet `PurchaseAsync` carries one key for every attempt, so after an answer t
 | `RequestRateLimited` | `request.rate_limited` |
 | `RequestUnauthorized` | `request.unauthorized` |
 | `RequestValidationFailed` | `request.validation_failed` |
+| `AnalyticsEventsLimitExceeded` | `ANALYTICS_EVENTS_LIMIT_EXCEEDED` |
+| `ApiCallsLimitExceeded` | `API_CALLS_LIMIT_EXCEEDED` |
 | `ShopCurrencyNotHeld` | `shop.currency_not_held` |
 | `ShopCurrencyTemplateNotFound` | `shop.currency_template_not_found` |
 | `ShopIdempotencyKeyReused` | `shop.idempotency_key_reused` |

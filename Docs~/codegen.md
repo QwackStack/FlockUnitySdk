@@ -65,7 +65,7 @@ public static class ProgressSave
 ```
 
 The first read fetches all of the player's records and keeps them in memory, so later `Get...Async` calls (any template)
-answer from memory. Call `FlockClient.Instance.Player.ClearCache()` after a change made somewhere else, or when another
+answer from memory; a record not found there is asked for again while online. Call `FlockClient.Instance.Player.ClearCache()` after a change made somewhere else, or when another
 player signs in.
 
 `UpdateAsync` checks `PlayerDataId` (set by the matching `Get...Async`), turns the object back into the record's fields

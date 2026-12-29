@@ -101,7 +101,10 @@ template then refuses it (HTTP 422). To change a nested value, write the whole o
 A player's saves go out one at a time: each waits until the one before it is done or gives up, its retries included, so an
 awaited save can take longer while the server is failing. Offline nothing waits: a save, and any still waiting, is kept on the
 device at once and sent when the connection returns (with **Enable Offline Cache** on). One still waiting when the player signs
-out is not sent and throws `OperationCanceledException`. Online, one still waiting when the game quits is lost, so await the
+out is not sent and throws `OperationCanceledException`. With nobody signed in, an offline save throws a `FlockAuthException`
+instead of being kept, as it would belong to no player. A save waiting on the device stays there while the server refuses it
+unread (a wrong API URL, API key or Game Version, too many calls, or the studio's Flock plan used up), and later saves wait behind
+it; one sent straight away and refused throws, and is not kept. Online, one still waiting when the game quits is lost, so await the
 last save before quitting.
 
 ## Funds and achievements

@@ -29,6 +29,20 @@ namespace Flock.Tests
         // Runs the handler off Unity's sync-context so blocking for the result can't deadlock the test thread.
         private static T Run<T>(Func<Task<T>> action) => Task.Run(action).GetAwaiter().GetResult();
 
+        // A game with no signing key, or a studio whose plan is used up: the next try would be answered the same.
+        [TestCase("player.game_jwk_not_configured", 500, 1)]
+        [TestCase("API_CALLS_LIMIT_EXCEEDED", 429, 1)]
+        [TestCase("ANALYTICS_EVENTS_LIMIT_EXCEEDED", 429, 1)]
+        [TestCase(null, 500, 4)]
+        [TestCase("request.rate_limited", 429, 4)]
+        public void WhatOnlyTheStudioCanSettle_IsNotTriedAgain(string code, int status, int expected)
+        {
+            int calls = 0;
+            Assert.Throws<FlockNetworkException>(() => Run(() => NoDelayHandler(maxRetries: 3).ExecuteAsync<int>(
+                () => { calls++; throw new FlockNetworkException("refused", status) { Code = code }; }, CancellationToken.None, retryAmbiguousFailures: true)));
+            Assert.AreEqual(expected, calls);
+        }
+
         // Idempotent op: an ambiguous failure (no status — client timeout/dropped connection) retries to the cap.
         [Test]
         public void Idempotent_Retries_AmbiguousFailure()

@@ -252,6 +252,8 @@ namespace Flock.Http
             {
                 if (!FlockNetworkException.IsPermanentStatus(e.StatusCode) && hasCache)
                 {
+                    // A local player removed meanwhile gets no saved answer either.
+                    Client.RefuseIfEnded();
                     Client.Logger.LogDebug($"{context}: serving cached snapshot (couldn't reach server)");
                     return cached;
                 }

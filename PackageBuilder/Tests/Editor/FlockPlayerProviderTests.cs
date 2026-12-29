@@ -337,6 +337,66 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // A record made after the first read is found by the next one, and one that is there is still answered from memory.
+        [Test]
+        public void ARecordMissingFromTheKeptRows_IsAskedForAgain_AndOneThatIsThereIsNot()
+        {
+            FlockFakeTransport transport = WithRows(WalletRow);
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                Assert.IsNull(h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-progress")), "Control: not made yet.");
+                Assert.AreEqual(1, transport.CountTo("player_data?page="), "A record missing from a fresh answer is not asked for twice.");
+
+                transport.On("player_data?page=", FlockFakeTransport.Ok("{\"items\":[" + WalletRow + "," + ProgressRow + "],\"total\":2,\"page\":1,\"limit\":100}"));
+                PlayerData made = h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-progress"));
+
+                Assert.IsNotNull(made, "The server has it since.");
+                h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-progress"));
+                h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet"));
+                Assert.AreEqual(2, transport.CountTo("player_data?page="), "Records that are there are answered from memory.");
+            }
+        }
+
+        // Answered after its player left, the read would be laid over with the next player's queued saves: it is handed back, not kept.
+        [UnityTest]
+        public IEnumerator ARecordAskedForAgain_AnsweredAfterASignOut_LeavesTheKeptRows()
+        {
+            FlockFakeTransport transport = WithRows(WalletRow);
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                PlayerData kept = h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet"));
+                transport.GateNext("player_data?page=");
+                Task<PlayerData> missing = h.Client.Player.GetMyDataByTemplateAsync("tpl-progress");
+                h.Client.Authentication.Logout();
+                transport.ReleaseGate();
+                yield return FlockTestWait.UntilDone(missing);
+                h.LoginAs("player-a");
+                Assert.AreSame(kept, h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet")));
+            }
+        }
+
+        // Offline the kept rows are all there is: a missing record answers null as before, and the rows stay.
+        [Test]
+        public void ARecordMissingFromTheKeptRows_Offline_AnswersNull_AndKeepsTheRows()
+        {
+            FlockFakeTransport transport = WithRows(WalletRow);
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet"));
+                h.SetReachable(false);
+
+                Assert.IsNull(h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-progress")));
+                Assert.IsNotNull(h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet")));
+                Assert.AreEqual(1, transport.CountTo("player_data?page="));
+            }
+        }
+
         // A read cancelled before it was sent ends at once; it is never kept as the read on its way, so the next read asks the server.
         [Test]
         public void AReadCancelledBeforeItWasSent_IsNotKeptForTheNextRead()
