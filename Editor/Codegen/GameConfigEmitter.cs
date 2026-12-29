@@ -27,9 +27,10 @@ namespace Flock.Editor.Codegen
         // the lookup) when the enum actually exists; otherwise the config falls back to a plain-string name.
         public static EmitResult Emit(IList<GameConfigSchema> configs, string outputDir, bool achievementsGenerated)
         {
-            GeneratedFiles.ClearFolder(outputDir);
+            Directory.CreateDirectory(outputDir);
 
-            HashSet<string> used = new HashSet<string>();
+            // Each class is a file, and two names that differ only in case are one file on Windows and macOS.
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, string> classNamesById = new Dictionary<string, string>();
             int emitted = 0, skipped = 0;
             AchievementDetailInfo? achievementInfo = null;
@@ -55,8 +56,10 @@ namespace Flock.Editor.Codegen
                 emitted++;
             }
 
+#if !FLOCK_NO_CONFIG
             if (achievementInfo.HasValue)
                 File.WriteAllText(Path.Combine(outputDir, "FlockAchievementDetails.g.cs"), BuildLookupSource(achievementInfo.Value));
+#endif
 
             Debug.Log($"[Flock Codegen] GameConfigs: emitted {emitted}, skipped {skipped}.");
             return new EmitResult(emitted, classNamesById);

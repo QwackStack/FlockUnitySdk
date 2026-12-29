@@ -76,17 +76,18 @@ namespace Flock.Providers
             DeleteSnapshotCategory(SnapshotCategory);
         }
 
-        internal Task<List<GamePatchSchema>> GetAllAsync(CancellationToken cancellationToken = default)
+        internal async Task<List<GamePatchSchema>> GetAllAsync(CancellationToken cancellationToken = default)
         {
             if (_allPatchesFetched)
-                return Task.FromResult(new List<GamePatchSchema>(_patchesById.Values));
+                return new List<GamePatchSchema>(_patchesById.Values);
             if (_allPatchesFetchTask != null)
-                return _allPatchesFetchTask;
+                return await WaitForSharedReadAsync(_allPatchesFetchTask, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Never pin a task that already finished — see the same guard in FlockAssetProvider.GetAllAsync.
-            Task<List<GamePatchSchema>> fetch = FetchAllPatchesAsync(cancellationToken);
+            Task<List<GamePatchSchema>> fetch = FetchAllPatchesAsync(CancellationToken.None);
             _allPatchesFetchTask = fetch.IsCompleted ? null : fetch;
-            return fetch;
+            return await WaitForSharedReadAsync(fetch, cancellationToken);
         }
 
         private async Task<List<GamePatchSchema>> FetchAllPatchesAsync(CancellationToken cancellationToken)
@@ -244,7 +245,7 @@ namespace Flock.Providers
                 {
                     continue;
                 }
-                catch (FlockException failed) when (failed is FlockNetworkException && !FlockNetworkException.IsPermanentStatus(failed.StatusCode))
+                catch (FlockException failed) when (ASavedCopyMayStandIn(failed))
                 {
                     if (clears == _clears)
                         _playerReadsPausedUntil[configId] = DateTime.UtcNow + PlayerReadPauseAfterNoAnswer;

@@ -70,7 +70,6 @@ namespace Flock.Editor.Codegen
                 string rawProp = CodeGenNamingHelpers.ToPascalCase(field.FieldName);
                 string propName = CodeGenNamingHelpers.UnDuplicate(rawProp, usedPropertyNames);
                 string jsonName = CodeGenNamingHelpers.EscapeStringLiteral(field.FieldName);
-                string keyForComment = CodeGenNamingHelpers.SanitizeForLineComment(field.FieldName);
 
                 string csType;
                 string extraAttribute = null;
@@ -83,13 +82,6 @@ namespace Flock.Editor.Codegen
                 {
                     csType = ResolveType(field, parentClassName, propName, propertyAccessor,
                                          nestedClasses, usedClassNames, contextLogName, typeOverride);
-                }
-
-                if (csType == null)
-                {
-                    body.AppendLine($"        // Skipped '{keyForComment}': unable to resolve type '{CodeGenNamingHelpers.SanitizeForLineComment(field.Type)}'.");
-                    body.AppendLine();
-                    continue;
                 }
 
                 if (!string.IsNullOrEmpty(extraAttribute))
@@ -142,7 +134,6 @@ namespace Flock.Editor.Codegen
                 }
                 string elementType = ResolveType(element, parentClassName, propName + "Item", propertyAccessor,
                                                   nestedClasses, usedClassNames, contextLogName, typeOverride);
-                if (elementType == null) return null;
                 return $"List<{elementType}>";
             }
 
@@ -156,14 +147,15 @@ namespace Flock.Editor.Codegen
                 }
                 string valueType = ResolveType(valueSchema, parentClassName, propName + "Value", propertyAccessor,
                                                 nestedClasses, usedClassNames, contextLogName, typeOverride);
-                if (valueType == null) return null;
                 return $"Dictionary<string, {valueType}>";
             }
 
             string mapped = TypeMap.MapPrimitiveTypeString(field.Type);
             if (mapped == null)
             {
-                Debug.LogWarning($"[Flock Codegen] {contextLogName}: unknown type '{field.Type}' for field '{field.FieldName}'.");
+                // As raw JSON rather than left out: UpdateAsync sends the whole record, and a field left out would be lost.
+                Debug.LogWarning($"[Flock Codegen] {contextLogName}: unknown type '{field.Type}' for field '{field.FieldName}'; emitting JToken.");
+                return "JToken";
             }
             return mapped;
         }

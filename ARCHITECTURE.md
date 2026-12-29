@@ -114,7 +114,7 @@ Plain serializable DTOs mirroring backend wire shapes — auth, analytics, shop,
 - **FlockPlaytestPackageBuilder** — maintainer tooling (`BuildFromMenu`, called by the maintainers' project from **Qwacks Dev > Build Protokite Playtest Package** through `InternalsVisibleTo("FlockTestRun.Editor")`, or `-executeMethod ...BuildFromCommandLine -playtestOut <folder>`): stages the playtest's `Runtime`, `Editor` and `Samples` under `Assets/ProtokitePlaytest/` with GUIDs made from their paths and exports it; a Unity text asset naming another shipped file by GUID (the panel settings name their theme) is given that file's new GUID (`NewGuidsByOldGuid`, `WithNewGuids`), or the release would name a file it does not carry (measured, 1.63.0). Excluded from core's own `.unitypackage`.
 
 ## Editor/Codegen/
-Writes typed accessors to `Assets/Flock/Generated/`. Each sync replaces the files it generated and nothing else: `GeneratedFiles` is the one owner of what codegen may delete (a `.g.cs` with codegen's header, its `.meta`, and a folder that leaves empty).
+Writes typed accessors to `Assets/Flock/Generated/`. `FlockCodegenMenu.Emit` writes everything into `Temp/FlockCodegen` first; `GeneratedFiles.Publish` then copies the files whose text changed and deletes the generated ones no longer made, refusing before any change when a game's own file is in the way. `GeneratedFiles` is the one owner of what codegen may delete (a `.g.cs` with codegen's header, its `.meta`, and a folder that leaves empty), an earlier Generated Code Path included (`EarlierOutputs`, found by its manifest). What a provider left out of the package would be called for is not emitted (`#if` in the emitters, never in the generated files: the game's scripts do not see the package's defines).
 - **FlockCodegenMenu** / **FlockCodegenCli** — menu + headless CI entry points.
 - **SchemaFetcher** / **SchemaHasher** / **FlockSchemaSnapshot** — pull schemas + content-hash for drift detection.
 - **TypeMap** — backend→C# type mapping. · **CodeGenNamingHelpers** — safe identifier names.
@@ -474,7 +474,7 @@ script.
 
 ## Offline caching
 
-Reads are snapshotted to `persistentDataPath/Flock/snapshots/` and served when the server is unreachable (after one online session); the server is always fetched first, no TTLs. Settings on `FlockInitConfig` / the FlockConfig asset: `EnableOfflineCache` (default `true`; set `false` on WebGL) and `OfflineCacheDirectory`. Each provider's `ClearCache()` drops its in-memory and disk snapshots.
+Reads are snapshotted to `persistentDataPath/Flock/snapshots/` and served when the server is unreachable or its answer cannot be read (after one online session); the server is always fetched first, no TTLs. Settings on `FlockInitConfig` / the FlockConfig asset: `EnableOfflineCache` (default `true`; set `false` on WebGL) and `OfflineCacheDirectory`. Each provider's `ClearCache()` drops its in-memory and disk snapshots.
 
 | Data | Refreshes |
 |---|---|
@@ -484,11 +484,11 @@ Reads are snapshotted to `persistentDataPath/Flock/snapshots/` and served when t
 
 ## Codegen — type mapping & CI
 
-Primitive type mapping lives in `Editor/Codegen/TypeMap.cs` (`integer`→`int`, `string`→`string`, `datetime`/`date`/`timestamp`→`System.DateTime`, …). Composite types are walked structurally by `SchemaPropertyEmitter`: `object` → nested partial class, `list`/`array` → `List<T>`, `dict` → `Dictionary<string, T>`, resolved recursively.
+Primitive type mapping lives in `Editor/Codegen/TypeMap.cs` (`integer`→`long`, `float`→`double`, `string`→`string`, `datetime`/`date`/`timestamp`→`System.DateTime`, …). Composite types are walked structurally by `SchemaPropertyEmitter`: `object` → nested partial class, `list`/`array` → `List<T>`, `dict` → `Dictionary<string, T>`, resolved recursively. A type it does not know becomes a `JToken`, so a save sends the field back.
 
 Headless CI via `Flock.Editor.Codegen.FlockCodegenCli` (no editor UI):
 - **`Sync`** — regenerates the typed accessors from the backend schema, then exits.
-- **`Verify`** — writes nothing; exits non-zero when committed generated code is stale vs the backend. Catches a changed Game Version *and* field/type/tag edits within the same version (the manifest bakes a content hash that `Verify` re-fetches and compares). Use as a PR gate.
+- **`Verify`** — changes nothing in the project; exits non-zero when committed generated code is not what a sync writes now: it generates into `Temp/` and compares every file (`GeneratedFiles.DifferingFiles`; line endings and the time of the sync do not count). Catches a changed Game Version, field/type/tag edits within it, a hand edit and an SDK that writes other code. Use as a PR gate.
 
 ```bash
 Unity -batchmode -projectPath . -executeMethod Flock.Editor.Codegen.FlockCodegenCli.Sync   -logFile -

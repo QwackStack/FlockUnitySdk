@@ -12,3 +12,5 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Flock.Shop.UnityIap")]
 // The playtest, released at this exact version, sends the player's access token when it starts a session.
 [assembly: InternalsVisibleTo("Protokite.Playtest")]
+// Its setup checks save a Game Version with the ID it was resolved to, as Flock > Settings does.
+[assembly: InternalsVisibleTo("Protokite.Playtest.Editor")]

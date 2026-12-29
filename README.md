@@ -408,7 +408,7 @@ See the [Error handling guide](Docs~/errors.md) for the exception types, the sta
 
 ## Offline caching
 
-Reads are saved to disk and served when the server is unreachable, after at least one online session — the server is
+Reads are saved to disk and served when the server is unreachable or its answer cannot be read, after at least one online session — the server is
 always tried first, with no expiry times. Switch it with **Enable Offline Cache** (**Flock > Settings**, **Advanced
 Settings** tab, **Offline Cache** card; on by default, and on every platform until you untick it: untick it for a WebGL
 build — see [Platform notes](#platform-notes)); **Offline

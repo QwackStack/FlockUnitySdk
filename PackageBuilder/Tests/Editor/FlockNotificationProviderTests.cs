@@ -1647,5 +1647,61 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(0, h.Client.Notification.GetPendingSchedules().Count, "A's list no longer holds the cancelled reminder.");
             }
         }
+
+        [Test]
+        public void MarkAllRead_TheCountReadWithNoConnectionAfterwards_IsZero()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Ok("{\"result\":{\"count\":4}}"))
+                .On(FlockEndpoints.NotificationReadAll, FlockFakeTransport.Ok("{\"result\":{\"updated\":4}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                Assert.AreEqual(4, h.Run(() => h.Client.Notification.GetUnreadCountAsync()));
+                h.Run(() => h.Client.Notification.MarkAllReadAsync());
+                h.SetReachable(false);
+                Assert.AreEqual(0, h.Run(() => h.Client.Notification.GetUnreadCountAsync()));
+            }
+        }
+
+        // A hotel's sign-in page answers 200 with a web page: the server was not reached, so the saved copy is served as it is with no connection.
+        [Test]
+        public void ASignInPageOfTheNetwork_ServesTheSavedCopy()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Ok("{\"result\":{\"count\":4}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Notification.GetUnreadCountAsync());
+                transport.On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Ok("<html>Welcome to the hotel</html>"));
+                Assert.AreEqual(4, h.Run(() => h.Client.Notification.GetUnreadCountAsync()));
+
+                transport.On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Coded(403, "auth.forbidden"));
+                Assert.Catch<FlockException>(() => h.Run(() => h.Client.Notification.GetUnreadCountAsync()), "Control: the server's own refusal is not hidden");
+            }
+        }
+
+        [Test]
+        public void MarkAllRead_TheSummaryReadWithNoConnectionAfterwards_CountsNone()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationSummary, FlockFakeTransport.Ok("{\"result\":{\"unread_count\":4,\"items\":[]}}"))
+                .On(FlockEndpoints.NotificationReadAll, FlockFakeTransport.Ok("{\"result\":{\"updated\":4}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                Assert.AreEqual(4, h.Run(() => h.Client.Notification.GetSummaryAsync(3)).UnreadCount);
+                h.SetReachable(false);
+                Assert.AreEqual(4, h.Run(() => h.Client.Notification.GetSummaryAsync(3)).UnreadCount, "Control: served from the saved copy");
+                Assert.AreEqual(4, h.Run(() => h.Client.Notification.GetUnreadCountAsync()), "The summary's count is the latest known");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Notification.MarkAllReadAsync());
+                h.SetReachable(false);
+                Assert.AreEqual(0, h.Run(() => h.Client.Notification.GetSummaryAsync(3)).UnreadCount);
+            }
+        }
     }
 }

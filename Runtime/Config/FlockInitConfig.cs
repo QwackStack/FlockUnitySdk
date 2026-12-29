@@ -149,6 +149,12 @@ namespace Flock.Config
         /// <summary>The API URL as every request is built from it: surrounding spaces and trailing slashes removed.</summary>
         internal static string TrimApiUrl(string apiUrl) => apiUrl?.Trim().TrimEnd('/').TrimEnd();
 
+        /// <summary>False for an address no request can go to, such as "https://" alone.</summary>
+        internal static bool NamesAServer(string apiUrl)
+            => Uri.TryCreate(TrimApiUrl(apiUrl), UriKind.Absolute, out Uri address)
+               && (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps)
+               && !string.IsNullOrEmpty(address.Host);
+
         public Dictionary<string, string> GetBaseHeaders()
         {
             Dictionary<string, string> headers = new Dictionary<string, string>

@@ -98,6 +98,9 @@ namespace Flock.Providers
             int? askedFor = SignInToActFor;
             string playerId = Client.CurrentPlayerId;
 
+            string savedCount = PlayerScopedKey("unread_count");
+            bool answered = false;
+
             NotificationSummary summary = await FetchWithSnapshotAsync(
                 SnapshotCategory,
                 PlayerScopedKey($"summary_l{limit}"),
@@ -106,11 +109,17 @@ namespace Flock.Providers
                     GenericResponse<NotificationSummary> response = await FlockHttpClient.GetAsync<GenericResponse<NotificationSummary>>(
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationSummary}?limit={limit}", Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
+                    answered = true;
                     return response.Result;
                 },
                 "Fetch notification summary", cancellationToken, actsForSignIn: askedFor);
 
             RaiseNewNotifications(summary != null ? summary.Items : null, askedFor, playerId);
+            // One count is saved for every read: a saved summary may be older than it.
+            if (answered && askedFor == SignInToActFor)
+                WriteSnapshot(SnapshotCategory, savedCount, new UnreadCount { Count = summary.UnreadCount });
+            else if (!answered && TryReadSnapshot(SnapshotCategory, savedCount, out UnreadCount latest))
+                summary.UnreadCount = latest.Count;
             SetUnreadCount(summary.UnreadCount, askedFor);
             return summary;
         }
@@ -153,6 +162,9 @@ namespace Flock.Providers
                 return response.Result;
             }, "Mark all notifications read", cancellationToken, actsForSignIn: askedFor);
 
+            // The saved count too, or a read with no connection brings the old badge back.
+            if (askedFor == SignInToActFor)
+                WriteSnapshot(SnapshotCategory, PlayerScopedKey("unread_count"), new UnreadCount { Count = 0 });
             SetUnreadCount(0, askedFor);
             return result.Updated;
         }

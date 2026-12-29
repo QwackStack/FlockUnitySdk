@@ -9,6 +9,7 @@ using Flock.Models;
 using Flock.Tests.Support;
 using Newtonsoft.Json;
 using NUnit.Framework;
+using UnityEngine;
 using UnityEngine.TestTools;
 
 namespace Flock.Tests.Editor
@@ -394,6 +395,35 @@ namespace Flock.Tests.Editor
                 Assert.IsNull(h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-progress")));
                 Assert.IsNotNull(h.Run(() => h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet")));
                 Assert.AreEqual(1, transport.CountTo("player_data?page="));
+            }
+        }
+
+        // Two calls share one read: the first caller's cancel ends its own wait only.
+        [UnityTest]
+        public IEnumerator ASharedRead_GivenUpByOneCaller_StillAnswersTheOther([Values("data", "templates", "assets")] string kind)
+        {
+            FlockFakeTransport transport = WithRows(WalletRow);
+            transport.On("/v1/" + FlockEndpoints.Asset, FlockFakeTransport.Ok("{\"result\":[{\"id\":\"a\",\"name\":\"a\"}]}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            using (CancellationTokenSource first = new CancellationTokenSource())
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                transport.GateNext(kind == "assets" ? FlockEndpoints.Asset : kind == "data" ? "player_data?page=" : FlockEndpoints.PlayerTemplate);
+                Func<CancellationToken, Task> read = token => kind == "assets" ? h.Client.Asset.GetAllAsync(token)
+                    : kind == "data" ? (Task)h.Client.Player.GetMyDataByTemplateAsync("tpl-wallet", token) : h.Client.Player.GetTemplatesAsync(token);
+                Task givenUp = read(first.Token);
+                Task waiting = read(CancellationToken.None);
+                first.Cancel();
+                Assert.IsFalse(transport.LatestCancellationToken.IsCancellationRequested, "The shared read goes on");
+                float until = Time.realtimeSinceStartup + 5f;
+                while (!givenUp.IsCompleted && Time.realtimeSinceStartup < until)
+                    yield return null;
+                Assert.IsTrue(givenUp.IsCanceled, "The one that gave up stops waiting at once");
+                transport.ReleaseGate();
+                while (!waiting.IsCompleted && Time.realtimeSinceStartup < until)
+                    yield return null;
+                Assert.AreEqual(TaskStatus.RanToCompletion, waiting.Status, waiting.Exception?.ToString());
             }
         }
 

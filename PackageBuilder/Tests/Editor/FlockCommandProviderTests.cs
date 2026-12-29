@@ -1062,5 +1062,41 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual("gain_limit", LeaderboardRefusalReasons.GainLimit);
             }
         }
+
+        // Values no field describes are saved as the game's own JSON; a queue that cannot be read back loses every write in it.
+        [TestCase("[1,\"b\"]")]
+        [TestCase("[{\"id\":\"axe\"}]")]
+        [TestCase("{\"x\":1}")]
+        [TestCase("{\"home\":{\"x\":1}}")]
+        public void AQueuedWriteOfAnyJson_IsReadBackAfterARelaunch(string json)
+        {
+            string sharedDir = Path.Combine(Path.GetTempPath(), "flock_relaunch_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                FlockTestClient h1 = FlockTestClient.Create(new FlockFakeTransport(), config => config.OfflineCacheDirectory = sharedDir);
+                h1.LoginAs("player-a");
+                h1.SetReachable(false);
+                h1.Run(() => h1.Client.Commands.UpdatePlayerDataFieldAsync("pd-1", "bag", JToken.Parse(json)));
+                h1.Run(() => h1.Client.Commands.UpdatePlayerDataFieldAsync("pd-2", "score", 42));
+                FlockClient.Shutdown();
+
+                FlockFakeTransport transport2 = new FlockFakeTransport();
+                transport2.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Ok("{}"));
+                using (FlockTestClient h2 = FlockTestClient.Create(transport2, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h2.LoginAs("player-a");
+                    h2.SetReachable(true);
+                    h2.Run(() => h2.Client.Commands.FlushPendingWritesAsync());
+                    List<FlockHttpRequest> sent = transport2.AllTo(FlockEndpoints.CommandUpdatePlayerData);
+                    Assert.AreEqual(2, sent.Count, "Both saves waited through the relaunch");
+                    Assert.AreEqual(JToken.Parse(json).ToString(), JObject.Parse(sent[0].JsonBody)["value"].ToString());
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
+            }
+        }
     }
 }

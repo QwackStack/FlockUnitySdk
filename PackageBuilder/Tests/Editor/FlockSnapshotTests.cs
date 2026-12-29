@@ -327,7 +327,7 @@ namespace Flock.Tests.Editor
 
         // ---- SNAP-08 ----
         [Test]
-        public void MalformedSuccess_Throws_NoCacheFallback()
+        public void MalformedSuccess_ServesTheSavedCopy_AndThrowsWithoutOne()
         {
             FlockFakeTransport transport = new FlockFakeTransport();
             transport.On(Path, FlockFakeTransport.Ok("this is not json"));
@@ -335,10 +335,11 @@ namespace Flock.Tests.Editor
             {
                 h.SetReachable(true);
                 FlockTestSnapshotProvider p = Provider(h);
+                Assert.Catch<FlockSerializationException>(() => h.Run(() => p.FetchAsync(Cat, Key, Path)), "Nothing saved to serve");
                 p.Seed(Cat, Key, Probe("cached"));
 
-                // A live-but-malformed 2xx is a serialization failure (non-retryable) and must NOT serve the cache.
-                Assert.Catch<FlockException>(() => h.Run(() => p.FetchAsync(Cat, Key, Path)));
+                // Not the server's answer: a sign-in page of the player's network, say.
+                Assert.AreEqual("cached", h.Run(() => p.FetchAsync(Cat, Key, Path)).Value);
                 Assert.IsTrue(p.TryReadCached(Cat, Key, out SnapshotProbe cached));
                 Assert.AreEqual("cached", cached.Value, "Malformed success must not overwrite the cache.");
             }

@@ -181,6 +181,12 @@ namespace Flock
             {
                 FlockClient client = new FlockClient(initConfig, logger);
 
+                if (!FlockInitConfig.NamesAServer(client._initConfig.ApiUrl))
+                    throw new FlockValidationException($"The API URL '{client._initConfig.ApiUrl}' names no server, so Flock cannot start")
+                    {
+                        Hint = "Set the API URL to the whole address, such as https://api-flock.qwacks.com, in Flock > Settings or in the FlockInitConfig the game makes."
+                    };
+
                 if (string.IsNullOrEmpty(client._initConfig.GameVersionId))
                     throw new FlockValidationException("The Game Version is not resolved, so Flock cannot start")
                 {

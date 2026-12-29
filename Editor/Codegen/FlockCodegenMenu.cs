@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using UnityEditor;
@@ -46,7 +47,7 @@ namespace Flock.Editor.Codegen
 
             try
             {
-                CodegenResult result = await RunCodegenAsync(config, generatedRoot);
+                CodegenResult result = await RunCodegenAsync(config, generatedRoot, "Assets");
                 Debug.Log(
                     "[Flock Codegen] Sync complete\n" +
                     $"  GameVersionId:    {result.Snapshot.GameVersionId}\n" +
@@ -67,7 +68,8 @@ namespace Flock.Editor.Codegen
 
         // Shared fetch + emit core used by the editor button and the CI entry points.
         // SchemaFetcher throws on fetch failure, so a failed sync never reaches the emitters.
-        internal static async Task<CodegenResult> RunCodegenAsync(FlockConfigAsset config, string generatedRoot)
+        // What an earlier sync wrote elsewhere under searchedFolder goes.
+        internal static async Task<CodegenResult> RunCodegenAsync(FlockConfigAsset config, string generatedRoot, string searchedFolder)
         {
             FlockSchemaSnapshot snapshot = await SchemaFetcher.FetchAsync(config);
 
@@ -77,27 +79,12 @@ namespace Flock.Editor.Codegen
                 $"  GameConfigs:     {snapshot.GameConfigs.Count}\n" +
                 $"  Shops:           {snapshot.Shops.Count}");
 
-            if (!Directory.Exists(generatedRoot))
-                Directory.CreateDirectory(generatedRoot);
-
-            PlayerTemplateEmitter.EmitResult templateResult = PlayerTemplateEmitter.Emit(
-                snapshot.PlayerTemplates, Path.Combine(generatedRoot, TemplatesSubdir));
-            // PlayerAccessorEmitter must run after PlayerTemplateEmitter wipes the dir.
-            int playerAccessors = PlayerAccessorEmitter.Emit(
-                snapshot.PlayerTemplates, templateResult.ClassNamesById, Path.Combine(generatedRoot, TemplatesSubdir));
-            int commandAccessors = CommandAccessorEmitter.Emit(
-                snapshot.PlayerTemplates, templateResult.ClassNamesById, Path.Combine(generatedRoot, CommandsSubdir));
-            // Achievements first: the FlockAchievementId enum it generates is referenced by the
-            // achievement-tagged game config's typed name field, so it must exist before configs emit.
-            int achievements = AchievementEmitter.Emit(
-                snapshot.PlayerTemplates, Path.Combine(generatedRoot, AchievementsSubdir));
-            GameConfigEmitter.EmitResult configResult = GameConfigEmitter.Emit(
-                snapshot.GameConfigs, Path.Combine(generatedRoot, ConfigsSubdir), achievements > 0);
-            int configAccessors = ConfigAccessorEmitter.Emit(
-                snapshot.GameConfigs, configResult.ClassNamesById, Path.Combine(generatedRoot, ConfigsSubdir));
-            ShopEmitter.Emit(
-                snapshot.Shops, snapshot.PlayerTemplates, Path.Combine(generatedRoot, ShopsSubdir));
-            ManifestEmitter.Emit(snapshot, generatedRoot, achievements);
+            string fresh = Path.Combine("Temp", "FlockCodegen");
+            CodegenResult result = Emit(snapshot, fresh);
+            // Found first: the new folder may hold an earlier one, whose manifest goes with the publish.
+            List<string> earlierOutputs = GeneratedFiles.EarlierOutputs(searchedFolder, generatedRoot);
+            GeneratedFiles.Publish(fresh, generatedRoot);
+            RemoveEarlierOutputs(earlierOutputs, generatedRoot);
 
             // Skip the import in batch mode: the files are already on disk for CI to commit, and a
             // script-recompile domain reload here could preempt the editor exit and hang the run.
@@ -107,6 +94,56 @@ namespace Flock.Editor.Codegen
                 // Catalog runs post-refresh so its folder is imported; it's an editor-only browse aid, so CI skips it.
                 CatalogEmitter.Emit(snapshot, config.gameVersion, generatedRoot);
             }
+            return result;
+        }
+
+        // The Generated Code Path was changed since the last sync: the old folder's types would clash with the new ones.
+        internal static void RemoveEarlierOutputs(List<string> earlierOutputs, string generatedRoot)
+        {
+            foreach (string earlier in earlierOutputs)
+            {
+                // One folder can hold the other, and only the earlier sync's files go.
+                int removed = CleanGeneratedFolder(earlier, generatedRoot);
+                Debug.Log($"[Flock Codegen] Removed {removed} generated file(s) from {earlier}, where an earlier sync wrote them.");
+            }
+        }
+
+        /// <summary>Writes everything a sync makes into <paramref name="generatedRoot"/>, emptied first: a folder of codegen's own, never the project's.</summary>
+        internal static CodegenResult Emit(FlockSchemaSnapshot snapshot, string generatedRoot)
+        {
+            if (Directory.Exists(generatedRoot))
+                Directory.Delete(generatedRoot, true);
+            Directory.CreateDirectory(generatedRoot);
+
+            PlayerTemplateEmitter.EmitResult templateResult = PlayerTemplateEmitter.Emit(
+                snapshot.PlayerTemplates, Path.Combine(generatedRoot, TemplatesSubdir));
+            int playerAccessors = 0;
+            int commandAccessors = 0;
+            int configAccessors = 0;
+            // A provider left out of this package has no type for its generated code to call.
+#if !FLOCK_NO_PLAYER
+            playerAccessors = PlayerAccessorEmitter.Emit(
+                snapshot.PlayerTemplates, templateResult.ClassNamesById, Path.Combine(generatedRoot, TemplatesSubdir));
+#endif
+#if !FLOCK_NO_COMMANDS
+            commandAccessors = CommandAccessorEmitter.Emit(
+                snapshot.PlayerTemplates, templateResult.ClassNamesById, Path.Combine(generatedRoot, CommandsSubdir));
+#endif
+            // Achievements first: the FlockAchievementId enum it generates is referenced by the
+            // achievement-tagged game config's typed name field, so it must exist before configs emit.
+            int achievements = AchievementEmitter.Emit(
+                snapshot.PlayerTemplates, Path.Combine(generatedRoot, AchievementsSubdir));
+            GameConfigEmitter.EmitResult configResult = GameConfigEmitter.Emit(
+                snapshot.GameConfigs, Path.Combine(generatedRoot, ConfigsSubdir), achievements > 0);
+#if !FLOCK_NO_CONFIG
+            configAccessors = ConfigAccessorEmitter.Emit(
+                snapshot.GameConfigs, configResult.ClassNamesById, Path.Combine(generatedRoot, ConfigsSubdir));
+#endif
+#if !FLOCK_NO_SHOP
+            ShopEmitter.Emit(
+                snapshot.Shops, snapshot.PlayerTemplates, Path.Combine(generatedRoot, ShopsSubdir));
+#endif
+            ManifestEmitter.Emit(snapshot, generatedRoot, achievements);
             return new CodegenResult(snapshot, templateResult.Count, playerAccessors, commandAccessors, configResult.Count, configAccessors, achievements);
         }
 
@@ -169,9 +206,9 @@ namespace Flock.Editor.Codegen
         }
 
         /// <summary>Deletes what codegen wrote under the folder, and the folders that leaves empty; a game's own files there stay. Returns how many generated files went.</summary>
-        internal static int CleanGeneratedFolder(string generatedFolder)
+        internal static int CleanGeneratedFolder(string generatedFolder, string exceptUnder = null)
         {
-            int removed = CatalogEmitter.DeleteCatalog(generatedFolder) + GeneratedFiles.DeleteUnder(generatedFolder);
+            int removed = CatalogEmitter.DeleteCatalog(generatedFolder) + GeneratedFiles.DeleteUnder(generatedFolder, exceptUnder);
             if (removed > 0)
                 GeneratedFiles.DeleteFolderIfEmpty(generatedFolder);
             return removed;
@@ -181,7 +218,7 @@ namespace Flock.Editor.Codegen
         {
             resolved = null;
             string raw = string.IsNullOrWhiteSpace(configured) ? DefaultGeneratedPath : configured.Trim();
-            string normalized = raw.Replace('\\', '/').TrimEnd('/');
+            string normalized = string.Join("/", raw.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries));
 
             if (!normalized.Equals("Assets", StringComparison.OrdinalIgnoreCase) &&
                 !normalized.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))

@@ -132,17 +132,18 @@ namespace Flock.Providers
             }, "Fetch player data list", cancellationToken);
         }
 
-        internal Task<List<PlayerTemplateSchema>> GetTemplatesAsync(CancellationToken cancellationToken = default)
+        internal async Task<List<PlayerTemplateSchema>> GetTemplatesAsync(CancellationToken cancellationToken = default)
         {
             if (_allTemplatesFetched)
-                return Task.FromResult(new List<PlayerTemplateSchema>(_templatesById.Values));
+                return new List<PlayerTemplateSchema>(_templatesById.Values);
             if (_allTemplatesFetchTask != null)
-                return _allTemplatesFetchTask;
+                return await WaitForSharedReadAsync(_allTemplatesFetchTask, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Never pin a task that already finished — see the same guard in FlockAssetProvider.GetAllAsync.
-            Task<List<PlayerTemplateSchema>> fetch = FetchAllTemplatesAsync(cancellationToken);
+            Task<List<PlayerTemplateSchema>> fetch = FetchAllTemplatesAsync(CancellationToken.None);
             _allTemplatesFetchTask = fetch.IsCompleted ? null : fetch;
-            return fetch;
+            return await WaitForSharedReadAsync(fetch, cancellationToken);
         }
 
         private async Task<List<PlayerTemplateSchema>> FetchAllTemplatesAsync(CancellationToken cancellationToken)
@@ -268,16 +269,17 @@ namespace Flock.Providers
             return FlockWallet.From(wallet);
         }
 
-        private Task<Dictionary<string, PlayerData>> FetchByTemplateAsync(string playerId, CancellationToken cancellationToken)
+        private async Task<Dictionary<string, PlayerData>> FetchByTemplateAsync(string playerId, CancellationToken cancellationToken)
         {
             if (_playerDataFetchTasks.TryGetValue(playerId, out Task<Dictionary<string, PlayerData>> inFlight))
-                return inFlight;
+                return await WaitForSharedReadAsync(inFlight, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Task<Dictionary<string, PlayerData>> task = FetchAndCacheAsync(playerId, cancellationToken);
-            // Never keep a read that already ended (a token already cancelled ends it at once): its own clean-up ran before it was kept.
+            Task<Dictionary<string, PlayerData>> task = FetchAndCacheAsync(playerId, CancellationToken.None);
+            // Never keep a read that already ended: its own clean-up ran before it was kept.
             if (!task.IsCompleted)
                 _playerDataFetchTasks[playerId] = task;
-            return task;
+            return await WaitForSharedReadAsync(task, cancellationToken);
         }
 
         private async Task<Dictionary<string, PlayerData>> FetchAndCacheAsync(string playerId, CancellationToken cancellationToken)

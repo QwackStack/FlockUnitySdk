@@ -36,18 +36,19 @@ namespace Flock.Providers
 
         public string CacheDirectory => _cache.Directory;
 
-        public Task<List<AssetSchema>> GetAllAsync(CancellationToken cancellationToken = default)
+        public async Task<List<AssetSchema>> GetAllAsync(CancellationToken cancellationToken = default)
         {
             if (_allAssetsFetched)
-                return Task.FromResult(new List<AssetSchema>(_assetsById.Values));
+                return new List<AssetSchema>(_assetsById.Values);
             if (_allAssetsFetchTask != null)
-                return _allAssetsFetchTask;
+                return await WaitForSharedReadAsync(_allAssetsFetchTask, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // The offline branch returns before its first await, so its finally already nulled this field -
             // pinning a completed task here would serve that one result forever.
-            Task<List<AssetSchema>> fetch = FetchAllAssetsAsync(cancellationToken);
+            Task<List<AssetSchema>> fetch = FetchAllAssetsAsync(CancellationToken.None);
             _allAssetsFetchTask = fetch.IsCompleted ? null : fetch;
-            return fetch;
+            return await WaitForSharedReadAsync(fetch, cancellationToken);
         }
 
         private async Task<List<AssetSchema>> FetchAllAssetsAsync(CancellationToken cancellationToken)
@@ -77,9 +78,9 @@ namespace Flock.Providers
                     PersistIndex();
                     return new List<AssetSchema>(_assetsById.Values);
                 }
-                catch (FlockNetworkException e)
+                catch (FlockException e)
                 {
-                    if (!FlockNetworkException.IsPermanentStatus(e.StatusCode) && TryLoadDiskIndex())
+                    if (ASavedCopyMayStandIn(e) && TryLoadDiskIndex())
                     {
                         Client.Logger.LogWarning("Fetch assets: serving cached snapshot (network unavailable)");
                         return new List<AssetSchema>(_assetsById.Values);
@@ -110,9 +111,9 @@ namespace Flock.Providers
                 RememberRecord(asset);
                 return asset;
             }
-            catch (FlockNetworkException e)
+            catch (FlockException e)
             {
-                if (!FlockNetworkException.IsPermanentStatus(e.StatusCode)
+                if (ASavedCopyMayStandIn(e)
                     && TryLoadDiskIndex()
                     && _assetsById.TryGetValue(assetId, out AssetSchema fallback))
                 {

@@ -28,8 +28,27 @@ namespace Flock.Config
             "automatically in Flock > Settings when you change your credentials or version.")]
         public string gameVersionId;
 
+        // What the ID above was resolved from. Read only while the ID is still that one, so a script that sets both fields is never contradicted.
+        [SerializeField, HideInInspector] private string resolvedGameVersion;
+        [SerializeField, HideInInspector] private string resolvedGameVersionId;
+
+        /// <summary>Saves the ID with the Game Version name it was resolved from.</summary>
+        internal void SetResolvedGameVersion(string name, string id)
+        {
+            gameVersionId = id;
+            resolvedGameVersion = name;
+            resolvedGameVersionId = id;
+        }
+
+        /// <summary>True when the saved ID is noted as the one <paramref name="name"/> resolved to; false for an ID an older SDK saved.</summary>
+        internal bool RemembersWhatItsIdIsFor(string name) => gameVersionId == resolvedGameVersionId && name == resolvedGameVersion;
+
+        /// <summary>The Game Version name the ID was resolved from when Game Version has been changed since; null while they belong together, or when an older SDK saved the ID.</summary>
+        internal string RenamedSinceResolved()
+            => !string.IsNullOrEmpty(gameVersionId) && gameVersionId == resolvedGameVersionId && gameVersion != resolvedGameVersion ? resolvedGameVersion : null;
+
         [Header("Codegen")]
-        [Tooltip("Project-relative folder where the Codegen tab's Sync Schemas writes generated .cs files (and Delete Generated Code wipes). Must start with 'Assets/'. Created automatically if missing. Treat this folder as Flock-owned — files in it will be deleted on regen/clean.")]
+        [Tooltip("Project-relative folder where the Codegen tab's Sync Schemas writes generated .cs files (and Delete Generated Code wipes). Must start with 'Assets/'. Created automatically if missing. Sync and Delete Generated Code change only the files Flock generated; your own files there are kept.")]
         public string generatedCodePath = "Assets/Flock/Generated";
 
         [Header("Optional Settings")]
@@ -204,6 +223,7 @@ namespace Flock.Config
 
 #if UNITY_EDITOR && !FLOCK_NO_SCHEMA
         [System.NonSerialized] private string _lastSeenGameVersion;
+        [System.NonSerialized] private string _lastSeenGameVersionId;
         [System.NonSerialized] private bool _versionTracked;
 
         private void OnValidate()
@@ -211,6 +231,7 @@ namespace Flock.Config
             if (!_versionTracked)
             {
                 _lastSeenGameVersion = gameVersion;
+                _lastSeenGameVersionId = gameVersionId;
                 _versionTracked = true;
                 return;
             }
@@ -220,8 +241,12 @@ namespace Flock.Config
                 Debug.LogWarning(
                     $"[Flock Config] gameVersion changed ('{_lastSeenGameVersion}' → '{gameVersion}'). " +
                     "Re-sync from the Codegen tab in Flock > Settings.");
+                // Saved by an SDK that did not keep the name: it was resolved from the one just replaced, unless both were changed together.
+                if (!string.IsNullOrEmpty(gameVersionId) && gameVersionId != resolvedGameVersionId && gameVersionId == _lastSeenGameVersionId)
+                    SetResolvedGameVersion(_lastSeenGameVersion, gameVersionId);
                 _lastSeenGameVersion = gameVersion;
             }
+            _lastSeenGameVersionId = gameVersionId;
         }
 #endif
 
@@ -243,6 +268,12 @@ namespace Flock.Config
             if (string.IsNullOrEmpty(apiUrl))
             {
                 errorMessage = "API URL is required";
+                return false;
+            }
+
+            if (!FlockInitConfig.NamesAServer(apiUrl))
+            {
+                errorMessage = $"API URL '{apiUrl}' names no server; use the whole address, such as https://api-flock.qwacks.com";
                 return false;
             }
 

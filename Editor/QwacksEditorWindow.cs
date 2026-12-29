@@ -451,6 +451,11 @@ namespace Flock.Editor
                         "Baked from your Game Version at edit time. Runtime init uses this directly — no server call."),
                     config.gameVersionId);
 
+            if (config.RenamedSinceResolved() is string resolvedFrom)
+                EditorGUILayout.HelpBox(
+                    $"This ID is still the one of '{resolvedFrom}'. Resolve the Game Version while online, or the game plays on the old version.",
+                    MessageType.Warning);
+
             // Only at Layout and before the button and status it changes, so the repaint draws what was laid out.
             if (Event.current.type == EventType.Layout)
                 MaybeAutoResolveVersion();
@@ -482,17 +487,20 @@ namespace Flock.Editor
                 string.IsNullOrWhiteSpace(config.gameVersion))
                 return;
 
-            string key = $"{config.apiUrl}|{config.apiKey}|{config.gameId}|{config.gameVersion}";
-            if (key == _lastResolvedKey) return;
+            if (VersionResolveKey() == _lastResolvedKey) return;
 
-            _lastResolvedKey = key;
             RunVersionResolve();
         }
+
+        private string VersionResolveKey() => $"{config.apiUrl}|{config.apiKey}|{config.gameId}|{config.gameVersion}";
 
         private async void RunVersionResolve()
         {
             if (_resolvingVersion || config == null) return;
             _resolvingVersion = true;
+            // Taken before the wait, so credentials or a version changed meanwhile are resolved next.
+            string asked = VersionResolveKey();
+            _lastResolvedKey = asked;
             _versionResolveStatus = "Resolving Game Version…";
             _versionResolveOk = false;
             Repaint();
@@ -505,12 +513,10 @@ namespace Flock.Editor
             _versionResolveStatus = result.Success
                 ? $"Resolved: {result.GameVersionId}"
                 : result.Error;
-            // Keep the key in sync so a successful resolve doesn't immediately re-fire.
-            _lastResolvedKey = $"{config.apiUrl}|{config.apiKey}|{config.gameId}|{config.gameVersion}";
 
             // A successful resolve hit the same by-name endpoint the Connection check uses, so record it
             // as a verified connection — the Setup row turns green without a separate manual click.
-            if (result.Success)
+            if (result.Success && asked == VersionResolveKey())
                 StoreConnectionResult(CredHash(config), true, $"Connection OK — Game Version '{config.gameVersion}' resolved.");
 
             Repaint();
@@ -670,7 +676,11 @@ namespace Flock.Editor
 
             string syncedGameVersionId = FlockCodeGenValidator.GetGeneratedGameVersionId();
 
-            if (syncedGameVersionId == null)
+            if (syncedGameVersionId != null && config != null && config.RenamedSinceResolved() is string resolvedFrom)
+                EditorGUILayout.HelpBox(
+                    $"Generated code was synced for '{resolvedFrom}', but Game Version is now '{config.gameVersion}'. Resolve it on the Configuration tab, then sync again.",
+                    MessageType.Warning);
+            else if (syncedGameVersionId == null)
                 EditorGUILayout.HelpBox(
                     "Codegen has never run in this project. Typed accessors for the schemas you author in the " +
                     "dashboard (templates, configs, shops, achievements) do not exist until you Sync — calling one " +

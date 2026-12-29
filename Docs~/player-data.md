@@ -127,7 +127,7 @@ public static class Rewards
     {
         try
         {
-            // The generated FlockFundId names your shop currencies; the string form is AddGameFundsAsync("Gold", 500).
+            // The generated FlockFundId names your shop and wallet currencies; the string form is AddGameFundsAsync("Gold", 500).
             await FlockClient.Instance.Commands.AddGameFundsAsync(FlockFundId.Gold, 500);
         }
         catch (FlockException ex) when (ex.OutcomeUnknown)

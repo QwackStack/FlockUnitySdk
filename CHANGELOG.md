@@ -37,6 +37,22 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A consume, a currency grant or a store redemption that got no answer names its own fix.** It could suggest making the call again, which
   could use a second item or add the currency twice. A consume now says to read the inventory first, a grant to read the wallet first,
   and a redemption to send the same receipt again.
+- **Generated whole numbers are `long` and generated decimals are `double`.** They were `int` and `float`, so a value the server keeps
+  could be too large to read, and a decimal lost digits each time a record was saved. **What you need to do:** run **Sync Schemas**, then fix
+  the lines that no longer compile: declare the variable as `long` or `double` (`long lives = gameplay.MaxLives;`), or convert it
+  where your code needs the smaller type (`(int)gameplay.MaxLives`, `(float)gameplay.SpawnRate`).
+- **A field of a type Sync does not know is generated as a `JToken`**, with a warning. It was left out, so saving the record through
+  `UpdateAsync` lost it.
+- **Sync writes only the generated scripts that changed** (the content catalog is made again each time), and stops with nothing
+  changed when a file of your own is in the way or when the Game Version has no templates, configs or shops. It also removes what an
+  earlier sync wrote in any other folder under `Assets`, such as the one before you changed Generated Code Path. **What you need to
+  do:** nothing, unless you keep a second generated copy on purpose: put a backup in a folder whose name ends with `~`.
+- **`FlockCodegenCli.Verify` compares the generated files themselves**, so a file edited by hand, a missing one and one from an older SDK
+  count as drift. **What you need to do:** if a build server runs it, sync and commit once after this update.
+- **A build stops when Game Version was renamed and its ID is still the old one's**, with **Fail build if Game Version unresolved** on.
+  The game would have played on the old version.
+- **Starting Flock with an API URL that names no server** ("https://" alone) throws a `FlockValidationException` that says so. Every
+  call failed later instead.
 - **A login or registration you cancel ends with an `OperationCanceledException`** instead of a `FlockAuthException`. **What you need to do:** if you cancel a sign-in, catch `OperationCanceledException` too.
 - The warning for a player who is already registered says that nobody was signed in, and which login call to make.
 - The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
@@ -51,6 +67,23 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   purchase is delivered through `PurchaseCompleted` as usual.
 - **`PurchaseAsync` could wait forever** when the store answered with a purchase already sent in the same launch, or refused a
   product it does not have. It now ends with the delivery, or with the store's reason.
+- **Code generated for a package without a provider did not compile.** Sync now leaves out what calls a missing provider, so
+  `FLOCK_NO_PLAYER` is no longer needed in your project's scripting defines.
+- **A template field with no fields of its own could be lost on save.** A property generated as `JObject`, `List<object>` or
+  `Dictionary<string, object>` was sent as null by `UpdateAsync`; its value is now sent back as it is.
+- **A Game Version changed while it was being resolved could get the old version's ID.** Nothing is saved now, and **Flock > Settings** asks
+  you to resolve again.
+- Two templates or configs whose names differ only in letter case no longer replace each other's generated file on Windows and macOS.
+- `FlockFundId` also lists the currencies in the wallet template that no shop sells for, after the shops' own, so a value your
+  game saved keeps its meaning.
+- A template or config saved in the server's oldest format no longer makes Sync, or a read of it, fail.
+- **Cancelling one call no longer ends another's.** Calls that asked for the same assets, configs, templates or player records shared the
+  first one's cancellation.
+- **An answer the SDK cannot read, such as a network's sign-in page, no longer hides saved data.** The read is answered with the saved copy,
+  as with no connection.
+- After `MarkAllReadAsync`, an unread count or summary read with no connection counts 0. It was the count from before.
+- **An offline save of a list or an object through `UpdatePlayerDataFieldAsync` could lose every save waiting on the device** at the next
+  launch: the waiting saves could not be read back.
 - **On WebGL a call could wait forever**: a second call refused while the sign-in was being renewed, and a download that waited for its
   turn behind others.
 - **Renewing one player's sign-in could replace or delete another's.** When another run of the game had saved another player's

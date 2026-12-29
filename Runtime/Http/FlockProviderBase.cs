@@ -248,9 +248,9 @@ namespace Flock.Http
                 store.Write(scope, key, result);
                 return result;
             }
-            catch (FlockNetworkException e)
+            catch (FlockException e)
             {
-                if (!FlockNetworkException.IsPermanentStatus(e.StatusCode) && hasCache)
+                if (hasCache && ASavedCopyMayStandIn(e))
                 {
                     // A local player removed meanwhile gets no saved answer either.
                     Client.RefuseIfEnded();
@@ -259,6 +259,26 @@ namespace Flock.Http
                 }
                 throw;
             }
+        }
+
+        /// <summary>True when the server gave no answer of its own, a sign-in page of the player's network included, rather than refusing.</summary>
+        private protected static bool ASavedCopyMayStandIn(FlockException failure)
+            => failure is FlockSerializationException || (failure is FlockNetworkException e && !FlockNetworkException.IsPermanentStatus(e.StatusCode));
+
+        /// <summary>Waits for a read several callers share. One that gives up only stops waiting: the read goes on for the others, so it is sent with no caller's token.</summary>
+        private protected static async Task<T> WaitForSharedReadAsync<T>(Task<T> read, CancellationToken cancellationToken)
+        {
+            if (await FlockWaiting.FinishedBeforeGivenUpAsync(read, cancellationToken))
+                return await read;
+            IgnoreItsFailure(read);
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        // Nobody may be left to hear it, and an unheard failure is reported as a crash of the game's.
+        private static async void IgnoreItsFailure(Task read)
+        {
+            try { await read; }
+            catch (Exception) { }
         }
 
         protected bool IsServerReachable()
