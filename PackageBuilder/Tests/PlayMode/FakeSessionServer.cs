@@ -35,6 +35,8 @@ namespace Flock.Tests.PlayMode
         internal const string JoinById = "join-by-id";
         internal const string Update = "update";
         internal const string Kick = "kick";
+        internal const string FindReplacements = "find-replacements";
+        internal const string StopReplacements = "stop-replacements";
         internal const string NewCode = "new-code";
         internal const string Other = "other";
 
@@ -43,6 +45,7 @@ namespace Flock.Tests.PlayMode
         {
             public string PlayerId;
             public string Status = "joined";
+            public int? Team;
             public JObject Connection = new JObject();
             public int ConnectionEpoch;
         }
@@ -66,6 +69,9 @@ namespace Flock.Tests.PlayMode
             public string Mode;
             public string Map;
             public string MatchId;
+            // How many players its queue matches, and its newest search for replacements.
+            public int MatchPlayers;
+            public JObject Replacements;
             public readonly List<Seat> Seats = new List<Seat>();
             public bool Live => Status != "ended";
             public IEnumerable<string> Seated => Seats.Where(seat => seat.Status == "joined").Select(seat => seat.PlayerId);
@@ -200,6 +206,7 @@ namespace Flock.Tests.PlayMode
                     MaxPlayers = Math.Max(8, playerIds.Count),
                     GameVersion = gameVersion,
                     MatchId = "01MATCH" + _nextId.ToString("D19"),
+                    MatchPlayers = playerIds.Count,
                 };
                 foreach (string playerId in playerIds)
                     session.Seats.Add(new Seat { PlayerId = playerId });
@@ -337,6 +344,8 @@ namespace Flock.Tests.PlayMode
                 return JoinById;
             if (path.EndsWith("/kick", StringComparison.Ordinal))
                 return Kick;
+            if (path.EndsWith("/backfill", StringComparison.Ordinal))
+                return method == "DELETE" ? StopReplacements : FindReplacements;
             if (path.EndsWith("/join-code", StringComparison.Ordinal))
                 return NewCode;
             if (method == "PATCH")
@@ -553,7 +562,7 @@ namespace Flock.Tests.PlayMode
                 {
                     int? size = body?["max_players"]?.Value<int>();
                     if (size < session.Seated.Count())
-                        return Refused(400, "multiplayer.max_players_below_seated");
+                        return Refused(409, "multiplayer.max_players_below_seated");
                     if (size.HasValue)
                         session.MaxPlayers = size.Value;
                     TakeSettings(session, body);
@@ -569,6 +578,24 @@ namespace Flock.Tests.PlayMode
                     Kicks(session, removed);
                     return Answer(Describe(session, player, true));
                 }
+                case FindReplacements:
+                {
+                    if (!session.Joinable)
+                        return Refused(409, "multiplayer.session_closed");
+                    if (session.MatchId == null)
+                        return Refused(409, "multiplayer.backfill_unavailable");
+                    if ((string)session.Replacements?["status"] == "open")
+                        return Answer(Describe(session, player, true));
+                    if (session.Seated.Count() >= session.MatchPlayers)
+                        return Refused(409, "multiplayer.no_open_seats");
+                    session.Replacements = new JObject { ["status"] = "open", ["seats_filled"] = 0, ["expires_at"] = "2026-10-07T17:40:34.921920Z" };
+                    return Answer(Describe(session, player, true));
+                }
+                case StopReplacements:
+                    if ((string)session.Replacements?["status"] != "open")
+                        return Refused(404, "multiplayer.backfill_not_found");
+                    session.Replacements["status"] = "cancelled";
+                    return Answer(Describe(session, player, true));
                 case NewCode:
                     session.Code = "N" + (++_nextId + 10000).ToString("D5");
                     return Answer(Describe(session, player, true));
@@ -628,6 +655,28 @@ namespace Flock.Tests.PlayMode
         private IEnumerable<Session> Joinables(string mode, string map, string version)
             => _sessions.Where(each => each.Live && each.Visibility == "public" && each.Joinable && each.Seated.Count() < each.MaxPlayers
                 && (mode == null || each.Mode == mode) && (map == null || each.Map == map) && (!each.SameVersionOnly || each.GameVersion == version)).ToList();
+
+        // The matchmaking engine seating a searching player on a team; the search fills with the last free seat.
+        internal void SeatsReplacement(Session session, string playerId, int team)
+        {
+            lock (_lock)
+            {
+                Joins(session, playerId);
+                session.Seats.First(seat => seat.PlayerId == playerId).Team = team;
+                session.Replacements["seats_filled"] = (int)session.Replacements["seats_filled"] + 1;
+                if (session.Seated.Count() >= session.MatchPlayers)
+                    session.Replacements["status"] = "filled";
+            }
+        }
+
+        private static JToken DescribeReplacements(Session session)
+        {
+            if (session.Replacements == null)
+                return JValue.CreateNull();
+            JObject search = (JObject)session.Replacements.DeepClone();
+            search["seats_open"] = (string)search["status"] == "open" ? session.MatchPlayers - session.Seated.Count() : 0;
+            return search;
+        }
 
         // The host's game on another device or a test acting for it: what a reading must tell the others.
         internal void Changes(Session session, Action<Session> change)
@@ -694,7 +743,7 @@ namespace Flock.Tests.PlayMode
                 ["joinable"] = session.Joinable,
                 ["mode"] = session.Mode,
                 ["map"] = session.Map,
-                ["backfill"] = null,
+                ["backfill"] = DescribeReplacements(session),
                 ["status"] = session.Status,
                 ["ended_reason"] = session.EndedReason,
                 ["host_player_id"] = session.HostId,
@@ -719,6 +768,7 @@ namespace Flock.Tests.PlayMode
                 {
                     ["player_id"] = seat.PlayerId,
                     ["status"] = seat.Status,
+                    ["team"] = seat.Team,
                     ["joined_at"] = "2026-10-07T17:35:34.921920",
                     ["left_at"] = null,
                     ["last_seen_at"] = "2026-10-07T17:35:34.921920",

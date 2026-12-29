@@ -35,12 +35,16 @@ namespace Flock.Providers
     /// <summary>One player seated in a session.</summary>
     public sealed class FlockMultiplayerSessionPlayer
     {
-        internal FlockMultiplayerSessionPlayer(string playerId)
+        internal FlockMultiplayerSessionPlayer(string playerId, int team)
         {
             PlayerId = playerId;
+            Team = team;
         }
 
         public string PlayerId { get; }
+
+        /// <summary>The team matchmaking put the player on, from 1; 0 when the session did not come from a queue with teams, or for a player who joined it another way.</summary>
+        public int Team { get; }
     }
 
     /// <summary>The connection modes the SDK publishes. An open set: a game may publish a mode of its own, such as "steam".</summary>
@@ -229,6 +233,9 @@ namespace Flock.Providers
         /// <summary>The second label players filter on, or null.</summary>
         public string Map { get; private set; }
 
+        /// <summary>The newest search for players to fill free seats, whatever became of it; null when none was started.</summary>
+        public FlockReplacementSearch ReplacementSearch { get; private set; }
+
         /// <summary>The game's own data on the session, as the host last set it. Read one value with <see cref="TryGetData{T}"/>.</summary>
         public IReadOnlyDictionary<string, object> Data { get; private set; }
 
@@ -252,6 +259,9 @@ namespace Flock.Providers
 
         /// <summary>The host changed the session: <see cref="Public"/>, <see cref="OpenToNewPlayers"/>, <see cref="Mode"/>, <see cref="Map"/>, <see cref="MaxPlayers"/>, <see cref="Data"/> or <see cref="JoinCode"/>.</summary>
         public event Action SettingsChanged;
+
+        /// <summary><see cref="ReplacementSearch"/> changed: it started, filled a seat, or stopped searching.</summary>
+        public event Action ReplacementSearchChanged;
 
         /// <summary>The session stopped being the player's, raised once with the reason. Not raised when Flock shuts down or the game quits.</summary>
         public event Action<string> Ended;
@@ -289,6 +299,14 @@ namespace Flock.Providers
 
         /// <summary>Replaces <see cref="JoinCode"/>: the old code stops working at once, and players already seated keep their seats. Host only.</summary>
         public Task NewJoinCodeAsync(CancellationToken cancellationToken = default) => _owner.NewJoinCodeAsync(this, cancellationToken);
+
+        /// <summary>Fills the free seats of a session matchmaking made, with players searching in the same queue; <see cref="ReplacementSearch"/> follows it. Asking while one is open changes nothing. Host only.</summary>
+        /// <param name="timeLimitSeconds">How long to search, from 15 to 3600 seconds; 0 takes the queue's own search time.</param>
+        public Task FindReplacementPlayersAsync(int timeLimitSeconds = 0, CancellationToken cancellationToken = default)
+            => _owner.FindReplacementPlayersAsync(this, timeLimitSeconds, cancellationToken);
+
+        /// <summary>Stops the search <see cref="FindReplacementPlayersAsync"/> started; players it already seated stay. A search that is already over counts as stopped. Host only.</summary>
+        public Task StopFindingReplacementPlayersAsync(CancellationToken cancellationToken = default) => _owner.StopFindingReplacementPlayersAsync(this, cancellationToken);
 
         /// <summary>Raised once with the id of each player a reading shows removed, for the netcode running for the session.</summary>
         internal event Action<string> PlayerKicked;
@@ -341,35 +359,37 @@ namespace Flock.Providers
         /// <summary>What a newer reading changed, raised by the owner once the SDK's own state follows the reading.</summary>
         internal readonly struct ReadingChanges
         {
-            internal ReadingChanges(bool players, bool host, bool connection, bool settings)
+            internal ReadingChanges(bool players, bool host, bool connection, bool settings, bool replacementSearch)
             {
                 Players = players;
                 Host = host;
                 Connection = connection;
                 Settings = settings;
+                ReplacementSearch = replacementSearch;
             }
 
             internal bool Players { get; }
             internal bool Host { get; }
             internal bool Connection { get; }
             internal bool Settings { get; }
+            internal bool ReplacementSearch { get; }
         }
 
         // Takes a newer reading of the session and says what it changed; nothing is raised until the owner calls RaiseChanges.
         internal ReadingChanges TakeNewerReading(SessionRecord session)
         {
-            IReadOnlyList<string> seated = SeatedPlayers(session);
-            bool playersChanged = !SamePlayers(seated);
+            bool playersChanged = !SamePlayers(SeatedPlayers(session));
             bool hostChanged = session.HostEpoch != HostEpoch || !string.Equals(session.HostPlayerId, HostPlayerId, StringComparison.Ordinal);
             bool connectionEpochMoved = session.ConnectionEpoch != ConnectionEpoch;
             bool hadConnection = Connection != null;
             (bool, bool, string, string, int, string) settingsBefore = SettingsNow();
             IReadOnlyDictionary<string, object> dataBefore = Data;
+            FlockReplacementSearch searchBefore = ReplacementSearch;
             CopyFrom(session);
             bool settingsChanged = !settingsBefore.Equals(SettingsNow()) || !FlockJsonValues.Same(dataBefore, Data);
             // A publish moves the epoch; hosting moving on clears the address without moving it.
             bool connectionChanged = connectionEpochMoved || hadConnection != (Connection != null);
-            return new ReadingChanges(playersChanged, hostChanged, connectionChanged, settingsChanged);
+            return new ReadingChanges(playersChanged, hostChanged, connectionChanged, settingsChanged, !FlockReplacementSearch.Same(searchBefore, ReplacementSearch));
         }
 
         private (bool, bool, string, string, int, string) SettingsNow() => (Public, OpenToNewPlayers, Mode, Map, MaxPlayers, JoinCode);
@@ -384,6 +404,8 @@ namespace Flock.Providers
                 FlockEvents.InvokeEach(ConnectionChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(ConnectionChanged)}");
             if (changes.Settings)
                 FlockEvents.InvokeEach(SettingsChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(SettingsChanged)}");
+            if (changes.ReplacementSearch)
+                FlockEvents.InvokeEach(ReplacementSearchChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(ReplacementSearchChanged)}");
         }
 
         // The last reading of a session that has ended for the player: kept for what it says, without raising changes.
@@ -425,15 +447,15 @@ namespace Flock.Providers
                 FlockEvents.InvokeEach(Ended, reason, $"{nameof(FlockMultiplayerSession)}.{nameof(Ended)}");
         }
 
-        internal static IReadOnlyList<string> SeatedPlayers(SessionRecord session)
+        private static List<FlockMultiplayerSessionPlayer> SeatedPlayers(SessionRecord session)
         {
-            List<string> seated = new List<string>();
+            List<FlockMultiplayerSessionPlayer> seated = new List<FlockMultiplayerSessionPlayer>();
             if (session.Participants != null)
             {
                 foreach (SessionParticipantRecord participant in session.Participants)
                 {
                     if (participant.Status == SessionWireValues.SeatJoined)
-                        seated.Add(participant.PlayerId);
+                        seated.Add(new FlockMultiplayerSessionPlayer(participant.PlayerId, participant.Team ?? 0));
                 }
             }
             return seated;
@@ -450,11 +472,8 @@ namespace Flock.Providers
             OpenToNewPlayers = session.Joinable ?? true;
             Mode = session.Mode;
             Map = session.Map;
-
-            List<FlockMultiplayerSessionPlayer> players = new List<FlockMultiplayerSessionPlayer>();
-            foreach (string playerId in SeatedPlayers(session))
-                players.Add(new FlockMultiplayerSessionPlayer(playerId));
-            Players = players.AsReadOnly();
+            ReplacementSearch = session.ReplacementSearch == null ? null : new FlockReplacementSearch(session.ReplacementSearch);
+            Players = SeatedPlayers(session).AsReadOnly();
 
             Dictionary<string, FlockRelayPeer> seatRelays = new Dictionary<string, FlockRelayPeer>();
             if (session.Participants != null)
@@ -476,13 +495,13 @@ namespace Flock.Providers
                 : null;
         }
 
-        private bool SamePlayers(IReadOnlyList<string> seated)
+        private bool SamePlayers(IReadOnlyList<FlockMultiplayerSessionPlayer> seated)
         {
             if (Players.Count != seated.Count)
                 return false;
             for (int i = 0; i < seated.Count; i++)
             {
-                if (!string.Equals(Players[i].PlayerId, seated[i], StringComparison.Ordinal))
+                if (!string.Equals(Players[i].PlayerId, seated[i].PlayerId, StringComparison.Ordinal) || Players[i].Team != seated[i].Team)
                     return false;
             }
             return true;

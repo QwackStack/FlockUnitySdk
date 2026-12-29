@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A party plays together without matchmaking**: `FlockParty.HostSessionAsync` hosts a session with every member seated, and `SessionHosted`
   tells their games. `FlockParty.SettingsChanged` is raised when the leader changed the party's size or settings.
 - `Multiplayer.GetMatchmakingQueuesAsync` lists the game's matchmaking queues: name, players, teams and data.
+- **Teams and replacement players.** `FlockMultiplayerSessionPlayer.Team` is the team matchmaking put a player in. A matched session's host calls
+  `FindReplacementPlayersAsync` to fill the seats of players who left, and `StopFindingReplacementPlayersAsync` to stop; `ReplacementSearch`
+  and `ReplacementSearchChanged` say how it goes. Three error codes come with it: `MultiplayerBackfillUnavailable`,
+  `MultiplayerNoOpenSeats` and `MultiplayerBackfillNotFound`.
 - **What you need to do:** nothing, unless your code calls `HostSessionAsync(default)`, which no longer says which overload it means: call
   `HostSessionAsync()`.
 

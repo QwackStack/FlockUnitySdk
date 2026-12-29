@@ -233,6 +233,8 @@ A wallet `PurchaseAsync` carries one key for every attempt, so after an answer t
 | `MatchmakingTicketNotFound` | `matchmaking.ticket_not_found` |
 | `MatchmakingVersionMismatch` | `matchmaking.version_mismatch` |
 | `MultiplayerAlreadyInSession` | `multiplayer.already_in_session` |
+| `MultiplayerBackfillNotFound` | `multiplayer.backfill_not_found` |
+| `MultiplayerBackfillUnavailable` | `multiplayer.backfill_unavailable` |
 | `MultiplayerCannotKickHost` | `multiplayer.cannot_kick_host` |
 | `MultiplayerInvalidJoinCode` | `multiplayer.invalid_join_code` |
 | `MultiplayerInvalidJoinToken` | `multiplayer.invalid_join_token` |
@@ -240,6 +242,7 @@ A wallet `PurchaseAsync` carries one key for every attempt, so after an answer t
 | `MultiplayerKicked` | `multiplayer.kicked` |
 | `MultiplayerMaxPlayersBelowSeated` | `multiplayer.max_players_below_seated` |
 | `MultiplayerMintRateLimited` | `multiplayer.mint_rate_limited` |
+| `MultiplayerNoOpenSeats` | `multiplayer.no_open_seats` |
 | `MultiplayerNotAParticipant` | `multiplayer.not_a_participant` |
 | `MultiplayerNotHost` | `multiplayer.not_host` |
 | `MultiplayerSeatMintLimit` | `multiplayer.seat_mint_limit` |

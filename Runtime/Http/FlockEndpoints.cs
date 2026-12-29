@@ -129,6 +129,7 @@ namespace Flock.Http
         public static string SessionJoinById(string sessionId) => $"{SessionById(sessionId)}/join";
         public static string SessionKick(string sessionId) => $"{SessionById(sessionId)}/kick";
         public static string SessionJoinCode(string sessionId) => $"{SessionById(sessionId)}/join-code";
+        public static string SessionReplacementSearch(string sessionId) => $"{SessionById(sessionId)}/backfill";
         public static string SessionHost(string sessionId) => $"{SessionById(sessionId)}/host";
         public static string SessionConnection(string sessionId) => $"{SessionById(sessionId)}/connection-info";
         // How to reach the signed-in player, for its own seat; the host reads it.

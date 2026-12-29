@@ -89,12 +89,15 @@ matchmaking.search_input_required
 matchmaking.ticket_not_cancelable
 matchmaking.ticket_not_found
 matchmaking.version_mismatch
+multiplayer.backfill_not_found
+multiplayer.backfill_unavailable
 multiplayer.cannot_kick_host
 multiplayer.invalid_join_code
 multiplayer.invalid_join_token
 multiplayer.kicked
 multiplayer.max_players_below_seated
 multiplayer.mint_rate_limited
+multiplayer.no_open_seats
 multiplayer.not_a_participant
 multiplayer.not_host
 multiplayer.seat_mint_limit

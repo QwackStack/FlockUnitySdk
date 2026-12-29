@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
 
@@ -141,10 +142,39 @@ namespace Flock.Providers
 
         [JsonProperty("map")]
         public string Map { get; set; }
+
+        // The newest search for replacement players, whatever became of it; null when none was started.
+        [JsonProperty("backfill")]
+        public ReplacementSearchRecord ReplacementSearch { get; set; }
+    }
+
+    internal sealed class ReplacementSearchRecord
+    {
+        [JsonProperty("status")]
+        public string Status { get; set; }
+
+        [JsonProperty("seats_open")]
+        public int SeatsOpen { get; set; }
+
+        [JsonProperty("seats_filled")]
+        public int SeatsFilled { get; set; }
+
+        [JsonProperty("expires_at")]
+        public DateTimeOffset ExpiresAt { get; set; }
+    }
+
+    internal sealed class ReplacementSearchBody
+    {
+        [JsonProperty("time_limit_seconds", NullValueHandling = NullValueHandling.Ignore)]
+        public int? TimeLimitSeconds { get; set; }
     }
 
     internal sealed class SessionParticipantRecord
     {
+        // The side matchmaking put the player on, from 1; null unless the session came from a queue with teams.
+        [JsonProperty("team")]
+        public int? Team { get; set; }
+
         [JsonProperty("player_id")]
         public string PlayerId { get; set; }
 

@@ -250,6 +250,36 @@ namespace Flock.Providers
         internal Task NewJoinCodeAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
             => ChangeAsync(session, () => _requests.NewJoinCodeAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken);
 
+        internal Task FindReplacementPlayersAsync(FlockMultiplayerSession session, int timeLimitSeconds, CancellationToken cancellationToken)
+        {
+            if (timeLimitSeconds != 0 && (timeLimitSeconds < 15 || timeLimitSeconds > 3600))
+                throw new FlockValidationException($"FindReplacementPlayersAsync was given {timeLimitSeconds} seconds, and a search for replacement players runs 15 to 3600 seconds")
+                {
+                    Hint = "Pass a time limit from 15 to 3600 seconds, or 0 for the queue's own search time."
+                };
+            return ChangeAsync(session, () => _requests.FindReplacementPlayersAsync(session.SignInNumber, session.Id, timeLimitSeconds, cancellationToken), cancellationToken);
+        }
+
+        internal async Task StopFindingReplacementPlayersAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await ChangeAsync(session, () => _requests.StopFindingReplacementPlayersAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken);
+            }
+            catch (FlockException over) when (over.ErrorCode == FlockErrorCode.MultiplayerBackfillNotFound)
+            {
+                // No search is open, which is what stopping asks for; one reading says what became of it.
+                try
+                {
+                    TakeReading(await AskAsync(session, () => ReadNumberedAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken));
+                }
+                catch (FlockException failure)
+                {
+                    _client.Logger.LogDebug($"The search for replacement players is over, but reading the session afterwards failed: {failure.Message}. The next heartbeat brings it.");
+                }
+            }
+        }
+
         /// <summary>The player's own session, read with a party refresh: how a member's game learns of the session its leader hosted. Null when seated nowhere or not readable this time; the next refresh asks again.</summary>
         internal async Task<SessionReading> ReadForPartyAsync(int signInNumber, CancellationToken cancellationToken)
         {

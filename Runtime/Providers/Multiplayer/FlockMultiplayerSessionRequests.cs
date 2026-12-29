@@ -86,6 +86,23 @@ namespace Flock.Providers
                 "New join code", cancellationToken, actsForSignIn: signInNumber);
         }
 
+        // Asking while a search is open changes nothing, so a retry is safe.
+        internal Task<SessionRecord> FindReplacementPlayersAsync(int signInNumber, string sessionId, int timeLimitSeconds, CancellationToken cancellationToken)
+        {
+            ReplacementSearchBody body = new ReplacementSearchBody { TimeLimitSeconds = timeLimitSeconds == 0 ? (int?)null : timeLimitSeconds };
+            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionReplacementSearch(sessionId)), body, Client.GetBaseHeaders(), cancellationToken)),
+                "Find replacement players", cancellationToken, actsForSignIn: signInNumber);
+        }
+
+        // Retrying is safe: the caller reads "no search is open" after a lost answer as stopped.
+        internal Task<SessionRecord> StopFindingReplacementPlayersAsync(int signInNumber, string sessionId, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.DeleteAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionReplacementSearch(sessionId)), Client.GetBaseHeaders(), cancellationToken)),
+                "Stop finding replacement players", cancellationToken, actsForSignIn: signInNumber);
+        }
+
         internal Task<SessionRecord> ReadAsync(int signInNumber, string sessionId, CancellationToken cancellationToken)
         {
             return ExecuteAsync(async () => RequireSession(await FlockHttpClient.GetAsync<GenericResponse<SessionRecord>>(

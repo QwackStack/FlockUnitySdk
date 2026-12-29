@@ -618,6 +618,42 @@ foreach (FlockMatchmakingQueue queue in queues)
     Debug.Log($"{queue.Name}: {queue.MinPlayers} to {queue.MaxPlayers} players");
 ```
 
+### Teams, and replacements for players who left
+
+`Team` on each of `session.Players` is the team matchmaking put the player on, from 1. It is 0 when no match with teams made the session, and for a player who joined it another
+way.
+
+When a matched player leaves, the host can have matchmaking fill the free seats from the match's own queue:
+
+```csharp
+using System.Threading.Tasks;
+using Flock.Exceptions;
+using Flock.Providers;
+using UnityEngine;
+
+public static class Replacements
+{
+    // On the host, when a matched player has left and the match should go on.
+    public static async Task FindAsync(FlockMultiplayerSession session)
+    {
+        session.ReplacementSearchChanged += () => Debug.Log($"Replacements: {session.ReplacementSearch.Status}, {session.ReplacementSearch.SeatsFilled} seated");
+        try
+        {
+            await session.FindReplacementPlayersAsync(timeLimitSeconds: 60);
+        }
+        catch (FlockException noSearch) when (noSearch.ErrorCode == FlockErrorCode.MultiplayerNoOpenSeats)
+        {
+            Debug.Log("Every seat is taken.");
+        }
+    }
+}
+```
+
+A replacement's own search ends matched, as any search does; they take a free seat on the team with room, and `PlayersChanged` is raised.
+The time limit is 15 to 3600 seconds; without one the search runs as long as the queue's own. `ReplacementSearch.Status` is then `Filled`, `Expired`, `Cancelled` or `Ended`
+(`FlockReplacementSearchStatus`), and `StopFindingReplacementPlayersAsync` stops it early. `MultiplayerNoOpenSeats` means every seat is taken, and
+`MultiplayerBackfillUnavailable` that no match made this session, so it has no queue to search.
+
 ### Region and skill
 
 A queue can match players by region or by skill, set on the queue in the Flock dashboard. Send what it matches on with

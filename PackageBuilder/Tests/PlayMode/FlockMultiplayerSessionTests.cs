@@ -1613,6 +1613,96 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator ReplacementPlayers_FillAMatchsFreeSeats_OnTheTeamWithRoom()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild);
+            _server.Changes(onServer, match =>
+            {
+                match.Seats[0].Team = 1;
+                match.Seats[1].Team = 2;
+            });
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return Done(mine, "read");
+            FlockMultiplayerSession session = mine.Result;
+            CollectionAssert.AreEqual(new[] { 1, 2 }, session.Players.Select(player => player.Team).ToList());
+            Assert.IsNull(session.ReplacementSearch);
+            int changes = 0;
+            session.ReplacementSearchChanged += () => changes++;
+
+            Task full = session.FindReplacementPlayersAsync();
+            yield return Done(full, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerNoOpenSeats, Failure<FlockException>(full).ErrorCode);
+            Assert.IsNull(session.ReplacementSearch);
+
+            _server.Leaves(onServer, B);
+            Task started = session.FindReplacementPlayersAsync(90);
+            yield return Done(started, "searching");
+            Assert.IsFalse(started.IsFaulted, started.Exception?.ToString());
+            Assert.AreEqual(90, (int)JObject.Parse(_server.RequestsTo(FakeSessionServer.FindReplacements).Last().JsonBody)["time_limit_seconds"]);
+            Assert.AreEqual(FlockReplacementSearchStatus.Open, session.ReplacementSearch.Status);
+            Assert.AreEqual(1, session.ReplacementSearch.SeatsOpen);
+            Assert.AreEqual(new DateTime(2026, 10, 7, 17, 40, 34, DateTimeKind.Utc), session.ReplacementSearch.ExpiresAt.AddTicks(-(session.ReplacementSearch.ExpiresAt.Ticks % TimeSpan.TicksPerSecond)));
+            Assert.AreEqual(1, changes);
+
+            Task<FlockMultiplayerSession> same = multiplayer.GetMySessionAsync();
+            yield return Done(same, "read again");
+            Assert.AreEqual(1, changes, "Nothing changed since");
+
+            _server.SeatsReplacement(onServer, C, 2);
+            Task<FlockMultiplayerSession> after = multiplayer.GetMySessionAsync();
+            yield return Done(after, "read again");
+            Assert.AreEqual(FlockReplacementSearchStatus.Filled, session.ReplacementSearch.Status);
+            Assert.AreEqual(1, session.ReplacementSearch.SeatsFilled);
+            Assert.AreEqual(2, session.Players.Single(player => player.PlayerId == C).Team);
+            Assert.AreEqual(2, changes);
+        }
+
+        [UnityTest]
+        public IEnumerator StoppingASearchForReplacements_ThatIsAlreadyOver_CountsAsStopped()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild);
+            _server.Leaves(onServer, B);
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return Done(mine, "read");
+            FlockMultiplayerSession session = mine.Result;
+            Task started = session.FindReplacementPlayersAsync();
+            yield return Done(started, "searching");
+            Assert.IsNull(JObject.Parse(_server.RequestsTo(FakeSessionServer.FindReplacements).Single().JsonBody)["time_limit_seconds"], "The queue's own search time");
+
+            _server.Changes(onServer, match => match.Replacements["status"] = "expired");
+            Task stopped = session.StopFindingReplacementPlayersAsync();
+            yield return Done(stopped, "stopped");
+            Assert.IsFalse(stopped.IsFaulted, stopped.Exception?.ToString());
+            Assert.AreEqual(FlockReplacementSearchStatus.Expired, session.ReplacementSearch.Status, "Read once to say what became of it");
+            Assert.IsFalse(session.HasEnded);
+
+            Task again = session.FindReplacementPlayersAsync();
+            yield return Done(again, "searching again");
+            Task stop = session.StopFindingReplacementPlayersAsync();
+            yield return Done(stop, "stopped");
+            Assert.AreEqual(FlockReplacementSearchStatus.Cancelled, session.ReplacementSearch.Status);
+        }
+
+        [UnityTest]
+        public IEnumerator ReplacementPlayers_AreRefusedForAHostedSession_AndForATimeLimitTheServerDoesNotTake()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            foreach (int seconds in new[] { -1, 14, 3601 })
+            {
+                FlockValidationException refused = Assert.Throws<FlockValidationException>(() => hosted.Result.FindReplacementPlayersAsync(seconds));
+                Assert.IsNotEmpty(refused.Hint);
+            }
+            Assert.AreEqual(0, _server.Count(FakeSessionServer.FindReplacements));
+            Task notMatched = hosted.Result.FindReplacementPlayersAsync(15);
+            yield return Done(notMatched, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerBackfillUnavailable, Failure<FlockException>(notMatched).ErrorCode);
+        }
+
+        [UnityTest]
         public IEnumerator ASessionCallGivenUp_LeavesNoSessionBehind_AndTheNextOneWaitsForThat([Values("host", "join", "join by id", "quick join")] string call)
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(A);
