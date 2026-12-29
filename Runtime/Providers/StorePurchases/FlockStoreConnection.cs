@@ -11,6 +11,11 @@ namespace Flock.Providers
     internal sealed class FlockUnityIapConnection : IFlockStoreConnection
     {
         private readonly StoreController _store = UnityIAPServices.StoreController();
+        // Paid orders not handed over yet: a fetch raises each of its orders on its own just before it lists the same order objects, and the list tells them from a dialog's answer.
+        private readonly List<PendingOrder> _arrived = new List<PendingOrder>();
+        private bool _handingOver;
+        // The product being asked for while Unity IAP starts the purchase, which refuses one it does not know with a product of its own.
+        private string _askedFor;
 
         // Makes Unity IAP 5 FlockStore's store library from the start of play: on a phone, FlockStore.ConnectAsync buys through it.
 #if UNITY_EDITOR
@@ -78,7 +83,18 @@ namespace Flock.Providers
             _store.GooglePlayStoreExtendedService?.SetObfuscatedAccountId(accountToken);
         }
 
-        public void Buy(string productId) => _store.PurchaseProduct(productId);
+        public void Buy(string productId)
+        {
+            _askedFor = productId;
+            try
+            {
+                _store.PurchaseProduct(productId);
+            }
+            finally
+            {
+                _askedFor = null;
+            }
+        }
 
         public void Finish(FlockStoreOrder order) => _store.ConfirmPurchase((PendingOrder)order.Handle);
 
@@ -157,19 +173,48 @@ namespace Flock.Providers
                 FlockClient.Instance.Logger.LogWarning($"The store could not list its unfinished purchases ({failure.failureReason}: {failure.message}); they are asked for again at the next sign-in, and the store hands them back at the next launch.");
         }
 
-        private void HandlePending(PendingOrder order) => OrderPaid?.Invoke(new FlockStoreOrder(ProductIdOf(order), order.Info.TransactionID, order));
+        internal void HandlePending(PendingOrder order)
+        {
+            _arrived.Add(order);
+            HandOverSoon();
+        }
 
         // Read from the fetch itself, so the game's own Unity IAP settings stay as the game set them.
-        private void HandleFetched(Orders orders)
+        internal void HandleFetched(Orders orders)
         {
             foreach (PendingOrder order in orders.PendingOrders)
-                HandlePending(order);
+            {
+                _arrived.Remove(order);
+                OrderPaid?.Invoke(new FlockStoreOrder(ProductIdOf(order), order.Info.TransactionID, order));
+            }
+        }
+
+        // Once Unity IAP's own call has ended, so a fetch under way has listed its orders.
+        private void HandOverSoon()
+        {
+            if (_handingOver)
+                return;
+            _handingOver = true;
+            SynchronizationContext mainThread = SynchronizationContext.Current;
+            if (mainThread == null)
+                HandOver();
+            else
+                mainThread.Post(state => HandOver(), null);
+        }
+
+        private void HandOver()
+        {
+            _handingOver = false;
+            List<PendingOrder> arrived = new List<PendingOrder>(_arrived);
+            _arrived.Clear();
+            foreach (PendingOrder order in arrived)
+                OrderPaid?.Invoke(new FlockStoreOrder(ProductIdOf(order), order.Info.TransactionID, order, true));
         }
 
         private void HandleDeferred(DeferredOrder order) => OrderDeferred?.Invoke(new FlockStoreOrder(ProductIdOf(order), order.Info?.TransactionID, order));
 
         private void HandleFailed(FailedOrder order)
-            => OrderFailed?.Invoke(new FlockStoreFailure(ProductIdOf(order), ReasonOf(order.FailureReason), $"{order.FailureReason}: {order.Details}"));
+            => OrderFailed?.Invoke(new FlockStoreFailure(_askedFor ?? ProductIdOf(order), ReasonOf(order.FailureReason), $"{order.FailureReason}: {order.Details}"));
 
         internal static string ReasonOf(PurchaseFailureReason reason)
         {

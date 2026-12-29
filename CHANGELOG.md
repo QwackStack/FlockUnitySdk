@@ -5,6 +5,47 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.113.0]
+
+### Changed
+
+- **One store purchase at a time.** While a phone's store purchase is under way, `Shop.PurchaseAsync` refuses another real-money
+  item with a `FlockValidationException`, "Another store purchase is under way". A call that was cancelled while the store's dialog
+  is still open counts until the player closes the dialog. Until now only a second purchase of the same product was refused.
+  **What you need to do:** nothing if your shop waits for one purchase before starting the next; otherwise turn the buy buttons off
+  while one runs. A web checkout is unchanged.
+- The payment errors name more causes and fixes:
+  - Errors that can stop a purchase the player already paid for now say to leave it unfinished in the store, and that Google Play
+    refunds it after three days: unreadable payment keys, no such payment provider, a product that does not match, no such player, no
+    such shop item.
+  - Refused store keys: the Google Play Android Developer API turned off, and a Google Play connection made without a key file that
+    Flock can no longer use.
+  - A receipt the store does not know: a wrong package name or bundle id under Monetization > Payments.
+  - A purchase that belongs to another player: the game set its own value as the store's account token.
+  - A player with no wallet: the wallet moves to a new Game Version when the player signs in again. The old text said to register
+    the player, which makes a new player. `Player.GetWalletAsync` and `Commands.AddGameFundsAsync` say the same.
+  - A web checkout refused because the player has no wallet: nothing was charged.
+- The shop sample shows the SDK's own cause and fix when a purchase was not taken or got no answer.
+
+### Fixed
+
+- **A store purchase could answer the wrong call.** With an older unfinished purchase of the same product waiting, `PurchaseAsync`
+  could end with that one's result while the store's dialog was still open. Only the dialog's own answer ends the call now; the older
+  purchase is delivered through `PurchaseCompleted` as usual.
+- **`PurchaseAsync` could wait forever** when the store answered with a purchase already sent in the same launch, or refused a
+  product it does not have. It now ends with the delivery, or with the store's reason.
+- **A purchase interrupted by a sign-out, or by a sign-in that expired, waited for the next launch.** It is now sent again at the
+  player's next sign-in, and no longer reported through `PurchaseNotDelivered`.
+- **A purchase sent while another player was signed in waited for the next launch.** Flock refuses it as another player's; it is now
+  sent again when its buyer signs in.
+- **With the offline cache off, a paid purchase of an item since taken out of the shops was never delivered.** The products a store
+  sold are now remembered whatever `EnableOfflineCache` says.
+- Disposing `FlockStore` and connecting again no longer sends the same unfinished purchases twice in a launch. One still being sent is
+  finished and reported by the new connection.
+- `RestoreAsync` no longer sends a purchase that is already being sent. It waits for it and lists it, and two restores at once do the same.
+  Cancelling a restore ends its wait at once; the purchase it was sending is still delivered.
+- `CheckSetupAsync` no longer passes a server that accepts a made-up purchase; `ServerProblem` says so.
+
 ## [1.112.2]
 
 ### Fixed

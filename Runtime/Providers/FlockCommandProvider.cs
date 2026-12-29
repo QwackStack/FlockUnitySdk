@@ -294,9 +294,8 @@ namespace Flock.Providers
             if (wallet == null || string.IsNullOrEmpty(wallet.Id))
                 throw new FlockValidationException("The signed-in player has no wallet record for that currency template")
                 {
-                    Hint = "Check the currency template id is the id of the Game Version's currency template in the Flock dashboard. The server makes "
-                        + "a player's wallet when the player registers, so a player who registered before that template existed, or under another "
-                        + "Game Version, has none."
+                    Hint = "Check the currency template id is the id of the Game Version's currency template in the Flock dashboard. If it is: "
+                        + FlockErrorHints.PlayerHasNoWallet
                 };
             
             if (!IsServerReachable())

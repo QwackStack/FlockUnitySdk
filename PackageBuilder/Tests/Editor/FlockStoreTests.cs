@@ -76,7 +76,10 @@ namespace Flock.Tests.Editor
                 return Task.FromResult<IReadOnlyList<FlockStoreOrder>>(new List<FlockStoreOrder>(Owned));
             }
 
-            public void Pay(string productId, string transactionId) => OrderPaid?.Invoke(new FlockStoreOrder(productId, transactionId, null));
+            // The store's dialog answered: paid.
+            public void Pay(string productId, string transactionId) => OrderPaid?.Invoke(new FlockStoreOrder(productId, transactionId, null, true));
+            // A fetch listed it as paid and not finished.
+            public void HandBack(string productId, string transactionId) => OrderPaid?.Invoke(new FlockStoreOrder(productId, transactionId, null));
             public void Defer(string productId) => OrderDeferred?.Invoke(new FlockStoreOrder(productId, null, null));
             public void Fail(string productId, string reason, string text) => OrderFailed?.Invoke(new FlockStoreFailure(productId, reason, text));
             public void Own(string productId, string transactionId) => Owned.Add(new FlockStoreOrder(productId, transactionId, null));
@@ -1406,11 +1409,12 @@ namespace Flock.Tests.Editor
         }
 
         // An earlier launch that read the whole catalog, on the same disk as the test's next launch.
-        private static void ALaunchThatSoldEverything(string sharedDir, string apiUrl = null)
+        private static void ALaunchThatSoldEverything(string sharedDir, string apiUrl = null, bool offlineCache = true)
         {
             FlockTestClient earlier = FlockTestClient.Create(Backend(FlockFakeTransport.Ok(Delivered)), config =>
             {
                 config.OfflineCacheDirectory = sharedDir;
+                config.EnableOfflineCache = offlineCache;
                 if (apiUrl != null)
                     config.ApiUrl = apiUrl;
             });
@@ -1534,6 +1538,577 @@ namespace Flock.Tests.Editor
                     CollectionAssert.Contains(store.Calls, "register:" + Sword + ":one-time", "Control: this game's own catalog is registered.");
                 }
             });
+        }
+
+        private const string BadStoreKeys = "{\"detail\":{\"code\":\"payment_provider.store_credentials_rejected\",\"message\":\"Google rejected this game's store credentials\"}}";
+
+        // One store purchase at a time, and only the dialog's own answer ends the call that opened it.
+
+        // An unfinished purchase of the same product, listed by a fetch while the dialog is open, is delivered as its own; the dialog's cancel is the call's.
+        [UnityTest]
+        public IEnumerator Buy_AnOlderPurchaseOfTheProductListedMeanwhile_DoesNotAnswerTheCall()
+        {
+            FakeStore store = new FakeStore();
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Ok(Delivered))))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                List<string> completed = new List<string>();
+                purchases.PurchaseCompleted += (item, result) => completed.Add(item.Id);
+                Task<PurchaseResult> buying = h.Client.Shop.PurchaseAsync("gems");
+
+                store.HandBack(Gems, "token-old");
+                yield return FramesUntil(() => completed.Count > 0);
+                CollectionAssert.AreEqual(new[] { "gems" }, completed, "The older purchase is delivered and reported as usual.");
+                CollectionAssert.Contains(store.Calls, "finish:token-old");
+                Assert.IsFalse(buying.IsCompleted, "Another purchase's delivery does not answer the call.");
+
+                store.Fail(Gems, FlockStoreFailureReasons.Cancelled, "closed the dialog");
+                yield return FramesUntil(() => buying.IsCompleted);
+
+                Assert.AreEqual(FlockStoreFailureReasons.Cancelled, (buying.Exception?.InnerException as FlockStoreException)?.Reason, "The dialog's own answer ends the call.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Buy_WhileAnotherProductsDialogIsOpen_IsRefused_UntilItCloses()
+        {
+            FakeStore store = new FakeStore();
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Ok(Delivered))))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                Connect(h, store);
+                Task<PurchaseResult> first = h.Client.Shop.PurchaseAsync("gems");
+
+                Task<PurchaseResult> second = h.Client.Shop.PurchaseAsync("sword");
+                yield return null;
+
+                Assert.IsInstanceOf<FlockValidationException>(second.Exception?.InnerException, "One store purchase at a time.");
+                StringAssert.Contains("dialog", ((FlockException)second.Exception.InnerException).Hint);
+                CollectionAssert.DoesNotContain(store.Calls, "buy:" + Sword);
+                Assert.IsFalse(first.IsCompleted, "The first still waits on its dialog.");
+
+                store.Fail(Gems, FlockStoreFailureReasons.Cancelled, "closed the dialog");
+                yield return FramesUntil(() => first.IsCompleted);
+                store.OnBuy = productId => store.Pay(productId, "token-2");
+                Assert.IsTrue(h.Run(() => h.Client.Shop.PurchaseAsync("sword")).IsPaid, "Control: once the dialog closed, another is bought.");
+            }
+        }
+
+        // The game gave up waiting, but the store's dialog is still on screen: its answer must not land on the next call.
+        [UnityTest]
+        public IEnumerator Buy_AfterACancelledCallWhoseDialogIsStillOpen_IsRefused_UntilItCloses(
+            [Values("paid", "deferred", "failed")] string closedBy)
+        {
+            FakeStore store = new FakeStore();
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Ok(Delivered))))
+            using (CancellationTokenSource giveUp = new CancellationTokenSource())
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                Connect(h, store);
+                Task<PurchaseResult> first = h.Client.Shop.PurchaseAsync("gems", giveUp.Token);
+                giveUp.Cancel();
+                yield return FramesUntil(() => first.IsCompleted);
+                Assert.IsTrue(first.IsCanceled, "Control: the first call ended.");
+
+                foreach (string shopItemId in new[] { "gems", "sword" })
+                {
+                    Task<PurchaseResult> meanwhile = h.Client.Shop.PurchaseAsync(shopItemId);
+                    yield return null;
+                    Assert.IsInstanceOf<FlockValidationException>(meanwhile.Exception?.InnerException, shopItemId + " is refused while the dialog is open.");
+                }
+                Assert.AreEqual(1, store.Calls.FindAll(call => call.StartsWith("buy:")).Count);
+
+                if (closedBy == "paid")
+                    store.Pay(Gems, "token-1");
+                else if (closedBy == "deferred")
+                    store.Defer(Gems);
+                else
+                    store.Fail(Gems, FlockStoreFailureReasons.Cancelled, "closed the dialog");
+                yield return null;
+                store.OnBuy = productId => store.Pay(productId, "token-2");
+                Assert.IsTrue(h.Run(() => h.Client.Shop.PurchaseAsync("sword")).IsPaid, "Once the dialog closed, another is bought.");
+            }
+        }
+
+        // Google answers a second attempt with the purchase it still holds; the player asked, so it is sent again and the call ends with it.
+        [UnityTest]
+        public IEnumerator Buy_AnsweredWithAPurchaseAlreadyRefusedThisLaunch_IsSentAgain_AndTheCallEnds()
+        {
+            FakeStore store = new FakeStore();
+            store.OnBuy = productId => store.Pay(productId, "token-1");
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            transport.OnSequence(FlockEndpoints.ShopValidateReceipt, FlockFakeTransport.Status(422, BadStoreKeys), FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                Connect(h, store);
+                Assert.Catch<FlockException>(() => h.Run(() => h.Client.Shop.PurchaseAsync("sword")));
+
+                Task<PurchaseResult> again = h.Client.Shop.PurchaseAsync("sword");
+                yield return FramesUntil(() => again.IsCompleted);
+
+                Assert.IsTrue(again.IsCompleted, "The call ends.");
+                Assert.IsTrue(again.Result.IsPaid);
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.ShopValidateReceipt));
+                CollectionAssert.Contains(store.Calls, "finish:token-1");
+            }
+        }
+
+        // The dialog answers with a purchase already on its way to Flock: it is not sent twice, and the call ends with that delivery.
+        [UnityTest]
+        public IEnumerator Buy_AnsweredWithAPurchaseBeingSent_EndsWithThatDelivery_SentOnce()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                Connect(h, store);
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+                store.OnBuy = productId => store.Pay(productId, "token-1");
+                Task<PurchaseResult> buying = h.Client.Shop.PurchaseAsync("sword");
+                Assert.IsFalse(buying.IsCompleted);
+
+                transport.ReleaseGate();
+                yield return FramesUntil(() => buying.IsCompleted);
+
+                Assert.IsTrue(buying.IsCompleted, "The call ends.");
+                Assert.IsTrue(buying.Result.IsPaid);
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Sent once.");
+            }
+        }
+
+        // Once a launch, whichever connection the store hands it to.
+
+        [Test]
+        public void Reconnecting_DoesNotSendAgainAPurchaseRefusedThisLaunch()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Status(422, BadStoreKeys));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore first = Connect(h, new FakeStore());
+                first.Dispose();
+                FakeStore earlier = new FakeStore();
+                FlockStore second = Connect(h, earlier);
+                earlier.HandBack(Sword, "token-1");
+                second.Dispose();
+
+                FlockStore purchases = Connect(h, store);
+                store.HandBack(Sword, "token-1");
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Sent once a launch, a new connection included.");
+
+                store.HandBack(Sword, "token-2");
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Control: another purchase is sent.");
+                store.Unfinished.Add(new FlockStoreOrder(Sword, "token-1", null));
+                h.Run(() => purchases.RestoreAsync());
+                Assert.AreEqual(3, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "The player's restore still sends it again.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Reconnecting_WhileAPurchaseIsBeingSent_SendsItOnce_AndTheNewConnectionReportsIt()
+        {
+            FakeStore store = new FakeStore();
+            FakeStore next = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                List<string> completed = new List<string>();
+                FlockStore first = Connect(h, store);
+                first.PurchaseCompleted += (item, result) => completed.Add("first");
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+                first.Dispose();
+                FlockStore second = Connect(h, next);
+                second.PurchaseCompleted += (item, result) => completed.Add("second");
+                next.HandBack(Sword, "token-1");
+
+                transport.ReleaseGate();
+                yield return FramesUntil(() => completed.Count > 0);
+                yield return null;
+
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "The send under way is not started a second time.");
+                CollectionAssert.AreEqual(new[] { "second" }, completed, "Reported once, to the connection the game uses now.");
+                Assert.AreEqual(1, store.Calls.Concat(next.Calls).Count(call => call == "finish:token-1"), "Finished once.");
+            }
+        }
+
+        // The store lists a purchase as the account's own while Flock is still being told about it: the restore waits for that send and lists it.
+        [UnityTest]
+        public IEnumerator Restore_AnOwnedPurchaseStillBeingSent_IsNotSentTwice_AndIsListed()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+                store.Own(Sword, "token-1");
+                store.Own(Gems, "token-2");
+
+                Task<FlockStoreRestore> restoring = purchases.RestoreAsync();
+                yield return null;
+                int sentWhileHeld = transport.CountTo(FlockEndpoints.ShopValidateReceipt);
+                transport.ReleaseGate();
+                yield return FramesUntil(() => restoring.IsCompleted);
+
+                Assert.AreEqual(1, sentWhileHeld, "The send under way is not started a second time.");
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Each owned purchase once.");
+                CollectionAssert.AreEqual(new[] { "sword", "gems" }, restoring.Result.Restored.Select(item => item.Id).ToArray());
+                CollectionAssert.Contains(store.Calls, "finish:token-1");
+            }
+        }
+
+        // Two restores at once send each owned purchase once, and both list it.
+        [UnityTest]
+        public IEnumerator TwoRestoresAtOnce_SendAnOwnedPurchaseOnce_AndBothListIt()
+        {
+            FakeStore store = new FakeStore();
+            store.Own(Sword, "token-1");
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                Task<FlockStoreRestore> first = purchases.RestoreAsync();
+                Task<FlockStoreRestore> second = purchases.RestoreAsync();
+                yield return null;
+                transport.ReleaseGate();
+                yield return FramesUntil(() => first.IsCompleted && second.IsCompleted);
+
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Sent once.");
+                Assert.AreEqual(1, first.Result.Restored.Count);
+                Assert.AreEqual(1, second.Result.Restored.Count);
+            }
+        }
+
+        // A restore's cancel ends its own wait, never the send another restore waits for.
+        [UnityTest]
+        public IEnumerator ACancelledRestore_LeavesItsSendToTheOneWaitingForIt()
+        {
+            FakeStore store = new FakeStore();
+            store.Own(Sword, "token-1");
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            using (CancellationTokenSource giveUp = new CancellationTokenSource())
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                Task<FlockStoreRestore> first = purchases.RestoreAsync(giveUp.Token);
+                Task<FlockStoreRestore> second = purchases.RestoreAsync();
+                giveUp.Cancel();
+                yield return FramesUntil(() => first.IsCompleted);
+                Assert.IsTrue(first.IsCanceled, "The first gave up at once: " + first.Status);
+                Assert.IsFalse(transport.LatestCancellationToken.IsCancellationRequested, "Its send goes on.");
+                transport.ReleaseGate();
+                yield return FramesUntil(() => second.IsCompleted);
+
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Sent once.");
+                Assert.AreEqual(TaskStatus.RanToCompletion, second.Status, second.Exception?.ToString());
+                Assert.AreEqual(1, second.Result.Restored.Count);
+            }
+        }
+
+        // The other way round: the store hands over as unfinished a purchase the restore is sending.
+        [UnityTest]
+        public IEnumerator APurchaseHandedOverWhileTheRestoreSendsIt_IsSentOnce_ThenFinishedAndReported()
+        {
+            FakeStore store = new FakeStore();
+            store.Own(Sword, "token-1");
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                List<string> completed = new List<string>();
+                purchases.PurchaseCompleted += (item, result) => completed.Add(item.Id);
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                Task<FlockStoreRestore> restoring = purchases.RestoreAsync();
+
+                store.HandBack(Sword, "token-1");
+                transport.ReleaseGate();
+                yield return FramesUntil(() => restoring.IsCompleted);
+
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Sent once.");
+                Assert.AreEqual(1, restoring.Result.Restored.Count);
+                CollectionAssert.Contains(store.Calls, "finish:token-1", "Finished, as the store handed it over unfinished.");
+                CollectionAssert.AreEqual(new[] { "sword" }, completed);
+            }
+        }
+
+        // Sign-out does not take back a request already sent: both sends can be delivered, and the game hears of one purchase.
+        [UnityTest]
+        public IEnumerator ASendTheServerStillAnswersAfterTheSignInEnded_IsFinishedAndReportedOnce()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                List<string> completed = new List<string>();
+                purchases.PurchaseCompleted += (item, result) => completed.Add(item.Id);
+                TaskCompletionSource<bool> firstSend = transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-a");
+                TaskCompletionSource<bool> secondSend = transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+
+                firstSend.TrySetResult(true);
+                yield return null;
+                yield return null;
+                secondSend.TrySetResult(true);
+                yield return FramesUntil(() => completed.Count > 0);
+                yield return null;
+
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Control: both sign-ins sent it.");
+                CollectionAssert.AreEqual(new[] { "sword" }, completed);
+                Assert.AreEqual(1, store.Calls.FindAll(call => call == "finish:token-1").Count);
+            }
+        }
+
+        // Another player signing in does not use up the buyer's send: Flock refuses it as someone else's, and the buyer's next sign-in sends it.
+        [UnityTest]
+        public IEnumerator APurchaseSentAsAnotherPlayer_IsSentAgainWhenItsBuyerSignsIn()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered));
+            transport.OnSequence(FlockEndpoints.ShopValidateReceipt, FlockFakeTransport.Coded(403, "payment_provider.receipt_belongs_to_another_player"), FlockFakeTransport.Ok(Delivered));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-b");
+                FlockStore purchases = Connect(h, store);
+                List<FlockUndeliveredPurchase> notDelivered = new List<FlockUndeliveredPurchase>();
+                purchases.PurchaseNotDelivered += notDelivered.Add;
+                store.HandBack(Sword, "token-1");
+                yield return FramesUntil(() => notDelivered.Count > 0);
+                store.HandBack(Sword, "token-1");
+                yield return null;
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopValidateReceipt), "Control: not sent again for the same player.");
+
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-a");
+                store.HandBack(Sword, "token-1");
+                yield return FramesUntil(() => store.Calls.Contains("finish:token-1"));
+
+                CollectionAssert.Contains(store.Calls, "finish:token-1", "Delivered to its buyer in the same launch.");
+            }
+        }
+
+        // The renewal failed for a passing reason, so the player is still signed in and no new sign-in is coming: the game is told.
+        [UnityTest]
+        public IEnumerator ASignInThatCouldNotBeRenewedJustNow_ReportsThePurchaseAsNotDelivered()
+        {
+            FakeStore store = new FakeStore();
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Status(401, "{\"detail\":{\"code\":\"auth.token_expired\",\"message\":\"Token expired\"}}"));
+            transport.On(FlockEndpoints.PlayerTokenRefresh, FlockFakeTransport.Status(503, "{}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                List<FlockUndeliveredPurchase> notDelivered = new List<FlockUndeliveredPurchase>();
+                purchases.PurchaseNotDelivered += notDelivered.Add;
+
+                store.HandBack(Sword, "token-1");
+                yield return FramesUntil(() => notDelivered.Count > 0);
+
+                Assert.IsTrue(h.Client.IsAuthenticated, "Control: the sign-in was kept.");
+                Assert.AreEqual(1, notDelivered.Count);
+                Assert.IsFalse(store.Calls.Contains("finish:token-1"));
+            }
+        }
+
+        // A send ended by its sign-in says nothing about the purchase: the next sign-in of the same launch sends it.
+        [UnityTest]
+        public IEnumerator SigningOutWhileAPurchaseIsSent_ItIsSentAgainAtTheNextSignIn_AndNotReportedMeanwhile()
+        {
+            FakeStore store = new FakeStore();
+            int sent = 0;
+            // The first one's request is dropped with its sign-in, as a real connection drops it.
+            FlockFakeTransport transport = BackendWhoseRedemption(() =>
+            {
+                if (++sent == 1)
+                    throw new OperationCanceledException();
+            });
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                List<FlockUndeliveredPurchase> notDelivered = new List<FlockUndeliveredPurchase>();
+                purchases.PurchaseNotDelivered += notDelivered.Add;
+                transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+
+                h.Client.Authentication.Logout();
+                transport.ReleaseGate();
+                for (int i = 0; i < 5; i++)
+                    yield return null;
+                SignIn(h, "player-a");
+                store.HandBack(Sword, "token-1");
+                yield return FramesUntil(() => store.Calls.Contains("finish:token-1"));
+
+                CollectionAssert.Contains(store.Calls, "finish:token-1", "Delivered at the next sign-in, not the next launch.");
+                Assert.AreEqual(0, notDelivered.Count);
+            }
+        }
+
+        // Handed over again before the ended send has noticed: the new sign-in sends it, not the ended one.
+        [UnityTest]
+        public IEnumerator SigningInAgain_BeforeTheEndedSendAnswers_StillSendsThePurchase()
+        {
+            FakeStore store = new FakeStore();
+            int sent = 0;
+            // The first one's request is dropped with its sign-in, as a real connection drops it.
+            FlockFakeTransport transport = BackendWhoseRedemption(() =>
+            {
+                if (++sent == 1)
+                    throw new OperationCanceledException();
+            });
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                Connect(h, store);
+                TaskCompletionSource<bool> ended = transport.GateNext(FlockEndpoints.ShopValidateReceipt);
+                store.HandBack(Sword, "token-1");
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-a");
+                transport.GateNext("nothing-more-is-held");
+
+                store.HandBack(Sword, "token-1");
+                ended.TrySetResult(true);
+                yield return FramesUntil(() => store.Calls.Contains("finish:token-1"));
+
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.ShopValidateReceipt));
+                Assert.AreEqual(1, store.Calls.FindAll(call => call == "finish:token-1").Count);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AnExpiredSignInWhileAPurchaseIsSent_ItIsSentAgainAtTheNextSignIn_AndNotReported([Values(false, true)] bool noLongerSold)
+        {
+            string sharedDir = Path.Combine(Path.GetTempPath(), "flock_store_" + Guid.NewGuid().ToString("N"));
+            if (noLongerSold)
+                ALaunchThatSoldEverything(sharedDir);
+            FakeStore store = new FakeStore();
+            FlockHttpResponse expired = FlockFakeTransport.Status(401, "{\"detail\":{\"code\":\"auth.token_expired\",\"message\":\"Token expired\"}}");
+            FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered), noLongerSold ? Catalog.Replace(SwordItem + ",", "") : null);
+            if (noLongerSold)
+                transport.OnSequence(FlockEndpoints.ShopItemById("sword"), expired, FlockFakeTransport.Ok(SwordItem));
+            else
+                transport.OnSequence(FlockEndpoints.ShopValidateReceipt, expired, FlockFakeTransport.Ok(Delivered));
+            transport.On(FlockEndpoints.PlayerTokenRefresh, FlockFakeTransport.Status(401, "{\"detail\":{\"code\":\"auth.invalid_refresh_token\",\"message\":\"Invalid refresh token\"}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport, config => config.OfflineCacheDirectory = sharedDir))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                List<FlockUndeliveredPurchase> notDelivered = new List<FlockUndeliveredPurchase>();
+                purchases.PurchaseNotDelivered += notDelivered.Add;
+
+                store.HandBack(Sword, "token-1");
+                yield return FramesUntil(() => !h.Client.IsAuthenticated);
+                Assert.IsFalse(h.Client.IsAuthenticated, "Control: the sign-in expired.");
+                Assert.AreEqual(0, notDelivered.Count, "Nothing is wrong with the purchase.");
+                SignIn(h, "player-a");
+                store.HandBack(Sword, "token-1");
+                yield return FramesUntil(() => store.Calls.Contains("finish:token-1"));
+
+                CollectionAssert.Contains(store.Calls, "finish:token-1", "Delivered at the next sign-in, not the next launch.");
+            }
+            if (Directory.Exists(sharedDir))
+                Directory.Delete(sharedDir, true);
+        }
+
+        // What the player paid for is kept whatever the offline cache's setting, which is about reads.
+        [Test]
+        public void WithTheOfflineCacheOff_AnUnfinishedPurchaseOfAnItemNoLongerSold_IsStillDelivered()
+        {
+            InASharedFolder(sharedDir =>
+            {
+                ALaunchThatSoldEverything(sharedDir, null, false);
+                FakeStore store = new FakeStore();
+                FlockFakeTransport transport = Backend(FlockFakeTransport.Ok(Delivered), Catalog.Replace(GemsItem + ",", ""));
+                transport.On(FlockEndpoints.ShopItemById("gems"), FlockFakeTransport.Ok(GemsItem));
+                using (FlockTestClient h = FlockTestClient.Create(transport, config =>
+                {
+                    config.OfflineCacheDirectory = sharedDir;
+                    config.EnableOfflineCache = false;
+                }))
+                {
+                    h.SetReachable(true);
+                    h.LoginAs("player-a");
+                    Connect(h, store);
+
+                    store.HandBack(Gems, "token-paid");
+
+                    CollectionAssert.Contains(store.Calls, "register:" + Gems + ":consumable");
+                    CollectionAssert.Contains(store.Calls, "finish:token-paid");
+                    Assert.IsNull(h.Client.SnapshotStore, "Control: reads are still not cached.");
+                }
+            });
+        }
+
+        [Test]
+        public void SetupCheck_TheServerAcceptingAMadeUpPurchase_IsAServerProblem()
+        {
+            FakeStore store = new FakeStore();
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Ok(Delivered))))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+
+                FlockStoreSetupCheck check = h.Run(() => purchases.CheckSetupAsync());
+
+                Assert.IsFalse(check.ServerCanCheckPurchases, "It took a purchase no store issued.");
+                Assert.IsFalse(check.IsReady);
+                StringAssert.Contains("no store issued", check.ServerProblem.Message);
+                Assert.IsNotEmpty(check.ServerProblem.Hint);
+            }
+        }
+
+        [Test]
+        public void SetupCheck_ThatPasses_LogsNoWarningAndNoError()
+        {
+            FakeStore store = new FakeStore();
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Status(422, ReceiptInvalid))))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                int warnings = h.Logger.Warnings.Count;
+
+                Assert.IsTrue(h.Run(() => purchases.CheckSetupAsync()).ServerCanCheckPurchases);
+
+                Assert.AreEqual(warnings, h.Logger.Warnings.Count, string.Join("\n", h.Logger.Warnings));
+                Assert.AreEqual(0, h.Logger.Errors.Count, string.Join("\n", h.Logger.Errors));
+            }
         }
     }
 }

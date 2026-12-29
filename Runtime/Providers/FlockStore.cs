@@ -74,10 +74,10 @@ namespace Flock.Providers
         /// <summary>Real-money items with no product id for this store: they cannot be bought here.</summary>
         public IReadOnlyList<ShopItem> MissingProductId { get; }
 
-        /// <summary>Whether Flock's server could ask the store about a purchase with the game's keys. False with <see cref="ServerProblem"/> set when it could not; false with no problem when there was no item to ask about, or on a web checkout (see <see cref="NotChecked"/>).</summary>
+        /// <summary>Whether Flock's server could ask the store about a purchase with the game's keys. False with <see cref="ServerProblem"/> set when it could not, or when it accepted a made-up purchase; false with no problem when there was no item to ask about, or on a web checkout (see <see cref="NotChecked"/>).</summary>
         public bool ServerCanCheckPurchases { get; }
 
-        /// <summary>Why Flock's server could not ask the store (its ErrorCode and Hint say what to fix), or null.</summary>
+        /// <summary>Why Flock's server could not ask the store, or that it accepted a made-up purchase (its Hint says what to fix), or null.</summary>
         public FlockException ServerProblem { get; }
 
         /// <summary>What this check could not look at, and how to check it instead, or null: on a web checkout, the gateway.</summary>
@@ -135,12 +135,15 @@ namespace Flock.Providers
         public readonly string ProductId;
         public readonly string TransactionId;
         public readonly object Handle;
+        // Whether the store's purchase dialog answered with it, rather than a fetch listing it.
+        public readonly bool AnswersTheDialog;
 
-        public FlockStoreOrder(string productId, string transactionId, object handle)
+        public FlockStoreOrder(string productId, string transactionId, object handle, bool answersTheDialog = false)
         {
             ProductId = productId;
-            TransactionId = transactionId;
+            TransactionId = transactionId ?? string.Empty;
             Handle = handle;
+            AnswersTheDialog = answersTheDialog;
         }
     }
 
@@ -188,7 +191,7 @@ namespace Flock.Providers
         /// <summary>Raised for every real-money purchase Flock delivers: one bought just now, one the store or the gateway was waiting to be paid for (a web checkout whose wait the game cancelled included), one left unfinished at an earlier launch or found open at a sign-in, and one a restore sent again (not the finished purchases <see cref="RestoreAsync"/> lists). Refresh the wallet and inventory here. The item is null when a web checkout's item can no longer be read. Raised on the main thread.</summary>
         public event Action<ShopItem, PurchaseResult> PurchaseCompleted;
 
-        /// <summary>Raised for every store purchase the player paid for that Flock did not deliver; it stays unfinished in the store and is sent again at the next launch. Never raised on a web checkout, which Flock's server delivers itself. Raised on the main thread.</summary>
+        /// <summary>Raised for every store purchase the player paid for that Flock refused or could not be reached for; it stays unfinished in the store and is sent again at the next launch. One whose sending a sign-out or an expired sign-in ended is not reported: it is sent again at the next sign-in. Never raised on a web checkout, which Flock's server delivers itself. Raised on the main thread.</summary>
         public event Action<FlockUndeliveredPurchase> PurchaseNotDelivered;
 
         /// <summary>What this connection pays through: <see cref="PaymentProviders.GooglePlay"/> or <see cref="PaymentProviders.AppleAppStore"/>, the web gateway named in <see cref="FlockStoreOptions.PaymentProvider"/>, or null for a web checkout through the game's one active gateway.</summary>
@@ -200,12 +203,29 @@ namespace Flock.Providers
         // Unity IAP 5's connection, set by its assembly when the game has Unity IAP 5; a store is refused without it.
         internal static Func<IFlockStoreConnection> StoreLibrary;
 
-        private sealed class Buying
+        internal sealed class Buying
         {
             public ShopItem Item;
             // The sign-in the store's dialog was opened under, null until then; the call's wait ends with it.
             public int? SignIn;
+            public string ProductId;
             public readonly TaskCompletionSource<PurchaseResult> Done = new TaskCompletionSource<PurchaseResult>();
+        }
+
+        // One store purchase sent to Flock, kept by the client for the launch, so a new connection neither sends it again nor loses one under way.
+        internal sealed class Sending
+        {
+            // The sign-in it is sent for: once that ends, the next one sends it again.
+            public int SignIn;
+            public FlockStoreOrder Order;
+            // The connection that finishes and reports it, the latest the store handed it to; null while only a restore sends it.
+            public FlockStore Store;
+            // The purchase call it answers, when the store's dialog did.
+            public Buying Buying;
+            public bool Ended;
+            // The player Flock refused it for as another player's purchase: a sign-in of anyone else, its buyer above all, sends it again.
+            public string NotBoughtBy;
+            public Task<PurchaseResult> Delivery;
         }
 
         // Null on a web checkout, which pays through _web.
@@ -219,11 +239,10 @@ namespace Flock.Providers
         // Products this store sold at an earlier launch for items the shops no longer list (switched off or removed in the dashboard), by product id:
         // a purchase of one paid for and not yet delivered is still sent to Flock, which delivers what was paid for.
         private readonly Dictionary<string, string> _soldBefore = new Dictionary<string, string>();
-        private readonly Dictionary<string, Buying> _buying = new Dictionary<string, Buying>();
-        // A store's unfinished purchase is sent once a launch (payment plan D-P3); the next launch, or the player's restore, sends it again.
-        private readonly HashSet<string> _sentThisLaunch = new HashSet<string>();
-        // Purchases being sent to Flock now, which a restore leaves to their send.
-        private readonly HashSet<string> _sendingNow = new HashSet<string>();
+        // The purchase call under way: a store shows one dialog at a time.
+        private Buying _buying;
+        // The call whose store dialog is open, kept until the store answers it, even once the call itself has ended.
+        private Buying _dialog;
         // Purchases the store handed over before the shops were read or anyone signed in; sent once both are true.
         private readonly List<FlockStoreOrder> _waiting = new List<FlockStoreOrder>();
         private bool _ready;
@@ -330,16 +349,19 @@ namespace Flock.Providers
             if (_connection == null)
                 return await _web.PurchaseAsync(shopItem, cancellationToken);
             string productId = ProductOf(shopItem?.Id, out ShopItem item);
-            if (_buying.ContainsKey(productId))
-                throw new FlockValidationException("This product is already being bought") { Hint = "Wait for the first PurchaseAsync of it to end before starting another." };
+            if (_buying != null || _dialog != null)
+                throw new FlockValidationException("Another store purchase is under way")
+                {
+                    Hint = "Wait for it to end, and for the store's purchase dialog to close, before starting another. If no dialog is on screen any more (the store never answered it), Dispose the FlockStore and connect again: a purchase paid meanwhile is handed back to the new connection."
+                };
             if (!FlockClient.Instance.IsAuthenticated)
                 throw new FlockAuthException("No player is signed in") { Hint = FlockErrorHints.SignInFirst };
             // The sign-in the purchase is for, so the store never charges for a player who signed in while the item was read.
             int signIn = _client.SignInNumber;
 
-            // Taken before the first await, so a second call for this product meanwhile is refused rather than overwriting this one.
-            Buying buying = new Buying { Item = item };
-            _buying[productId] = buying;
+            // Taken before the first await, so a second call meanwhile is refused rather than overwriting this one.
+            Buying buying = new Buying { Item = item, ProductId = productId };
+            _buying = buying;
             try
             {
                 // Switched off in the dashboard since the store connected: refused before the store takes the payment, as a wallet purchase is.
@@ -356,15 +378,39 @@ namespace Flock.Providers
                     // Cancelled before the store's dialog opens: the dialog never opens for a call that reported cancelled.
                     cancellationToken.ThrowIfCancellationRequested();
                     buying.SignIn = signIn;
-                    _connection.Buy(productId);
+                    OpenTheDialog(buying);
                     return await buying.Done.Task;
                 }
             }
             finally
             {
-                if (_buying.TryGetValue(productId, out Buying current) && current == buying)
-                    _buying.Remove(productId);
+                if (_buying == buying)
+                    _buying = null;
             }
+        }
+
+        private void OpenTheDialog(Buying buying)
+        {
+            _dialog = buying;
+            try
+            {
+                _connection.Buy(buying.ProductId);
+            }
+            catch
+            {
+                _dialog = null;
+                throw;
+            }
+        }
+
+        // The purchase the store's dialog was opened for, as the store answers it; null when no dialog is open for that product.
+        private Buying CloseTheDialog(string productId)
+        {
+            if (_dialog == null || _dialog.ProductId != productId)
+                return null;
+            Buying answered = _dialog;
+            _dialog = null;
+            return answered;
         }
 
         /// <summary>A real-money item's price to show this player, rather than its Price in the currency's smallest unit. On a phone, as the store shows it, in their currency and with their taxes: null when the store did not find the item's product, and refused for an item with no product id for this store. On a web checkout, the item's own price.</summary>
@@ -390,7 +436,9 @@ namespace Flock.Providers
             // The sign-in the restore is for: the store's purchases are never sent as a player who signed in meanwhile.
             int signIn = _client.SignInNumber;
             // The player asked: an unfinished purchase whose send this launch has ended goes again when the fetch hands it over.
-            _sentThisLaunch.RemoveWhere(transaction => !_sendingNow.Contains(transaction));
+            foreach (KeyValuePair<string, Sending> sent in new List<KeyValuePair<string, Sending>>(_client.Shop.StoreSends))
+                if (sent.Value.Ended)
+                    _client.Shop.StoreSends.Remove(sent.Key);
             IReadOnlyList<FlockStoreOrder> owned = await _connection.FetchOwnedPurchasesAsync(cancellationToken);
             List<ShopItem> restored = new List<ShopItem>();
             List<FlockUndeliveredPurchase> notDelivered = new List<FlockUndeliveredPurchase>();
@@ -411,7 +459,7 @@ namespace Flock.Providers
                     item = item ?? await FlockClient.Instance.Shop.GetItemAsync(_soldBefore[order.ProductId], cancellationToken);
                     if (_client.SignInNumber != signIn)
                         throw new OperationCanceledException("The player signed out or changed while the store's purchases were restored, so the rest were not sent");
-                    await FlockClient.Instance.Shop.RedeemStoreReceiptAsync(item.Id, ReceiptOf(order), cancellationToken);
+                    await RestoreOneAsync(order, item, signIn, cancellationToken);
                     restored.Add(item);
                 }
                 catch (FlockException refused)
@@ -459,7 +507,10 @@ namespace Flock.Providers
                 try
                 {
                     await FlockClient.Instance.Shop.RedeemStoreReceiptAsync(askAbout.Id, MadeUpReceipt(askedProduct), cancellationToken);
-                    serverCanCheck = true;
+                    serverProblem = new FlockException("Flock's server accepted a purchase no store issued, so it does not check purchases with the store")
+                    {
+                        Hint = "Check the store's settings under Monetization > Payments in the Flock dashboard. If they look right, the Flock server itself does not ask the store, which nothing in the game can change; whoever runs that server fixes it."
+                    };
                 }
                 catch (FlockException refused) when (refused.ErrorCode == FlockErrorCode.PaymentProviderReceiptInvalid)
                 {
@@ -537,9 +588,9 @@ namespace Flock.Providers
             FlockEvents.OnAuthExpired -= EndTheWaitsOfAnEndedSignIn;
             FlockEvents.OnShutdown -= EndTheWaitsAsFlockShutsDown;
             _waiting.Clear();
-            foreach (Buying buying in new List<Buying>(_buying.Values))
-                buying.Done.TrySetCanceled();
-            _buying.Clear();
+            _buying?.Done.TrySetCanceled();
+            _buying = null;
+            _dialog = null;
         }
 
         // Without Unity IAP 5 in the project, what to install; with it, its Flock connection (Flock.Shop.UnityIap) was left out of the build.
@@ -663,9 +714,7 @@ namespace Flock.Providers
         private List<FlockStoreProduct> RememberProducts()
         {
             List<FlockStoreProduct> soldBefore = new List<FlockStoreProduct>();
-            FlockSnapshotStore disk = _client.SnapshotStore;
-            if (disk == null)
-                return soldBefore;
+            FlockSnapshotStore disk = _client.StateStore;
             string key = FlockGameKey.Named("products-" + PaymentProvider, _client.InitConfig.GameKey);
             if (!disk.TryRead(SoldProductsScope, key, out Dictionary<string, SoldProduct> sold) || sold == null)
                 sold = new Dictionary<string, SoldProduct>();
@@ -709,19 +758,12 @@ namespace Flock.Providers
         // A purchase call's wait belongs to the sign-in it opened the store's dialog under; the store's purchase is held and sent again at a later sign-in.
         private void EndTheWaitsOfAnEndedSignIn()
         {
-            foreach (Buying buying in new List<Buying>(_buying.Values))
-            {
-                if (buying.SignIn.HasValue && buying.SignIn != _client.SignInNumber)
-                    buying.Done.TrySetException(new OperationCanceledException("The player signed out or changed while the store's purchase was waited for; once paid, it is delivered to the player who bought it at a later sign-in of theirs, or through RestoreAsync"));
-            }
+            if (_buying?.SignIn != null && _buying.SignIn != _client.SignInNumber)
+                _buying.Done.TrySetException(new OperationCanceledException("The player signed out or changed while the store's purchase was waited for; once paid, it is delivered to the player who bought it at a later sign-in of theirs, or through RestoreAsync"));
         }
 
         // Flock shutting down ends every purchase call's wait, as Dispose does; this connection no longer acts, and the store hands a purchase paid later back to the next one.
-        private void EndTheWaitsAsFlockShutsDown()
-        {
-            foreach (Buying buying in new List<Buying>(_buying.Values))
-                buying.Done.TrySetCanceled();
-        }
+        private void EndTheWaitsAsFlockShutsDown() => _buying?.Done.TrySetCanceled();
 
         // Purchases that waited for a sign-in go now, and the store is asked for any it still holds (Google hands them back only when asked).
         private void HandleSignedIn(FlockAuthInfo signIn)
@@ -741,12 +783,14 @@ namespace Flock.Providers
         {
             if (_disposed || !FlockClient.IsInitialized || FlockClient.Instance != _client || string.IsNullOrEmpty(order.ProductId))
                 return;
+            // Only the dialog's own answer ends the call that opened it; a purchase a fetch lists is another one.
+            // shortcut: a parent's approval of an earlier purchase of this product, arriving while its dialog is open, reads as the dialog's answer; tell them apart once Unity IAP names the purchase an order answers.
+            Buying buying = order.AnswersTheDialog ? CloseTheDialog(order.ProductId) : null;
             if (!_ready)
             {
                 Hold(order);
                 return;
             }
-            _buying.TryGetValue(order.ProductId, out Buying buying);
             ShopItem item = buying?.Item;
             if (item == null && !_itemByProduct.TryGetValue(order.ProductId, out item) && !_productsSoldTwice.Contains(order.ProductId) && !_soldBefore.ContainsKey(order.ProductId))
                 return; // Not a Flock item's product: the game finishes its own purchases.
@@ -755,78 +799,144 @@ namespace Flock.Providers
                 Hold(order);
                 return;
             }
-            if (!_sentThisLaunch.Add(order.TransactionId))
-                return;
-            if (item == null && _soldBefore.TryGetValue(order.ProductId, out string soldItemId))
+            if (_client.Shop.StoreSends.TryGetValue(order.TransactionId, out Sending earlier))
             {
-                SendForAnItemNoLongerSold(order, soldItemId);
-                return;
+                if (IsUnderWay(earlier))
+                {
+                    // Sent once: this connection, and the call the dialog answered, take over its outcome.
+                    earlier.Store = this;
+                    earlier.Order = order;
+                    earlier.Buying = buying ?? earlier.Buying;
+                    return;
+                }
+                // Sent once a launch, unless it was sent as a player who did not buy it, or the player buys it again and the store answers with the purchase it still holds.
+                if (earlier.Ended && buying == null && (earlier.NotBoughtBy == null || earlier.NotBoughtBy == _client.CurrentPlayerId))
+                    return;
             }
-            if (item == null)
+            Sending sending = StartSending(order, _client.SignInNumber);
+            sending.Store = this;
+            sending.Buying = buying;
+            if (item == null && !_soldBefore.ContainsKey(order.ProductId))
             {
+                sending.Ended = true;
                 RaiseNotDelivered(null, order.ProductId, SoldTwice(order.ProductId, " The purchase stays unfinished in the store and is matched at the next launch."));
                 return;
             }
-            Send(order, item, buying);
+            Send(sending, item);
         }
 
-        private async void Send(FlockStoreOrder order, ShopItem item, Buying buying)
+        private bool IsUnderWay(Sending sending) => !sending.Ended && sending.SignIn == _client.SignInNumber;
+
+        private Sending StartSending(FlockStoreOrder order, int signIn)
         {
-            _sendingNow.Add(order.TransactionId);
-            PurchaseResult delivery;
+            Sending sending = new Sending { Order = order, SignIn = signIn };
+            _client.Shop.StoreSends[order.TransactionId] = sending;
+            return sending;
+        }
+
+        // As if it was never sent, unless a later sign-in has started sending it since.
+        private void Forget(Sending sending)
+        {
+            if (_client.Shop.StoreSends.TryGetValue(sending.Order.TransactionId, out Sending current) && current == sending)
+                _client.Shop.StoreSends.Remove(sending.Order.TransactionId);
+        }
+
+        // Its outcome is raised and answered as it ends; nobody awaits this.
+        private async void Send(Sending sending, ShopItem item)
+        {
+            sending.Delivery = DeliverAsync(sending, item);
             try
             {
-                delivery = await FlockClient.Instance.Shop.RedeemStoreReceiptAsync(item.Id, ReceiptOf(order));
+                await sending.Delivery;
             }
-            catch (FlockException refused)
+            catch (FlockException)
             {
-                _sendingNow.Remove(order.TransactionId);
-                buying?.Done.TrySetException(refused);
-                RaiseNotDelivered(item, order.ProductId, refused);
-                return;
             }
             catch (OperationCanceledException)
             {
-                // The player signed out or changed while it was sent: it stays unfinished for the next launch.
-                _sendingNow.Remove(order.TransactionId);
-                buying?.Done.TrySetCanceled();
-                return;
             }
+        }
 
+        // An owned purchase, sent for the restore; one already on its way to Flock is waited for instead of sent twice. The caller's
+        // cancel ends its own wait, never the sending: another restore, or the store handing the purchase over, may count on it.
+        private async Task RestoreOneAsync(FlockStoreOrder order, ShopItem item, int signIn, CancellationToken cancellationToken)
+        {
+            if (!_client.Shop.StoreSends.TryGetValue(order.TransactionId, out Sending sending) || !IsUnderWay(sending))
+            {
+                sending = StartSending(order, signIn);
+                Send(sending, item);
+            }
+            await DoneOrCancelled(sending.Delivery, cancellationToken);
+        }
+
+        // Has Flock deliver a purchase the store charged for, then finishes and reports it through the connection it belongs to by then.
+        // No item: one the shops no longer list, whose own read still finds it switched off, and Flock delivers what was paid for or says why not.
+        private async Task<PurchaseResult> DeliverAsync(Sending sending, ShopItem item)
+        {
+            PurchaseResult delivery;
             try
             {
-                _connection.Finish(order);
+                item = item ?? await _client.Shop.GetItemAsync(_soldBefore[sending.Order.ProductId]);
+                if (_client.SignInNumber != sending.SignIn)
+                    throw new OperationCanceledException("The player signed out or changed while the store's purchase was sent");
+                delivery = await _client.Shop.RedeemStoreReceiptAsync(item.Id, ReceiptOf(sending.Order));
+            }
+            catch (OperationCanceledException)
+            {
+                Forget(sending);
+                sending.Buying?.Done.TrySetCanceled();
+                throw;
+            }
+            catch (FlockException refused)
+            {
+                // Its sign-in ended (an expired one that could not be renewed included): the next one sends it, so nothing needs attention.
+                if (_client.SignInNumber != sending.SignIn)
+                {
+                    Forget(sending);
+                    sending.Buying?.Done.TrySetException(refused);
+                    throw;
+                }
+                if (refused.ErrorCode == FlockErrorCode.PaymentProviderReceiptBelongsToAnotherPlayer)
+                    sending.NotBoughtBy = _client.CurrentPlayerId;
+                EndSending(sending);
+                sending.Buying?.Done.TrySetException(refused);
+                sending.Store?.RaiseNotDelivered(item, sending.Order.ProductId, refused);
+                throw;
+            }
+            EndSending(sending);
+            // Sent again meanwhile by a later sign-in of the same player: that one finishes and reports it, once.
+            if (_client.Shop.StoreSends.TryGetValue(sending.Order.TransactionId, out Sending latest) && latest != sending)
+                sending.Buying?.Done.TrySetResult(delivery);
+            else
+                sending.Store?.FinishAndReport(sending, item, delivery);
+            return delivery;
+        }
+
+        // A purchase only a restore sent is not one the store handed over, so it does not count as this launch's send.
+        private void EndSending(Sending sending)
+        {
+            sending.Ended = true;
+            if (sending.Store == null)
+                Forget(sending);
+        }
+
+        private void FinishAndReport(Sending sending, ShopItem item, PurchaseResult delivery)
+        {
+            try
+            {
+                _connection.Finish(sending.Order);
             }
             catch (Exception notFinished)
             {
                 // Delivered all the same: the store hands it back, and Flock answers the repeat with this delivery.
-                FlockClient.Instance.Logger.LogWarning($"Flock delivered the purchase of '{item.Name}', but the store could not finish it: {notFinished.Message}");
+                _client.Logger.LogWarning($"Flock delivered the purchase of '{item.Name}', but the store could not finish it: {notFinished.Message}");
             }
-            _sendingNow.Remove(order.TransactionId);
-            buying?.Done.TrySetResult(delivery);
+            sending.Buying?.Done.TrySetResult(delivery);
             RaiseCompleted(item, delivery);
         }
 
         private void RaiseCompleted(ShopItem item, PurchaseResult delivery)
             => FlockEvents.InvokeEach(PurchaseCompleted, item, delivery, $"{nameof(FlockStore)}.{nameof(PurchaseCompleted)}");
-
-        // Paid for an item the shops no longer list: its own read still finds a switched-off item, and Flock delivers what was paid for or says why not.
-        private async void SendForAnItemNoLongerSold(FlockStoreOrder order, string shopItemId)
-        {
-            _sendingNow.Add(order.TransactionId);
-            ShopItem item;
-            try
-            {
-                item = await FlockClient.Instance.Shop.GetItemAsync(shopItemId);
-            }
-            catch (FlockException notRead)
-            {
-                _sendingNow.Remove(order.TransactionId);
-                RaiseNotDelivered(null, order.ProductId, notRead);
-                return;
-            }
-            Send(order, item, null);
-        }
 
         private void Hold(FlockStoreOrder order)
         {
@@ -837,11 +947,11 @@ namespace Flock.Providers
         // The store is waiting for the payment or a parent's approval: the call answers pending, and PurchaseCompleted follows once paid.
         private void HandleDeferred(FlockStoreOrder order)
         {
-            if (order.ProductId != null && _buying.TryGetValue(order.ProductId, out Buying buying))
-            {
-                RecordStorePurchase(FlockDefaultEvents.Deferred, buying, order.ProductId);
-                buying.Done.TrySetResult(new PurchaseResult { ItemType = buying.Item.Type, Status = PurchaseResultStatuses.Pending });
-            }
+            Buying buying = CloseTheDialog(order.ProductId);
+            if (buying == null)
+                return;
+            RecordStorePurchase(FlockDefaultEvents.Deferred, buying, order.ProductId);
+            buying.Done.TrySetResult(new PurchaseResult { ItemType = buying.Item.Type, Status = PurchaseResultStatuses.Pending });
         }
 
         // What only the device sees: the store's dialog cancelled, failed or deferred a purchase. A paid one is the server's to record.
@@ -865,7 +975,8 @@ namespace Flock.Providers
 
         private void HandleFailed(FlockStoreFailure failure)
         {
-            if (failure.ProductId == null || !_buying.TryGetValue(failure.ProductId, out Buying buying))
+            Buying buying = CloseTheDialog(failure.ProductId);
+            if (buying == null)
                 return;
             string reason = failure.Reason ?? FlockStoreFailureReasons.Unknown;
             RecordStorePurchase(reason == FlockStoreFailureReasons.Cancelled ? FlockDefaultEvents.Cancelled : FlockDefaultEvents.Failed, buying, failure.ProductId);

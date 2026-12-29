@@ -48,7 +48,10 @@ namespace Flock
         private readonly FlockInitConfig _initConfig;
         private readonly IFlockLogger _logger;
         private readonly RetryHandler _retryHandler;
+        // Answers kept for offline reads; null when the game turned the offline cache off.
         private readonly FlockSnapshotStore _snapshotStore;
+        // What exists nowhere else (never a cached answer), in the same folder: kept whatever the offline cache's setting.
+        private readonly FlockSnapshotStore _stateStore;
         //To avoid refresh deadlocks
         private readonly SemaphoreSlim _refreshSemaphore = new SemaphoreSlim(1, 1);
         // Bumped on every successful refresh so queued waiters can detect "someone already refreshed" without
@@ -160,9 +163,8 @@ namespace Flock
             _logger.LogInfo($"Token persistence provider: {(tokenStore is FlockGameTokenStore game ? game.PlatformStoreName + " (one sign-in for each game)" : tokenStore?.GetType().Name ?? "<disabled>")}");
             _retryHandler = new RetryHandler(initConfig.RetryPolicy, _logger);
             FlockHttpClient.Configure(initConfig.HttpTimeout);
-            _snapshotStore = initConfig.EnableOfflineCache
-                ? new FlockSnapshotStore(initConfig.OfflineCacheDirectory, _logger)
-                : null;
+            _stateStore = new FlockSnapshotStore(initConfig.OfflineCacheDirectory, _logger);
+            _snapshotStore = initConfig.EnableOfflineCache ? _stateStore : null;
         }
 
         /// <summary>Synchronously creates the SDK from a config with a baked Game Version ID — no network. Throws if the ID is missing; raises <see cref="FlockEvents.OnInitialized"/>/<see cref="FlockEvents.OnInitializationFailed"/>.</summary>
@@ -321,6 +323,7 @@ namespace Flock
             _logger = mainClient._logger;
             _retryHandler = mainClient._retryHandler;
             _snapshotStore = mainClient._snapshotStore;
+            _stateStore = mainClient._stateStore;
 #if !FLOCK_NO_PLAYER
             _playerData = new PlayerProvider(this);
 #endif
@@ -519,6 +522,7 @@ namespace Flock
         internal RetryHandler RetryHandler => _retryHandler;
         internal FlockInitConfig InitConfig => _initConfig;
         internal FlockSnapshotStore SnapshotStore => _snapshotStore;
+        internal FlockSnapshotStore StateStore => _stateStore;
 
         // Reachability seam: production reads Application.internetReachability; tests override to force offline.
         // Non-behavioral — the default is identical to the previous inline check.

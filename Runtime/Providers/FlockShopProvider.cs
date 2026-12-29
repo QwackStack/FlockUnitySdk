@@ -35,6 +35,10 @@ namespace Flock.Providers
         // Set by FlockStore once it connects and cleared when it is disposed.
         internal IFlockStoreCheckout ConnectedStore { get; set; }
 
+        // The store's purchases FlockStore sent to Flock this launch, by the store's transaction id: a store's unfinished purchase is sent once a
+        // launch (payment plan D-P3), whichever connection the store hands it to; the next launch, or the player's restore, sends it again.
+        internal readonly Dictionary<string, FlockStore.Sending> StoreSends = new Dictionary<string, FlockStore.Sending>();
+
         // Full paginated response cache — page metadata (total/page/limit) isn't part of the Shop entity, so it isn't folded into _shopsById.
         private readonly Dictionary<string, PaginatedResponse<Shop>> _shopPages = new Dictionary<string, PaginatedResponse<Shop>>();
 

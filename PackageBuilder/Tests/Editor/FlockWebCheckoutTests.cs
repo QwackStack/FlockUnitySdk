@@ -263,6 +263,33 @@ namespace Flock.Tests.Editor
             => FlockFakeTransport.Ok("{\"items\":[{\"id\":\"pd-wallet\",\"player_template_id\":\"tpl-wallet\",\"player_id\":\"player-a\",\"data\":[{\"type\":\"object\",\"value\":[" +
                 "{\"type\":\"integer\",\"value\":" + gems + ",\"type_name\":\"currency\",\"field_name\":\"Gems\"}],\"type_name\":\"wallet\",\"field_name\":\"game_currencies\"}]}],\"total\":1,\"page\":1,\"limit\":100}");
 
+        // The server refuses a player with no wallet before it opens a checkout: nothing was charged, no page opens and nothing is left to wait for.
+        [UnityTest]
+        public IEnumerator Buy_APlayerWithNoWallet_IsRefusedForCertain_AndOpensNoPage(
+            [Values("shop.wallet_not_found", "shop.currency_template_not_found")] string code)
+        {
+            FlockFakeTransport transport = Backend();
+            transport.On(FlockEndpoints.ShopCheckout, FlockFakeTransport.Coded(404, code));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                List<string> pages = new List<string>();
+                FlockStore checkout = Connect(h, pages);
+
+                Task<PurchaseResult> buying = h.Client.Shop.PurchaseAsync("sword");
+                yield return Frames(h, () => buying.IsCompleted, "The purchase ended");
+
+                FlockException refused = FailureOf(buying) as FlockException;
+                Assert.IsNotNull(refused, FailureOf(buying)?.ToString());
+                Assert.AreEqual(code, refused.Code);
+                Assert.IsFalse(refused.OutcomeUnknown, "The server said no, so nothing was charged.");
+                StringAssert.Contains("nothing was charged", refused.Hint);
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.ShopCheckout), "Not sent again.");
+                CollectionAssert.IsEmpty(pages);
+                checkout.Dispose();
+            }
+        }
+
         [UnityTest]
         public IEnumerator Buy_ACheckoutThatEndsUnpaid_ThrowsWhy_AndReportsNothing(
             [Values(PurchaseResultStatuses.Failed, PurchaseResultStatuses.Expired)] string status)

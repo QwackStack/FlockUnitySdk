@@ -244,7 +244,7 @@ namespace Flock.Samples
             catch (FlockException unknown) when (unknown.OutcomeUnknown)
             {
                 // No answer said whether it went through: what the player holds, read below, says which.
-                Say($"Flock did not answer, so {item.Name} may have been bought: reading the wallet and inventory again.");
+                Say($"Flock did not answer, so {item.Name} may have been bought: reading the wallet and inventory again. {unknown.Message}");
             }
             catch (FlockException refused)
             {
@@ -262,7 +262,7 @@ namespace Flock.Samples
             }
             catch (FlockException unknown) when (unknown.OutcomeUnknown)
             {
-                Say($"Flock did not answer, so {item.Name} may have been used: reading the inventory again.");
+                Say($"Flock did not answer, so {item.Name} may have been used: reading the inventory again. {unknown.Message}");
             }
             await RefreshSafelyAsync();
         }
@@ -339,6 +339,7 @@ namespace Flock.Samples
 
         private async void RefreshInTheBackgroundAsync() => await RefreshSafelyAsync();
 
+        // What to do on this screen, then the SDK's own cause and fix.
         private static string StoreAnswer(ShopItem item, FlockStoreException notTaken)
         {
             switch (notTaken.Reason)
@@ -346,19 +347,9 @@ namespace Flock.Samples
                 case FlockStoreFailureReasons.Cancelled:
                     return "Cancelled: nothing was bought.";
                 case FlockStoreFailureReasons.AlreadyOwned:
-                    return $"This store account already owns {item.Name}: tap Restore purchases.";
-                case FlockStoreFailureReasons.AlreadyPending:
-                    return $"A purchase of {item.Name} is already waiting for its payment.";
-                case FlockStoreFailureReasons.PaymentDeclined:
-                    return "The payment was declined: nothing was charged.";
-                case FlockStoreFailureReasons.Expired:
-                    return "The checkout closed unpaid after an hour: nothing was charged.";
-                case FlockStoreFailureReasons.StoreUnavailable:
-                    return "The store could not take the payment, so nothing was charged: check the connection and the way to pay, then try again.";
-                case FlockStoreFailureReasons.NotSignedInToTheStore:
-                    return "Sign in to the store on this device, then buy again.";
+                    return $"This store account already owns {item.Name}: tap Restore purchases. {notTaken.Message}";
                 default:
-                    return notTaken.Message;
+                    return $"{item.Name} was not bought. {notTaken.Message}";
             }
         }
 
@@ -379,7 +370,9 @@ namespace Flock.Samples
             if (check.NotChecked != null)
                 Say("Not checked: " + check.NotChecked);
             if (check.IsReady)
-                Say("The store setup is complete: the store has every real-money item, and Flock's server can ask it about purchases.");
+                Say(check.ServerCanCheckPurchases
+                    ? "The store setup is complete: the store has every real-money item, and Flock's server can ask it about purchases."
+                    : "Nothing was found to fix in the shop's items.");
             foreach (ShopItem missing in check.NotFoundInTheStore)
                 Say($"The store has no product '{missing.StoreProductIds[_store.PaymentProvider]}' for {missing.Name}: create it in the store, or correct the id on the item in the Flock dashboard.");
             foreach (ShopItem noId in check.MissingProductId)

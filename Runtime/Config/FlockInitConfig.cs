@@ -55,6 +55,7 @@ namespace Flock.Config
         /// When true, read-API responses are snapshotted to disk and served as a fallback
         /// when the network is unavailable. Disable on WebGL — persistentDataPath there
         /// does not support synchronous writes.
+        /// The products a phone's store sold before are kept whatever this says.
         /// </summary>
         public bool EnableOfflineCache { get; set; } = true;
 
