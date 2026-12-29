@@ -196,6 +196,55 @@ namespace Flock.Providers
             return result.Updated;
         }
 
+        // The sign-in's own, so a change of the last player's that got no answer never holds up the next one's.
+        private FlockTurns _preferencesTurn = new FlockTurns(1);
+        private int? _preferencesTurnSignIn;
+
+        /// <summary>Whether the signed-in player gets notifications by push and by email, read now from the server.</summary>
+        public Task<NotificationPreferences> GetPreferencesAsync(CancellationToken cancellationToken = default)
+        {
+            RequireAuthenticated();
+            return ExecuteAsync(
+                async () => PreferencesIn(await FlockHttpClient.GetAsync<GenericResponse<NotificationPreferences>>(
+                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationPreferences}", Client.GetBaseHeaders(), cancellationToken)),
+                "Fetch notification preferences", cancellationToken, actsForSignIn: SignInToActFor);
+        }
+
+        /// <summary>Turns push, email or both on or off for the signed-in player, and returns what is in force; leave one null to keep it. Notifications already waiting to be sent follow it too.</summary>
+        public async Task<NotificationPreferences> UpdatePreferencesAsync(bool? pushEnabled = null, bool? emailEnabled = null, CancellationToken cancellationToken = default)
+        {
+            RequireAuthenticated();
+            if (pushEnabled == null && emailEnabled == null)
+                throw new FlockValidationException("Nothing to update: neither push nor email was given") { Hint = "Pass pushEnabled, emailEnabled or both." };
+            UpdateNotificationPreferencesInput change = new UpdateNotificationPreferencesInput { PushEnabled = pushEnabled, EmailEnabled = emailEnabled };
+            int? signIn = SignInToActFor;
+            // In turn, so one sent again after a failure never lands on top of a newer choice.
+            if (_preferencesTurnSignIn != signIn)
+            {
+                _preferencesTurn = new FlockTurns(1);
+                _preferencesTurnSignIn = signIn;
+            }
+            FlockTurns turn = _preferencesTurn;
+            await turn.TakeAsync(cancellationToken);
+            try
+            {
+                return await ExecuteAsync(
+                    async () => PreferencesIn(await FlockHttpClient.PutAsync<GenericResponse<NotificationPreferences>>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationPreferences}", change, Client.GetBaseHeaders(), cancellationToken)),
+                    "Update notification preferences", cancellationToken, actsForSignIn: signIn);
+            }
+            finally
+            {
+                turn.Release();
+            }
+        }
+
+        private NotificationPreferences PreferencesIn(GenericResponse<NotificationPreferences> response)
+        {
+            ValidateResponse(response);
+            return response.Result;
+        }
+
         /// <summary>Acquires this device's push token from the OS and registers it in one call — no token argument needed.</summary>
         /// <remarks>Works on iOS when <c>com.unity.mobile.notifications</c> is installed (APNs is an OS service, so nothing else is required). Android cannot work this way: an FCM token comes from Google's messaging client, which ships as the Firebase SDK and cannot be a package dependency — fetch it yourself and use the token overload. Throws with that explanation everywhere else.</remarks>
         public async Task<DeviceToken> RegisterThisDeviceAsync(CancellationToken cancellationToken = default)

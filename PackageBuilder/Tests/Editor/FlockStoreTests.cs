@@ -2183,5 +2183,26 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(0, h.Logger.Errors.Count, string.Join("\n", h.Logger.Errors));
             }
         }
+
+        [TestCase("refunded", 0)]
+        [TestCase("paid", 1)]
+        public void APurchaseHandedBack_IsClosedAtTheStore_AndRaisesCompletedOnlyWhenNotRefunded(string status, int raised)
+        {
+            FakeStore store = new FakeStore();
+            using (FlockTestClient h = FlockTestClient.Create(Backend(FlockFakeTransport.Ok(Delivered.Replace("\"status\":\"paid\"", "\"status\":\"" + status + "\"")))))
+            {
+                h.SetReachable(true);
+                h.LoginAs("player-a");
+                FlockStore purchases = Connect(h, store);
+                int completed = 0;
+                purchases.PurchaseCompleted += (item, result) => completed++;
+
+                store.HandBack(Gems, "token-1");
+
+                Assert.AreEqual(raised, completed);
+                CollectionAssert.Contains(store.Calls, "finish:token-1");
+                Assert.AreEqual(raised == 0, h.Logger.Logged(h.Logger.Infos, "was refunded"));
+            }
+        }
     }
 }

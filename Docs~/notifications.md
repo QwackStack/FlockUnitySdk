@@ -274,6 +274,38 @@ public static class Reminders
 
 That one is bookkeeping rather than a server query: it only knows this install's own schedules and infers delivery from the clock, dropping entries once their time passes. Prefer `GetScheduledAsync` and keep this for offline reads. `CancelAllScheduledAsync` uses the server list and falls back to this one if that read fails (a refused API key or a Game Version ID of another game is thrown instead, since every cancel would be refused too). `ClearCache()` preserves the local list; it's state, not cache.
 
+## What the player wants to get
+
+A player can turn push and email off, each on its own. Both are on until then, and the in-game inbox always gets every notification.
+
+```csharp
+using System.Threading.Tasks;
+using Flock;
+using Flock.Models;
+
+public static class NotificationSettings
+{
+    public static async Task ShowAsync()
+    {
+        NotificationPreferences now = await FlockClient.Instance.Notification.GetPreferencesAsync();
+        SetSwitches(now);
+    }
+
+    // Leave out the one the player did not change.
+    public static async Task PushToggledAsync(bool on)
+    {
+        SetSwitches(await FlockClient.Instance.Notification.UpdatePreferencesAsync(pushEnabled: on));
+    }
+
+    private static void SetSwitches(NotificationPreferences preferences)
+    {
+        // Show preferences.PushEnabled and preferences.EmailEnabled on your settings screen.
+    }
+}
+```
+
+The choice is kept on the server for the player, so it holds on every device. A notification already waiting to be sent follows it too.
+
 ## Push device tokens
 
 Push needs a **device token** issued by the OS — FCM on Android, APNs on iOS. Flock stores it and pushes to it; it never creates one. How much work that is differs sharply by platform, because APNs is an operating-system service while FCM is a Google library.
@@ -385,7 +417,6 @@ Reads are snapshotted to disk and served when the server is unreachable, keyed p
 - **The catalog can't tell locales apart.** `GetTemplatesAsync` returns one entry per locale, all sharing a name and differing only by ID, because the client projection carries no `locale` field. Use `GetTemplateByNameAsync(name, locale)` when the locale matters.
 - **Push has not yet been seen end to end from this SDK.** The backend does deliver to FCM/APNs, and registration is wired, but nobody has watched a banner arrive on a real device via Flock. Obtaining the token remains the game's job — see the platform table above.
 - **Desktop can never receive push** — see the platform table above. This is a platform constraint, not a Flock one.
-- **No player-facing notification preferences.** The preferences routes are dashboard-scoped to studio staff, so players have no opt-out through the SDK.
 
 ## Related
 

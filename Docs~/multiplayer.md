@@ -997,7 +997,8 @@ address otherwise. Outside a local network, players reach that address only thro
 ## What counts as an API call
 
 The background reads (the party, a search, the session, waiting for the host to say where it is), heartbeats and the request held for live
-updates are not billed. They share a limit of 120 a minute per player; the SDK's defaults use under 60. Actions are billed as usual:
+updates are not billed. The reads and heartbeats share a limit of 120 a minute per player: the SDK's defaults use under 60, and more while changes keep
+arriving. The held request has a limit of its own. Actions are billed as usual:
 making or joining a party or session, starting a search, leaving, the host's check of each joining player, relay logins,
 and a relayed player telling the host its relay address (once for each address).
 

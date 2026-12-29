@@ -24,6 +24,8 @@ namespace Flock.Providers
         private int _signInNumber = -1;
         private string _cursor;
         private bool _refused;
+        // Kept while nothing is held, so the pause the server asked for outlives the party or session it was heard in.
+        private TimeSpan _notBefore;
 
         /// <param name="wait">Asks for the sign-in's updates after a cursor (null for the first call), held for so many seconds.</param>
         internal FlockLiveUpdates(FlockClient client, FlockRepeatingCalls repeatingCalls, TimeSpan httpTimeout, Func<int, string, int, CancellationToken, Task<LiveUpdatesRecord>> wait)
@@ -55,10 +57,12 @@ namespace Flock.Providers
                 _signInNumber = signInNumber;
                 _cursor = null;
                 _refused = false;
+                _notBefore = TimeSpan.Zero;
             }
             if (_refused)
                 return;
             _call = _repeatingCalls.Start<LiveUpdatesRecord>(CallName, IntervalAfterAFailure, WaitAsync, Take, Refused);
+            _call.NotBefore = _notBefore;
             _repeatingCalls.SendSoon(_call);
         }
 
@@ -66,6 +70,7 @@ namespace Flock.Providers
         {
             if (_call == null)
                 return;
+            _notBefore = _call.NotBefore;
             _call.Stop();
             _call = null;
         }

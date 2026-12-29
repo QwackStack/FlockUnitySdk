@@ -418,6 +418,27 @@ namespace Flock.Models
         public List<Notification> Items { get; set; }
     }
 
+    /// <summary>How the signed-in player hears of the game's notifications. The in-game inbox always gets them.</summary>
+    public class NotificationPreferences
+    {
+        /// <summary>True (the default) sends them as push messages to the player's registered devices.</summary>
+        [JsonProperty("push_enabled")]
+        public bool PushEnabled { get; set; } = true;
+
+        /// <summary>True (the default) sends them to the player's email address.</summary>
+        [JsonProperty("email_enabled")]
+        public bool EmailEnabled { get; set; } = true;
+    }
+
+    internal class UpdateNotificationPreferencesInput
+    {
+        [JsonProperty("push_enabled", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? PushEnabled { get; set; }
+
+        [JsonProperty("email_enabled", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? EmailEnabled { get; set; }
+    }
+
     // Single-scalar envelopes; the provider unwraps these so callers get an int.
     internal class UnreadCount
     {

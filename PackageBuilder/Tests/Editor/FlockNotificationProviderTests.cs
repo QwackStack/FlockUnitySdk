@@ -2190,5 +2190,95 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(0, h.Run(() => h.Client.Notification.GetSummaryAsync(3)).UnreadCount);
             }
         }
+
+        [Test]
+        public void Preferences_AreReadFromTheServerEachTime()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationPreferences, FlockFakeTransport.Ok("{\"result\":{\"push_enabled\":false,\"email_enabled\":true}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Notification.GetPreferencesAsync()));
+                Assert.AreEqual(0, transport.CountTo(FlockEndpoints.NotificationPreferences));
+                h.LoginAs("player-a");
+                NotificationPreferences read = h.Run(() => h.Client.Notification.GetPreferencesAsync());
+                Assert.IsFalse(read.PushEnabled);
+                Assert.IsTrue(read.EmailEnabled);
+                h.Run(() => h.Client.Notification.GetPreferencesAsync());
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.NotificationPreferences));
+            }
+        }
+
+        [TestCase(false, null, "{\"push_enabled\":false}")]
+        [TestCase(null, true, "{\"email_enabled\":true}")]
+        [TestCase(true, false, "{\"push_enabled\":true,\"email_enabled\":false}")]
+        public void UpdatePreferences_SendsOnlyWhatWasGiven_AndReturnsWhatIsInForce(bool? push, bool? email, string body)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationPreferences, FlockFakeTransport.Ok("{\"result\":{\"push_enabled\":false,\"email_enabled\":false}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                NotificationPreferences now = h.Run(() => h.Client.Notification.UpdatePreferencesAsync(push, email));
+                FlockHttpRequest sent = transport.LastTo(FlockEndpoints.NotificationPreferences);
+                Assert.AreEqual("PUT", sent.Method);
+                Assert.AreEqual(body, JObject.Parse(sent.JsonBody).ToString(Formatting.None));
+                Assert.IsFalse(now.PushEnabled || now.EmailEnabled);
+            }
+        }
+
+        // Over frames: a turn handed on needs the main thread, which a blocking wait would hold.
+        [UnityTest]
+        public IEnumerator UpdatePreferences_GoOneAtATime_SoTheNewestChoiceIsTheLastOneSent()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationPreferences, FlockFakeTransport.Ok("{\"result\":{\"push_enabled\":false,\"email_enabled\":true}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                transport.GateNext(FlockEndpoints.NotificationPreferences);
+                Task on = h.Client.Notification.UpdatePreferencesAsync(pushEnabled: true);
+                Task off = h.Client.Notification.UpdatePreferencesAsync(pushEnabled: false);
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.NotificationPreferences), "The second waits for the first");
+                transport.ReleaseGate();
+                yield return Finished(on);
+                yield return Finished(off);
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.NotificationPreferences));
+                StringAssert.Contains("false", transport.LastTo(FlockEndpoints.NotificationPreferences).JsonBody);
+            }
+        }
+
+        [Test]
+        public void UpdatePreferences_OfTheNextPlayer_WaitForNoneOfTheLastPlayers()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationPreferences, FlockFakeTransport.Ok("{\"result\":{\"push_enabled\":false,\"email_enabled\":true}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                transport.GateNext(FlockEndpoints.NotificationPreferences);
+                _ = h.Client.Notification.UpdatePreferencesAsync(pushEnabled: true);
+                h.LoginAs("player-b");
+                _ = h.Client.Notification.UpdatePreferencesAsync(pushEnabled: false);
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.NotificationPreferences));
+            }
+        }
+
+        [Test]
+        public void UpdatePreferences_WithNothingGiven_IsRefused_AndNothingIsSent()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                FlockValidationException refused = Assert.Throws<FlockValidationException>(() => h.Run(() => h.Client.Notification.UpdatePreferencesAsync()));
+                Assert.IsNotEmpty(refused.Hint);
+                Assert.AreEqual(0, transport.CountTo(FlockEndpoints.NotificationPreferences));
+            }
+        }
     }
 }

@@ -472,7 +472,7 @@ public class RealMoneyShop : MonoBehaviour
   in, it is refused for that player and not sent again in that launch). A player who signs out or changes before the dialog opens
   buys nothing.
 - **Purchases left unfinished** (a crash, a lost connection, a refusal) come back from the store at the next launch. Once a
-  player is signed in, each is sent to Flock once a launch: delivered ones raise `PurchaseCompleted`, refused ones
+  player is signed in, each is sent to Flock once a launch: delivered ones raise `PurchaseCompleted` (one refunded since raises nothing), refused ones
   `PurchaseNotDelivered` and stay unfinished for the next launch. One whose sending a sign-out or an expired sign-in ended is sent
   again at the next sign-in, and not reported meanwhile; one sent while another player was signed in is sent again when its buyer
   signs in. Store purchases of products no Flock item sells are left to

@@ -220,6 +220,67 @@ namespace Flock.Tests.PlayMode
             yield return FlockTestWait.Until(() => session.Players.Count == 2, "B is heard long before a heartbeat", 5f);
         }
 
+        // The read for a wait is the one that hears an update while it runs; the wait can end with the answer worked out before the change.
+        [UnityTest]
+        public IEnumerator AnUpdateHeardAsAWaitForTheHostEnds_IsReadByTheHeartbeat()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(B);
+            FakeSessionServer.Session onServer = _server.Sessions.HostedBy(A);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            yield return Holding();
+            multiplayer.Sessions.SetConnectionWaitIntervalForTesting(TimeSpan.FromSeconds(0.2));
+            Task<FlockMultiplayerSessionConnection> waiting = joined.Result.WaitForConnectionAsync(TimeSpan.FromSeconds(30));
+            FakeSessionServer.Held slow = _server.Sessions.HoldNext(FakeSessionServer.Read);
+            _server.Sessions.Publishes(onServer, new JObject { ["mode"] = "direct", ["address"] = "203.0.113.9", ["port"] = 7777 });
+            yield return FlockTestWait.Until(() => slow.Arrived, "being read", 5f);
+            _server.Sessions.Joins(onServer, C);
+            _live.Tells("session.changed", onServer.Id);
+            yield return RealSeconds(0.3f);
+            slow.Release();
+            yield return Done(waiting, "the wait ends");
+            Assert.AreEqual(2, joined.Result.Players.Count, "Control: that answer is from before C");
+            yield return FlockTestWait.Until(() => joined.Result.Players.Count == 3, "C is heard long before the next heartbeat", 6f);
+        }
+
+        [UnityTest]
+        public IEnumerator APlayerHeardWhileAChangeIsOnItsWay_IsReadAgain_AfterTheChangesOlderAnswer()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            FakeSessionServer.Session onServer = _server.Sessions.ById(hosted.Result.Id);
+            yield return Holding();
+            yield return RealSeconds(2.2f);
+            FakeSessionServer.Held change = _server.Sessions.HoldNext(FakeSessionServer.Update);
+            Task updated = hosted.Result.UpdateAsync(new FlockMultiplayerSessionSettings { Map = "harbour" });
+            yield return FlockTestWait.Until(() => change.Arrived, "the change is made", 5f);
+            FakeSessionServer.Held heartbeat = _server.Sessions.HoldNext(FakeSessionServer.Heartbeat);
+            _server.Sessions.Joins(onServer, B);
+            _live.Tells("session.changed", onServer.Id);
+            yield return FlockTestWait.Until(() => heartbeat.Arrived, "read for the update", 5f);
+            change.Release();
+            yield return Done(updated, "changed");
+            heartbeat.Release();
+            yield return FlockTestWait.Until(() => hosted.Result.Players.Count == 2, "B is heard long before the next heartbeat", 6f);
+        }
+
+        [UnityTest]
+        public IEnumerator ThePauseTheServerAskedFor_OutlivesTheParty()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            _live.Refuses = FakeMatchmakingServer.Refused(503, "live_updates.disabled");
+            _live.Refuses.RetryAfterHeader = "300";
+            Task<FlockParty> made = multiplayer.CreatePartyAsync();
+            yield return Done(made, "made");
+            yield return FlockTestWait.Until(() => _live.Asked.Count == 1, "asked", 5f);
+            yield return Done(made.Result.LeaveAsync(), "left");
+            yield return RealSeconds(0.2f);
+            yield return Done(multiplayer.CreatePartyAsync(), "another party");
+            yield return RealSeconds(1.5f);
+            Assert.AreEqual(1, _live.Asked.Count);
+        }
+
         [UnityTest]
         public IEnumerator WhateverTheServerTells_ThePartyIsStillReadAtItsInterval()
         {

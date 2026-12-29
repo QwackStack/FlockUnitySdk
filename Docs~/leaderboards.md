@@ -113,7 +113,7 @@ describe how a board buckets and are never sent.
 | Window | Reads |
 |---|---|
 | `FlockLeaderboardWindow.Current` | The default: the live window (all time, this week or this season). |
-| `FlockLeaderboardWindow.Season(seasonId)` | One finished season of a seasonal board. |
+| `FlockLeaderboardWindow.Season(seasonId)` | One finished season of a seasonal board. No call returns the id: copy it from the board's seasons in the Flock dashboard. |
 | `FlockLeaderboardWindow.Period("2026-W31")` | One period of a weekly board, by its key. |
 
 ```csharp
@@ -123,7 +123,7 @@ using Flock.Models;
 
 public static class PastStandings
 {
-    // seasonId is the id of a finished season of the board.
+    // seasonId is copied from the board's seasons in the Flock dashboard, for example into a game config.
     public static Task<Standings> LastSeasonAsync(string seasonId)
     {
         return FlockClient.Instance.Leaderboard.GetStandingsAsync("season_ladder", FlockLeaderboardWindow.Season(seasonId));

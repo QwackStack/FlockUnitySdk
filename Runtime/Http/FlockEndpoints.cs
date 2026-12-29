@@ -83,6 +83,7 @@ namespace Flock.Http
         public const string Notification = "notification";
         public const string NotificationUnreadCount = "notification/unread_count";
         public const string NotificationSummary = "notification/summary";
+        public const string NotificationPreferences = "notification/preferences";
         public const string NotificationReadAll = "notification/read_all";
         public static string NotificationReadById(string notificationId) => $"notification/{notificationId}/read";
         public const string DeviceTokenRegister = "device_token/register";

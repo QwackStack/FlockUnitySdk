@@ -63,6 +63,7 @@ namespace Flock.Providers
         /// <summary>Sends the call without waiting for its interval; after the answer on its way when there is one, as that may be older than what changed.</summary>
         internal void SendSoon(FlockRepeatingCall call)
         {
+            call.OwesARead = true;
             if (call.IsWaitingForAnswer)
                 call.IsAskedAgain = true;
             else
@@ -169,6 +170,7 @@ namespace Flock.Providers
                 if (!call.IsRunning)
                     return;
                 answered = true;
+                call.OwesARead = call.IsAskedAgain;
                 HandOver(call, useAnswer, answer);
             }
             catch (Exception failure)
@@ -249,6 +251,9 @@ namespace Flock.Providers
         internal TimeSpan DueAt { get; set; }
         internal TimeSpan NotBefore { get; set; }
         internal bool IsAskedAgain { get; set; }
+
+        /// <summary>Asked for by <see cref="FlockRepeatingCalls.SendSoon"/> and not answered since; whoever stops the call hands it on.</summary>
+        internal bool OwesARead { get; set; }
 
         /// <summary>Which of the server's live updates this call's answer would show; null hears none. It gets null when any update may have been missed.</summary>
         internal Func<LiveUpdateRecord, bool> Hears { get; set; }

@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A party plays together without matchmaking**: `FlockParty.HostSessionAsync` hosts a session with every member seated, and `SessionHosted`
   tells their games. `FlockParty.SettingsChanged` is raised when the leader changed the party's size or settings.
 - `Multiplayer.GetMatchmakingQueuesAsync` lists the game's matchmaking queues: name, players, teams and data.
+- **A player can choose how notifications reach them**: `Notification.GetPreferencesAsync` reads whether push and email are on, and
+  `Notification.UpdatePreferencesAsync` turns either on or off. The in-game inbox always gets them.
 - **Teams and replacement players.** `FlockMultiplayerSessionPlayer.Team` is the team matchmaking put a player in. A matched session's host calls
   `FindReplacementPlayersAsync` to fill the seats of players who left, and `StopFindingReplacementPlayersAsync` to stop; `ReplacementSearch`
   and `ReplacementSearchChanged` say how it goes. Three error codes come with it: `MultiplayerBackfillUnavailable`,
@@ -62,6 +64,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   could be too large to read, and a decimal lost digits each time a record was saved. **What you need to do:** run **Sync Schemas**, then fix
   the lines that no longer compile: declare the variable as `long` or `double` (`long lives = gameplay.MaxLives;`), or convert it
   where your code needs the smaller type (`(int)gameplay.MaxLives`, `(float)gameplay.SpawnRate`).
+- **At most 1,000 saves wait offline.** Past that the oldest is dropped for each new one, with one warning in the log. **What you need to do:** nothing,
+  unless your game saves many times a minute for hours offline: save less often.
+- **A store purchase that was refunded raises no `PurchaseCompleted`** when the store hands it over again. It is still closed at the store and logged;
+  `PurchaseResult.Status` says `refunded` to the call that asked. **What you need to do:** nothing.
 - **A field of a type Sync does not know is generated as a `JToken`**, with a warning. It was left out, so saving the record through
   `UpdateAsync` lost it.
 - **Sync writes only the generated scripts that changed** (the content catalog is made again each time), and stops with nothing

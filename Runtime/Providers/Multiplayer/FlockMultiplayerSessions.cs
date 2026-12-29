@@ -414,7 +414,7 @@ namespace Flock.Providers
 
         private void StopReadingForRelayedPlayers()
         {
-            _relayedPlayersRead?.Stop();
+            StopReader(_relayedPlayersRead);
             _relayedPlayersRead = null;
             _relayedPlayersReadRelay = null;
         }
@@ -733,8 +733,25 @@ namespace Flock.Providers
 
         private void StopReadingForConnection()
         {
-            _connectionWait?.Stop();
+            StopReader(_connectionWait);
             _connectionWait = null;
+        }
+
+        // The heartbeat makes the read an update asked of a reader that stops first.
+        private void StopReader(FlockRepeatingCall reader)
+        {
+            if (reader == null)
+                return;
+            bool owed = reader.IsRunning && reader.OwesARead;
+            reader.Stop();
+            if (owed)
+                HeartbeatSoon();
+        }
+
+        private void HeartbeatSoon()
+        {
+            if (IsRunning(_heartbeat))
+                _repeatingCalls.SendSoon(_heartbeat);
         }
 
         // A seat the server no longer has ends the session; any other refusal leaves the wait to the heartbeats' answers.
@@ -802,7 +819,11 @@ namespace Flock.Providers
             // Another answer came first, and nothing says which of the two is newer: the session is read again. An ended one stays ended.
             if (number > _readsSettledThrough || session.SignInNumber != CurrentSignInNumber || changed.Status == SessionWireValues.SessionEnded)
             {
+                bool readSentSince = _readsSent > number;
                 TakeAnswerOfChange(changed, session.SignInNumber, null);
+                // That read is dropped now, and it may be the only one to show what changed after this did.
+                if (readSentSince)
+                    HeartbeatSoon();
                 return;
             }
             try

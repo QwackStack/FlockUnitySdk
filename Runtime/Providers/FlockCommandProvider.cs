@@ -26,6 +26,9 @@ namespace Flock.Providers
         // Backstop against a write the failure classifier misreads as transient. High enough that a real
         // multi-day outage keeps the player's writes; low enough that a stuck one eventually clears itself.
         private const int MaxReplayAttempts = 50;
+        // The queue is saved whole with each write, so it is bounded; past this the oldest write goes.
+        internal const int MostPendingWrites = 1000;
+        internal int MostKept { get; set; } = MostPendingWrites;
 
         public FlockCommandProvider(FlockClient client) : base(client) { }
         private Queue<PendingDataWrite> _pendingWrites = new Queue<PendingDataWrite>();
@@ -37,6 +40,9 @@ namespace Flock.Providers
         private bool _flushTriggersHooked;
         private bool _wasReachable = true;
         private bool _flushInFlight;
+        private bool _toldTheQueueIsFull;
+        // Rows whose cached value came from a write dropped since. Kept while offline, where nothing could be read in its place.
+        private readonly HashSet<string> _rowsOfDroppedWrites = new HashSet<string>();
         // Those of the player who wrote last; another player gets their own, so their writes never wait for the last one's.
         private LiveWrites _liveWrites;
 
@@ -113,6 +119,7 @@ namespace Flock.Providers
                             OverlayQueuedWrites(new PlayerData[] { result });
 #endif
                         ApplyToPlayerCache(result);
+                        EvictRowsOfDroppedWrites();
                     }
                     else
                     {
@@ -529,6 +536,7 @@ namespace Flock.Providers
                 Context = context,
                 Overlay = overlay
             });
+            DropTheOldestPastTheLimit();
             // The overlay is already applied, so claiming "queued" when it never reached disk leaves a read
             // returning a value the server will never hold.
             if (!PersistQueue())
@@ -539,6 +547,29 @@ namespace Flock.Providers
                 Client.Logger.LogInfo($"{context}: queued behind {waitingBefore} earlier write(s) still being sent, so it cannot overtake them");
 
             return data;
+        }
+
+        // The one a flush is sending may be on the server already and its answer takes it off the queue, so the next oldest goes instead.
+        private void DropTheOldestPastTheLimit()
+        {
+            if (_pendingWrites.Count <= MostKept)
+                return;
+            PendingDataWrite[] writes = _pendingWrites.ToArray();
+            int beingSent = _flushInFlight ? 1 : 0;
+            int dropped = writes.Length - MostKept;
+            // The same queue object: a flush under way holds on to it.
+            _pendingWrites.Clear();
+            for (int i = 0; i < writes.Length; i++)
+            {
+                if (i < beingSent || i >= beingSent + dropped)
+                    _pendingWrites.Enqueue(writes[i]);
+                else
+                    _rowsOfDroppedWrites.Add(ExtractPlayerDataId(writes[i].PayloadJson));
+            }
+            if (_toldTheQueueIsFull)
+                return;
+            _toldTheQueueIsFull = true;
+            Client.Logger.LogWarning($"{MostKept} of the player's saves wait to be sent, the most the queue holds, so the oldest is dropped for each new one until some are sent. Saving less often while offline keeps them all.");
         }
 
         // overlays a queued change onto the cached row in place so reads-after-write see it; null if not cached, reconciled on flush.
@@ -631,10 +662,19 @@ namespace Flock.Providers
         // Evicts the optimistic cache row a rejected write had written, so the next read pulls authoritative state.
         // Skips eviction when another still-queued write targets the same row — its overlay must survive. Called
         // after the rejected write is already dequeued, so _pendingWrites holds only the remaining writes.
-        private void EvictOptimisticRow(string payloadJson)
+        private void EvictOptimisticRow(string payloadJson) => EvictOptimisticRowOf(ExtractPlayerDataId(payloadJson));
+
+        // The server answers again, so the next read brings what it holds. A row with a write still queued is corrected by that write's answer.
+        private void EvictRowsOfDroppedWrites()
+        {
+            foreach (string playerDataId in _rowsOfDroppedWrites)
+                EvictOptimisticRowOf(playerDataId);
+            _rowsOfDroppedWrites.Clear();
+        }
+
+        private void EvictOptimisticRowOf(string playerDataId)
         {
 #if !FLOCK_NO_PLAYER
-            string playerDataId = ExtractPlayerDataId(payloadJson);
             if (string.IsNullOrEmpty(playerDataId))
                 return;
             foreach (PendingDataWrite pending in _pendingWrites)
@@ -662,6 +702,7 @@ namespace Flock.Providers
             _queueLoaded = true;
             _queuePlayerId = playerId;
 
+            _rowsOfDroppedWrites.Clear();
             _pendingWrites = new Queue<PendingDataWrite>();
             FlockSnapshotStore store = Client.SnapshotStore;
             // With nobody signed in there is no queue: what an earlier version kept for no one is never sent, and must not hold back other writes.

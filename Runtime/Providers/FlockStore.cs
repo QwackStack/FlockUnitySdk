@@ -188,7 +188,7 @@ namespace Flock.Providers
     /// <summary>The game's way to pay real money, the same on every platform: connect it once at start, and <c>Shop.PurchaseAsync</c> buys real-money items through it. On a phone it is the store, through Unity IAP 5: the store charges the player, Flock checks the purchase with the store and delivers the item, and the store's purchase is finished only once Flock delivered; a purchase Flock refused stays unfinished, so the store hands it back at the next launch, where it is sent again once the player is signed in. Everywhere else it is a web checkout through the game's gateway (Stripe, Tap or Moyasar, connected in the Flock dashboard): the purchase opens the gateway's payment page in the browser and waits until it is paid, failed or expired, and a checkout left open when the game closed is found again at the player's next sign-in while it is still open; one paid meanwhile is delivered by Flock without <see cref="PurchaseCompleted"/>, so refresh the wallet and inventory after each sign-in.</summary>
     public sealed class FlockStore : IDisposable, IFlockStoreCheckout
     {
-        /// <summary>Raised for every real-money purchase Flock delivers: one bought just now, one the store or the gateway was waiting to be paid for (a web checkout whose wait the game cancelled included), one left unfinished at an earlier launch or found open at a sign-in, and one a restore sent again (not the finished purchases <see cref="RestoreAsync"/> lists). Refresh the wallet and inventory here. One delivered after <c>FlockClient.Shutdown</c> raises nothing: refresh them after the next sign-in too. The item is null when a web checkout's item can no longer be read. Raised on the main thread.</summary>
+        /// <summary>Raised for every real-money purchase Flock delivers, except one refunded since: one bought just now, one the store or the gateway was waiting to be paid for (a web checkout whose wait the game cancelled included), one left unfinished at an earlier launch or found open at a sign-in, and one a restore sent again (not the finished purchases <see cref="RestoreAsync"/> lists). Refresh the wallet and inventory here. One delivered after <c>FlockClient.Shutdown</c> raises nothing: refresh them after the next sign-in too. The item is null when a web checkout's item can no longer be read. Raised on the main thread.</summary>
         public event Action<ShopItem, PurchaseResult> PurchaseCompleted;
 
         /// <summary>Raised for every store purchase the player paid for that Flock refused or could not be reached for; it stays unfinished in the store and is sent again at the next launch, or, refused as another player's, when its buyer signs in. One whose sending a sign-out or an expired sign-in ended is not reported: it is sent again at the next sign-in. Never raised on a web checkout, which Flock's server delivers itself. Raised on the main thread.</summary>
@@ -922,9 +922,11 @@ namespace Flock.Providers
 
         private void FinishAndReport(Sending sending, ShopItem item, PurchaseResult delivery)
         {
+            bool closed = false;
             try
             {
                 _connection.Finish(sending.Order);
+                closed = true;
             }
             catch (Exception notFinished)
             {
@@ -932,7 +934,11 @@ namespace Flock.Providers
                 _client.Logger.LogWarning($"Flock delivered the purchase of '{item.Name}', but the store could not finish it: {notFinished.Message}");
             }
             sending.Buying?.Done.TrySetResult(delivery);
-            RaiseCompleted(item, delivery);
+            // Flock answers a repeat with the first delivery, which a refund since has taken back.
+            if (delivery.Status != PurchaseResultStatuses.Refunded)
+                RaiseCompleted(item, delivery);
+            else if (closed)
+                _client.Logger.LogInfo($"The store handed over a purchase of '{item.Name}' that was refunded, so it was closed there and PurchaseCompleted is not raised.");
         }
 
         // Nothing is raised once the start of Flock it was sent under has shut down.
