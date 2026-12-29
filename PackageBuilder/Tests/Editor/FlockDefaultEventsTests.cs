@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using Flock.Analytics;
+using Flock.Auth;
 using Flock.Http;
 using Flock.Tests.Support;
 using Newtonsoft.Json.Linq;
@@ -17,6 +18,7 @@ namespace Flock.Tests.Editor
     {
         private IDisposable _consentAside;
 
+        private IDisposable _sessionNumberAside;
         private string _runFolder;
         private string _folder;
         private readonly List<FlockTestClient> _clients = new List<FlockTestClient>();
@@ -37,6 +39,9 @@ namespace Flock.Tests.Editor
             PlayerPrefs.DeleteKey(LastVersionPref);
             // A consent answer saved on this machine beats Require Explicit Consent.
             _consentAside = FlockTestClient.SetConsentAnswerAside();
+            // This machine ran tests before; these start as a new install does.
+            _sessionNumberAside = FlockTestClient.SetAside("flock_session_number");
+            FlockDeviceIdFile.UseFolderForTesting(_folder);
         }
 
         [TearDown]
@@ -48,6 +53,9 @@ namespace Flock.Tests.Editor
             FlockAnalyticsLaunches.FolderForTesting = _runFolder;
             _consentAside?.Dispose();
             _consentAside = null;
+            _sessionNumberAside?.Dispose();
+            _sessionNumberAside = null;
+            FlockDeviceIdFile.UseFolderForTesting(null);
             if (_savedFirstLaunch != 0)
                 PlayerPrefs.SetInt(FirstLaunchPref, _savedFirstLaunch);
             else
@@ -101,7 +109,7 @@ namespace Flock.Tests.Editor
             Assert.AreEqual(SystemInfo.deviceModel, (string)properties["flock_device_model"]);
             Assert.AreEqual(Application.version, (string)properties["flock_app_version"]);
             Assert.AreEqual(FlockSdkVersion.Current, (string)properties["flock_sdk_version"]);
-            Assert.AreEqual(Application.systemLanguage.ToString(), (string)properties["flock_language"]);
+            StringAssert.IsMatch("^[a-z]{2}(-[A-Za-z0-9-]+)?$", (string)properties["flock_language"], "A language tag, as every engine sends it");
             Assert.IsNull(properties["flock_session_number"], "No session runs, so no session number");
             Assert.AreEqual(3, (int)properties["level"]);
             Assert.AreEqual(2, mine.Count, "The game's own dictionary is never changed");
@@ -149,6 +157,165 @@ namespace Flock.Tests.Editor
             CollectionAssert.AreEqual(new[] { "app_open" }, Sent(second).Select(e => (string)e["event_name"]).ToArray(), "first_launch once an install");
         }
 
+        [TestCase("WindowsPlayer", "windows")]
+        [TestCase("WindowsEditor", "windows")]
+        [TestCase("WSAPlayerX64", "windows")]
+        [TestCase("OSXPlayer", "macos")]
+        [TestCase("LinuxServer", "linux")]
+        [TestCase("Android", "android")]
+        [TestCase("IPhonePlayer", "ios")]
+        [TestCase("WebGLPlayer", "web")]
+        [TestCase("tvOS", "tvos")]
+        [TestCase("PS5", "ps5")]
+        [TestCase(null, null)]
+        public void EachPlatformIsSentInTheWordsEveryEngineUses(string unityName, string sent)
+            => Assert.AreEqual(sent, FlockDefaultEvents.PlatformName(unityName));
+
+        [TestCase("English", "en-US", "en-US")]
+        [TestCase("Arabic", "en-US", "ar", Description = "The culture is another language's: its region says nothing about this one")]
+        [TestCase("ChineseTraditional", "zh-TW", "zh-TW")]
+        [TestCase("ChineseTraditional", "", "zh-Hant")]
+        [TestCase("Filipino", "fil-PH", null)]
+        [TestCase("Unknown", "en-US", null)]
+        [TestCase(null, "en-US", null)]
+        public void TheLanguageIsSentAsATagWithTheDevicesRegion(string unityName, string culture, string sent)
+            => Assert.AreEqual(sent, FlockDefaultEvents.LanguageTag(unityName, culture));
+
+        [Test]
+        public void EveryLanguageUnityNamesHasATag()
+        {
+            foreach (string name in Enum.GetNames(typeof(SystemLanguage)).Where(name => name != "Unknown" && name != "Hugarian"))
+                Assert.IsNotNull(FlockDefaultEvents.LanguageTag(name, ""), name);
+        }
+
+        // The first version with first_launch must not count everyone who already plays as a new install.
+        [TestCase("session")]
+        [TestCase("consent")]
+        [TestCase("device")]
+        public void AGameThatRanHereBeforeIsNotCountedAsANewInstall(string trace)
+        {
+            if (trace == "session")
+                PlayerPrefs.SetInt("flock_session_number", 4);
+            else if (trace == "consent")
+                new FlockConsentStore().Save(true);
+            else
+                FlockDeviceIdFile.Read(_ => { });
+            FlockFakeTransport transport = new FlockFakeTransport();
+            FlockTestClient h = Start(transport);
+            h.LoginAs("player-a");
+            h.Run(() => h.Client.Analytics.InitializeAsync(CancellationToken.None));
+            Flush(h);
+
+            CollectionAssert.AreEqual(new[] { "app_open" }, Sent(transport).Select(e => (string)e["event_name"]).ToArray());
+            Assert.AreEqual(1, PlayerPrefs.GetInt(FirstLaunchPref, 0), "And never later");
+        }
+
+        [Test]
+        public void AFirstLaunchThatCouldNotBeRecordedIsRecordedByTheNextLaunch()
+        {
+            // With no event queue, and nobody signed in before the game closes.
+            FlockTestClient first = Start(new FlockFakeTransport(), config => config.AnalyticsConfig.CacheFailedEvents = false);
+            int owed = PlayerPrefs.GetInt(FirstLaunchPref, 0);
+            first.Dispose();
+            _clients.Remove(first);
+            // The test client puts the developer's own values back when it closes; this launch left these.
+            PlayerPrefs.SetInt(FirstLaunchPref, owed);
+            PlayerPrefs.SetInt("flock_session_number", 1);
+
+            FlockFakeTransport transport = new FlockFakeTransport();
+            FlockTestClient h = Start(transport);
+            h.LoginAs("player-a");
+            h.Run(() => h.Client.Analytics.InitializeAsync(CancellationToken.None));
+            Flush(h);
+
+            CollectionAssert.AreEquivalent(new[] { "app_open", "first_launch" }, Sent(transport).Select(e => (string)e["event_name"]).ToArray());
+            Assert.AreEqual(1, PlayerPrefs.GetInt(FirstLaunchPref, 0));
+        }
+
+        [Test]
+        public void TheLanguageIsTheOneTheLaunchStartedWith()
+        {
+            System.Globalization.CultureInfo before = System.Globalization.CultureInfo.CurrentCulture;
+            try
+            {
+                System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("en-GB");
+                FlockFakeTransport transport = new FlockFakeTransport();
+                FlockTestClient h = Start(transport);
+                h.LoginAs("player-a");
+                // As many games do, to read and write numbers one way.
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+                h.Client.Analytics.TrackEvent("level_done");
+                Flush(h);
+
+                Assert.AreEqual(FlockDefaultEvents.LanguageTag(Application.systemLanguage.ToString(), "en-GB"),
+                    (string)Sent(transport).Single(e => (string)e["event_name"] == "level_done")["properties"]["flock_language"]);
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = before;
+            }
+        }
+
+        [Test]
+        public void ASessionStartSaysTheSdkVersionAndWhatEarlierLaunchesLeftUnsent()
+        {
+            DateTime before = DateTime.UtcNow.AddSeconds(-1);
+            FlockTestClient earlier = Start(new FlockFakeTransport(), config => config.AnalyticsConfig.SendDefaultEvents = false);
+            earlier.LoginAs("player-a");
+            earlier.Client.Analytics.TrackEvent("left_one");
+            earlier.Client.Analytics.TrackEvent("left_two");
+            earlier.Client.Analytics.LogDiagnosticEvent("left_log");
+            earlier.Dispose();
+            _clients.Remove(earlier);
+
+            FlockFakeTransport transport = new FlockFakeTransport();
+            FlockTestClient h = Start(transport, config =>
+            {
+                config.AnalyticsConfig.SendDefaultEvents = false;
+                config.AnalyticsConfig.AutoStartSession = true;
+            });
+            h.Client.Analytics.TrackEvent("of_this_launch");
+            h.LoginAs("player-a");
+            h.Run(() => h.Client.Analytics.InitializeAsync(CancellationToken.None));
+
+            JObject start = SessionStarts(transport).Single();
+            Assert.AreEqual(FlockSdkVersion.Current, (string)start["sdk_version"]);
+            Assert.AreEqual(2, (int)start["pending"]["events"], "The earlier launch's two, not this one's");
+            Assert.AreEqual(1, (int)start["pending"]["log_events"]);
+            Assert.AreEqual(0, (int)start["pending"]["session_ends"]);
+            DateTime oldest = DateTime.Parse((string)start["pending"]["oldest_at"], System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal);
+            Assert.That(oldest, Is.GreaterThan(before).And.LessThanOrEqualTo(DateTime.UtcNow));
+
+            h.Run(() => h.Client.Analytics.StartSessionAsync());
+            Assert.IsNull(SessionStarts(transport).Last()["pending"], "Left out once everything was sent");
+        }
+
+        private static List<JObject> SessionStarts(FlockFakeTransport transport) =>
+            transport.AllTo(FlockEndpoints.AnalyticsSessions).Where(r => r.Method == "POST")
+                .Select(r => Newtonsoft.Json.JsonConvert.DeserializeObject<JObject>(r.JsonBody, new Newtonsoft.Json.JsonSerializerSettings { DateParseHandling = Newtonsoft.Json.DateParseHandling.None }))
+                .ToList();
+
+        [Test]
+        public void LaunchEventsWaitingForASignInAreForgottenWhenConsentIsWithdrawn()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            FlockTestClient h = Start(transport, config => config.AnalyticsConfig.CacheFailedEvents = false);
+            h.Client.Analytics.SetConsent(false);
+            System.Threading.Thread.Sleep(30);
+            DateTime givenAgain = DateTime.UtcNow;
+            h.Client.Analytics.SetConsent(true);
+            h.LoginAs("player-a");
+            h.Run(() => h.Client.Analytics.InitializeAsync(CancellationToken.None));
+
+            foreach (string name in new[] { "app_open", "first_launch" })
+            {
+                string sentAt = transport.AllTo(FlockEndpoints.AnalyticsEvents).Select(r => r.JsonBody).Single(body => body.Contains("\"" + name + "\""));
+                string timestamp = System.Text.RegularExpressions.Regex.Match(sentAt, "\"timestamp\":\"([^\"]+)\"").Groups[1].Value;
+                DateTime recorded = DateTime.Parse(timestamp, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal);
+                Assert.That(recorded, Is.GreaterThanOrEqualTo(givenAgain), name + " is recorded again, not kept from before the withdrawal");
+            }
+        }
+
         [Test]
         public void WithoutConsentAtStartTheLaunchEventsAreRecordedOnlyOnceConsentIsGiven()
         {
@@ -173,7 +340,7 @@ namespace Flock.Tests.Editor
             FlockFakeTransport transport = new FlockFakeTransport();
             FlockTestClient h = Start(transport, config => config.AnalyticsConfig.CacheFailedEvents = false);
             Assert.AreEqual(0, transport.CountTo(FlockEndpoints.AnalyticsEvents), "Nobody to send them for yet");
-            Assert.AreEqual(0, PlayerPrefs.GetInt(FirstLaunchPref, 0), "first_launch is marked only once it went out");
+            Assert.AreNotEqual(1, PlayerPrefs.GetInt(FirstLaunchPref, 0), "first_launch is marked only once it went out");
 
             h.LoginAs("player-a");
             h.Run(() => h.Client.Analytics.InitializeAsync(CancellationToken.None));
@@ -293,7 +460,7 @@ namespace Flock.Tests.Editor
             Assert.AreEqual("unexpected_exit", (string)properties["reason"]);
             Assert.AreEqual("0.9.0", (string)properties["flock_app_version"], "The build the session ran on, not this launch's");
             Assert.AreEqual("1.90.0", (string)properties["flock_sdk_version"]);
-            Assert.AreEqual("Android", (string)properties["flock_platform"]);
+            Assert.AreEqual("android", (string)properties["flock_platform"], "The same word on every engine");
             Assert.AreEqual(7, (int)properties["flock_session_number"]);
         }
 

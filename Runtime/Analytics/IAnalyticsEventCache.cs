@@ -30,6 +30,9 @@ namespace Flock.Analytics
 
         void Remove(string handle);
 
+        // How many entries were saved before the stamp (FlockEventCacheNames.NextStamp), and when the oldest of them was.
+        int CountSavedBefore(long stamp, out DateTime? oldestUtc);
+
         // Walks every cached entry; for each one where `shouldRewrite` returns true,
         // applies `mutate` and atomically rewrites the file.
         // Used for retag-after-auth flows where user ID was defaulted due to auth failure.

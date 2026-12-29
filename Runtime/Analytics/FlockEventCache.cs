@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -44,7 +45,7 @@ namespace Flock.Analytics
     {
         // Success: batch is gone from the server's perspective (Sent) — delete the files and move on.
         // Drop: batch is gone from the server's perspective (permanently rejected) — delete the files and move on.
-        // RefusedForItsContent: refused for good for what it holds (400, 413, 422), which one entry can cause, so the batch is
+        // RefusedForItsContent: refused for good for what it holds (400, 409, 413, 422), which one entry can cause, so the batch is
         //   sent again one entry at a time and only the entries refused alone are dropped.
         // DeferUnanswered / DeferAnswered: leave the files on disk and stop the flush loop; try again on the next trigger.
         private enum FlushOutcome
@@ -64,6 +65,8 @@ namespace Flock.Analytics
         // Entries sent together share this key (a gameplay event's player): the server refuses a whole batch for one entry
         // it cannot take, so one player's refusal must never cost another player's events. Null sends any entries together.
         private readonly Func<T, string> _sendTogetherKey;
+        // False once the launch let go of its folder: a later launch may have it now, and one made again has no lock, so nothing would claim it.
+        private readonly Func<bool> _holdsItsFolder;
         private int _lastDrainEnding;
         // The first refusal of the drain under way, for the flush's report; one drain runs at a time.
         private string _firstRefusalThisDrain;
@@ -86,9 +89,10 @@ namespace Flock.Analytics
         private HashSet<string> _inFlightPaths;
 
         public FlockEventCache(string directory, string subfolder, int maxEvents, int batchSize, IFlockLogger logger,
-            Func<T, string> sendTogetherKey = null)
+            Func<T, string> sendTogetherKey = null, Func<bool> holdsItsFolder = null)
         {
             _sendTogetherKey = sendTogetherKey;
+            _holdsItsFolder = holdsItsFolder ?? (() => true);
             string root = string.IsNullOrEmpty(directory) ? Application.persistentDataPath : directory;
             _dir = Path.Combine(root, subfolder);
             _maxEvents = Math.Max(1, maxEvents);
@@ -106,7 +110,7 @@ namespace Flock.Analytics
 
         public string Enqueue(T evt)
         {
-            if (evt == null)
+            if (evt == null || !_holdsItsFolder())
                 return null;
 
             string name = $"{FlockEventCacheNames.NextStamp():D19}_{Guid.NewGuid():N}";
@@ -138,6 +142,22 @@ namespace Flock.Analytics
                 TryDelete(tmpPath);
                 return null;
             }
+        }
+
+        // How many entries were saved before the stamp, and when the oldest of them was; their names start with the time they were saved.
+        public int CountSavedBefore(long stamp, out DateTime? oldestUtc)
+        {
+            int count = 0;
+            long oldest = long.MaxValue;
+            foreach (string path in EnumerateFiles())
+            {
+                if (!long.TryParse(Path.GetFileName(path).Split('_')[0], NumberStyles.None, CultureInfo.InvariantCulture, out long savedAt) || savedAt >= stamp)
+                    continue;
+                count++;
+                oldest = Math.Min(oldest, savedAt);
+            }
+            oldestUtc = count > 0 && oldest <= DateTime.MaxValue.Ticks ? new DateTime(oldest, DateTimeKind.Utc) : (DateTime?)null;
+            return count;
         }
 
         public void Remove(string handle)
@@ -264,7 +284,7 @@ namespace Flock.Analytics
                 int epoch = Volatile.Read(ref _epoch);
                 Volatile.Write(ref _lastDrainEnding, (int)FlockDrainEnding.Finished);
 
-                while (!cancellationToken.IsCancellationRequested)
+                while (!cancellationToken.IsCancellationRequested && _holdsItsFolder())
                 {
                     List<CachedEvent> batch = ReadBatch();
                     if (batch.Count == 0)
@@ -285,7 +305,7 @@ namespace Flock.Analytics
                         bool stopped = false;
                         foreach (CachedEvent entry in batch)
                         {
-                            if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _epoch) != epoch)
+                            if (cancellationToken.IsCancellationRequested || Volatile.Read(ref _epoch) != epoch || !_holdsItsFolder())
                             {
                                 stopped = true;
                                 break;
@@ -365,9 +385,9 @@ namespace Flock.Analytics
                 _logger?.LogDebug($"Pending events flush deferred (unreadable response): {ex.Message}");
                 return FlushOutcome.DeferUnanswered;
             }
-            catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion)
+            catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion && !ex.IsAboutTheAddress)
             {
-                bool refusedForItsContent = ex.StatusCode == 400 || ex.StatusCode == 413 || ex.StatusCode == 422;
+                bool refusedForItsContent = ex.StatusCode == 400 || ex.StatusCode == 409 || ex.StatusCode == 413 || ex.StatusCode == 422;
                 if (refusedForItsContent && batch.Count > 1)
                 {
                     _logger?.LogWarning($"Pending events batch refused for what it holds (HTTP {ex.StatusCode}), sent again one at a time: {ex.Message}");

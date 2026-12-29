@@ -56,6 +56,16 @@ namespace Flock.Auth
             }
         }
 
+        /// <summary>Whether this install kept an id already; none is made.</summary>
+        internal static bool Exists
+        {
+            get
+            {
+                lock (Gate)
+                    return File.Exists(Path.Combine(_folderForTesting ?? FlockUtil.FlockFilePath, FileName));
+            }
+        }
+
         /// <summary>The GUID the text holds, trimmed of whitespace and a byte-order mark but otherwise as written; null when it holds none.</summary>
         internal static string IdIn(string text)
         {

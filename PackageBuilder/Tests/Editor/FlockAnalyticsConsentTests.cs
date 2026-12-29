@@ -177,6 +177,21 @@ namespace Flock.Tests.Editor
             Assert.IsTrue(second.Analytics.HasConsent);
         }
 
+        // An answer that matches the current default is still the player's: a later version asking first must not ask again, or take silence for it.
+        [Test]
+        public void AnAnswerThatChangesNothingNow_IsSavedAllTheSame([Values] bool answer)
+        {
+            using (FlockTestClient.SetConsentAnswerAside())
+            {
+                using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport(), config => config.AnalyticsConfig.RequireExplicitConsent = !answer))
+                {
+                    Assert.AreEqual(answer, h.Client.Analytics.HasConsent, "Precondition: the default already says it");
+                    h.Client.Analytics.SetConsent(answer);
+                    Assert.AreEqual(answer, new FlockConsentStore().Load());
+                }
+            }
+        }
+
         [Test]
         public void EraseLocalAnalyticsData_DoesNotThrow_RegardlessOfConsentState()
         {
@@ -378,7 +393,7 @@ namespace Flock.Tests.Editor
         public IEnumerator ARunningSessionsRegistration_IsNotSentAgainOnceConsentIsWithdrawn(
             [Values(WhileItWaits.Nothing, WhileItWaits.WithdrawsConsent, WhileItWaits.ErasesLocalData, WhileItWaits.WithdrawsAndGivesConsentAgain)] WhileItWaits action)
         {
-            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(503, "{}"));
+            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(429, "{}"));
             using (FlockTestClient h = CreateRetryingClient(transport, queuesOnDisk: true))
             {
                 Task start = h.Client.Analytics.StartSessionAsync();
@@ -408,7 +423,8 @@ namespace Flock.Tests.Editor
         [UnityTest]
         public IEnumerator ARegistrationStillWaiting_StopsWithItsSession()
         {
-            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(503, "{}"));
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .OnSequence(Sessions, FlockFakeTransport.Status(429, "{}"), FlockFakeTransport.Ok("{\"session_id\":\"srv-1\"}"));
             using (FlockTestClient h = CreateRetryingClient(transport, queuesOnDisk: false))
             {
                 Task start = h.Client.Analytics.StartSessionAsync();
@@ -420,12 +436,12 @@ namespace Flock.Tests.Editor
                 DateTime until = DateTime.UtcNow.AddSeconds(1);
                 while (DateTime.UtcNow < until)
                     yield return null;
-                Assert.AreEqual(1, Registrations(), "Not sent again once the session ended");
+                Assert.AreEqual(2, Registrations(), "The first try, then the end's own: the start is not sent again once its session ended");
             }
         }
 
         [UnityTest]
-        public IEnumerator AQueuedEnd_RegistersTheSessionWhoseRegistrationStopped()
+        public IEnumerator AQueuedEnd_WaitsWhenTheServerMayHaveItsSession()
         {
             FlockFakeTransport transport = new FlockFakeTransport()
                 .On(SessionEnd, FlockFakeTransport.Ok("{}"))
@@ -439,8 +455,8 @@ namespace Flock.Tests.Editor
                 DateTime until = DateTime.UtcNow.AddSeconds(1);
                 while (DateTime.UtcNow < until)
                     yield return null;
-                Assert.AreEqual(2, transport.AllTo(Sessions).FindAll(request => request.Method == "POST").Count, "The first try, then the end's own");
-                Assert.AreEqual(1, transport.CountTo(SessionEnd), "The end follows");
+                Assert.AreEqual(1, transport.AllTo(Sessions).FindAll(request => request.Method == "POST").Count, "Not asked for again at once: the server may have made it");
+                Assert.AreEqual(0, transport.CountTo(SessionEnd));
             }
         }
 
@@ -448,7 +464,7 @@ namespace Flock.Tests.Editor
         [UnityTest]
         public IEnumerator CodeWaitingForTheStart_FindsTheSessionOver([Values] bool withdrawsConsent)
         {
-            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(503, "{}"));
+            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(429, "{}"));
             int ended = 0;
             Action<FlockSessionEndedArgs> count = _ => ended++;
             FlockEvents.OnSessionEnded += count;
@@ -482,7 +498,7 @@ namespace Flock.Tests.Editor
         [UnityTest]
         public IEnumerator CodeWaitingForTheStart_FindsTheSignInOver()
         {
-            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(503, "{}"));
+            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(429, "{}"));
             using (FlockTestClient h = CreateRetryingClient(transport, queuesOnDisk: true))
             {
                 bool signedIn = true;
@@ -502,7 +518,7 @@ namespace Flock.Tests.Editor
         [UnityTest]
         public IEnumerator CodeWaitingForTheStart_MayStartFlockAgainInsideAShutdown()
         {
-            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(503, "{}"));
+            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(429, "{}"));
             using (FlockTestClient h = CreateRetryingClient(transport, queuesOnDisk: true))
             {
                 FlockClient next = null;
@@ -580,7 +596,7 @@ namespace Flock.Tests.Editor
         [UnityTest]
         public IEnumerator ConsentGivenAgainByCodeWaitingForTheStart_KeepsTheCrashMarker()
         {
-            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(503, "{}"));
+            FlockFakeTransport transport = new FlockFakeTransport().On(Sessions, FlockFakeTransport.Status(429, "{}"));
             FlockAnalyticsProvider.TrackTerminationInTheEditorForTesting = true;
             try
             {

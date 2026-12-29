@@ -508,14 +508,15 @@ namespace Flock.Tests.Editor
             CollectionAssert.AreEquivalent(new[] { "a_first", "b_first" }, SentEvents(transport).Select(e => (string)e["event_name"]).ToArray());
         }
 
-        [Test]
-        public void ABatchRefusedForWhatItHoldsIsSentOneEntryAtATime()
+        [TestCase(422)]
+        [TestCase(409)]
+        public void ABatchRefusedForWhatItHoldsIsSentOneEntryAtATime(int status)
         {
             FlockFakeTransport transport = Start();
             _h.LoginAs("player-a");
             // The server refuses any body holding the bad entry, as it does for one field it will not take.
             transport.Default(request => request.Url.Contains(FlockEndpoints.AnalyticsEvents) && request.JsonBody.Contains("\"bad\"")
-                ? FlockFakeTransport.Status(422, "{\"detail\":[{\"loc\":[\"body\"],\"msg\":\"bad\"}]}")
+                ? FlockFakeTransport.Status(status, "{\"detail\":[{\"loc\":[\"body\"],\"msg\":\"bad\"}]}")
                 : FlockFakeTransport.Ok("{}"));
             _h.Client.Analytics.TrackEvent("good_one");
             _h.Client.Analytics.TrackEvent("bad");
@@ -551,6 +552,23 @@ namespace Flock.Tests.Editor
             transport.On(FlockEndpoints.AnalyticsEvents, FlockFakeTransport.Ok("{}"));
             _h.Run(() => analytics.FlushOnTheIntervalAsync(0));
             Assert.AreEqual(0.0, analytics.FlushWaitSecondsForTesting, 0.001, "A delivery brings it back");
+        }
+
+        [Test]
+        public void ADeliveryByAnyFlushEndsThePeriodicFlushsWait([Values] bool delivered)
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.EventBufferFlushIntervalSeconds = 10f);
+            _h.LoginAs("player-a");
+            FlockAnalyticsProvider analytics = (FlockAnalyticsProvider)_h.Client.Analytics;
+            transport.On(FlockEndpoints.AnalyticsEvents, FlockFakeTransport.Status(503, "{}"));
+            _h.Client.Analytics.TrackEvent("waiting");
+            _h.Run(() => analytics.FlushOnTheIntervalAsync(0));
+            Assert.AreEqual(20.0, analytics.FlushWaitSecondsForTesting, 0.001, "Precondition: an answered failure doubled the wait");
+
+            if (delivered)
+                transport.On(FlockEndpoints.AnalyticsEvents, FlockFakeTransport.Ok("{}"));
+            Flush();
+            Assert.AreEqual(delivered ? 0.0 : 20.0, analytics.FlushWaitSecondsForTesting, 0.001, "The game's own flush delivered, so the server takes events again; its failure lengthens nothing");
         }
 
         [Test]

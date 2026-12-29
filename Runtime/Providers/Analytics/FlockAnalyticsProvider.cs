@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock.Analytics;
+using Flock.Auth;
 using Flock.Constants;
 using Flock.Exceptions;
 using Flock.Http;
@@ -37,10 +40,16 @@ namespace Flock.Providers
         private double _heldBackReportedAt = double.MinValue;
         private string _currentPlayerId;
         private bool _heartbeatInFlight;
-        // The session whose registration is on its way, or null.
-        private string _registeringSessionId;
-        // An end the session-end queue could not save; sent before the next session's record replaces the one it was kept in.
-        private FlockSessionSnapshot _endNotSpooled;
+        // The sessions whose registration is on its way, each with the server's id it brings, null when it brought none.
+        private readonly ConcurrentDictionary<string, Task<string>> _registering = new ConcurrentDictionary<string, Task<string>>();
+        // Ends the session-end queue could not save; tried again before each session starts, until they are delivered.
+        private List<FlockSessionSnapshot> _endsNotSpooled = new List<FlockSessionSnapshot>();
+        // After a registration the server may have made, the next one waits longer, as the periodic flush does; on a clock any thread can read.
+        private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+        private double _registrationWaitSeconds;
+        private double _nextRegistrationAt;
+        // What was saved before this launch started, for the session start's count of what earlier launches left.
+        private readonly long _launchStamp = FlockEventCacheNames.NextStamp();
         private readonly FlockConsentStore _consentStore = new FlockConsentStore();
         private bool _hasConsent;
         // Cancelled and replaced when consent is withdrawn or local data erased, so a request still waiting to be sent again is not.
@@ -54,6 +63,8 @@ namespace Flock.Providers
         private CancellationToken _stopsTheLatestEnd;
         // This launch's device, read once on the main thread: every event's flock_ parameters come from it.
         private readonly FlockDeviceInfo _launchDevice;
+        // Read once too: a game may change it, and each thread has its own.
+        private readonly string _launchCulture = CultureInfo.CurrentCulture.Name;
         // app_open and first_launch are recorded once a launch, at start or when consent is given later.
         private bool _launchEventsRecorded;
         // Launch events with nowhere to wait (no event queue) and nobody signed in yet: kept until someone signs in.
@@ -83,6 +94,8 @@ namespace Flock.Providers
             // config's default policy (opt-out unless RequireExplicitConsent is on).
             bool? storedConsent = _consentStore.Load();
             _hasConsent = storedConsent ?? !_config.RequireExplicitConsent;
+            // Before this launch leaves a trace of its own.
+            bool playedBefore = storedConsent.HasValue || FlockSession.HasRunBefore || FlockDeviceIdFile.Exists;
 
             // Enabled is resolved once here so the tracker itself stays platform-agnostic and testable:
             // needs disk persistence, and Editor/WebGL are excluded (Stop isn't a death; WebGL has no reliable lifecycle).
@@ -112,6 +125,9 @@ namespace Flock.Providers
             }
 
             _launchDevice = FlockDeviceInfo.Capture();
+            // A game that already ran here, on a version without first_launch or before consent, is not a new install.
+            if (playedBefore && PlayerPrefs.GetInt(FirstLaunchRecordedPref, 0) == 0)
+                NoteRecorded(FlockDefaultEvents.FirstLaunch);
             RecordLaunchEvents();
         }
 
@@ -122,8 +138,13 @@ namespace Flock.Providers
                 return;
             _launchEventsRecorded = true;
             RecordLaunchEvent(FlockDefaultEvents.AppOpen);
-            if (PlayerPrefs.GetInt(FirstLaunchRecordedPref, 0) == 0)
+            if (PlayerPrefs.GetInt(FirstLaunchRecordedPref, 0) != FirstLaunchIsRecorded)
+            {
+                // Said before it is tried: a later launch would otherwise take this one's traces for a game that already ran.
+                PlayerPrefs.SetInt(FirstLaunchRecordedPref, FirstLaunchIsOwed);
+                PlayerPrefs.Save();
                 RecordLaunchEvent(FlockDefaultEvents.FirstLaunch);
+            }
 
             // app_update when this game's app version differs from the one it last started with here; the first start only remembers it.
             string lastVersion = PlayerPrefs.GetString(LastAppVersionPref, null);
@@ -133,6 +154,8 @@ namespace Flock.Providers
                 RecordLaunchEvent(FlockDefaultEvents.AppUpdate, new Dictionary<string, object> { { "previous_app_version", lastVersion } });
         }
 
+        private const int FirstLaunchIsRecorded = 1;
+        private const int FirstLaunchIsOwed = 2;
         private string FirstLaunchRecordedPref => FlockDefaultEvents.FirstLaunchRecordedPrefFor(Client.InitConfig.GameKey);
         private string LastAppVersionPref => FlockDefaultEvents.LastAppVersionPrefFor(Client.InitConfig.GameKey);
 
@@ -181,7 +204,7 @@ namespace Flock.Providers
             }
             if (eventName != FlockDefaultEvents.FirstLaunch)
                 return;
-            PlayerPrefs.SetInt(FirstLaunchRecordedPref, 1);
+            PlayerPrefs.SetInt(FirstLaunchRecordedPref, FirstLaunchIsRecorded);
             PlayerPrefs.Save();
         }
 
@@ -219,7 +242,8 @@ namespace Flock.Providers
                 return new FlockEventCache<T>(
                     _launches.Folder,
                     subfolder,
-                    _config.MaxCachedEvents, _config.CacheFlushBatchSize, client.Logger, sendTogetherKey);
+                    _config.MaxCachedEvents, _config.CacheFlushBatchSize, client.Logger, sendTogetherKey,
+                    () => _launches.IsHoldingItsFolder);
             }
             catch (Exception ex)
             {
@@ -241,11 +265,12 @@ namespace Flock.Providers
 
         public void SetConsent(bool granted)
         {
+            // Also when it changes nothing now: an answer that matches the default must survive a later default.
+            _consentStore.Save(granted);
             if (granted == _hasConsent)
                 return;
 
             _hasConsent = granted;
-            _consentStore.Save(granted);
 
             if (granted)
             {
@@ -253,7 +278,9 @@ namespace Flock.Providers
                 ForgetCapturedExceptions();
                 FlockEvents.InvokeConsentChanged(true);
                 Client.Logger.LogInfo("Analytics consent granted");
-                _terminationTracker.BeginTracking();
+                // Not after a shutdown: the folder may be a later start's by now.
+                if (_launches.IsHoldingItsFolder)
+                    _terminationTracker.BeginTracking();
                 // Nothing was recorded before consent; this launch's app_open and first_launch are recorded now.
                 RecordLaunchEvents();
 
@@ -266,6 +293,11 @@ namespace Flock.Providers
             CancellationTokenSource stopped = ReplaceSending();
             FlockSession session = _session;
             session?.Discard();
+            ForgetEndsNotSpooled();
+            // This launch's app_open and first_launch were never sent, so they are recorded again if consent comes back.
+            if (_launchEventsWaitingForSignIn.Count > 0)
+                _launchEventsRecorded = false;
+            _launchEventsWaitingForSignIn.Clear();
 
             // Nothing is collected without consent, a crash marker included.
             _terminationTracker.StopTracking();
@@ -308,17 +340,20 @@ namespace Flock.Providers
             _sessionEndCache?.Clear();
             _logEventCache?.Clear();
             _launchEventsWaitingForSignIn.Clear();
-            // An end the queue could not save is kept here and in the session's record, which a later launch would report.
-            _endNotSpooled = null;
-            if (!HasActiveSession)
-                _session?.ClearPersistedState();
-            // What launches that have ended left is reported only at sign-in.
-            foreach (FlockEndedLaunch ended in _launches.TakeEndedLaunches())
-                ended.Erase();
+            ForgetEndsNotSpooled();
+            _launches.EraseEndedLaunches();
             // After the queues are empty, so a flush that starts in between finds nothing old to send.
             CancellationTokenSource stopped = ReplaceSending();
             Client.Logger.LogInfo("Local analytics data erased (queued events + session-end spool + log events)");
             stopped.Cancel();
+        }
+
+        // An end the queue could not save is kept here and in the session's record, which a later launch would report.
+        private void ForgetEndsNotSpooled()
+        {
+            _endsNotSpooled.Clear();
+            if (!HasActiveSession)
+                _session?.ClearPersistedState();
         }
 
         private bool ConsentGiven()
@@ -552,9 +587,6 @@ namespace Flock.Providers
             }
 
             bool wasSignedIn = Client.IsAuthenticated;
-            // The next session's record replaces the one an unspooled end was kept in, so that end goes out first.
-            await DeliverEndNotSpooledAsync(cancellationToken);
-
             // Deliver the previous session's end before the new one registers.
             if (_session.IsActive)
             {
@@ -562,6 +594,9 @@ namespace Flock.Providers
                 if (stale != null)
                     await DeliverSessionEndAsync(stale, cancellationToken);
             }
+
+            // The next session's record replaces the one an unspooled end was kept in, so that end goes out first, the one above included.
+            await DeliverEndsNotSpooledAsync(cancellationToken);
 
             // Consent can be withdrawn, the player signed out, or Flock shut down, while the earlier ends are being sent.
             if (!_hasConsent || Client.HasShutDown || (wasSignedIn && !Client.IsAuthenticated))
@@ -574,19 +609,32 @@ namespace Flock.Providers
             return serverId ?? localId;
         }
 
-        private async Task DeliverEndNotSpooledAsync(CancellationToken cancellationToken)
+        private async Task DeliverEndsNotSpooledAsync(CancellationToken cancellationToken)
         {
-            FlockSessionSnapshot unspooled = _endNotSpooled;
-            _endNotSpooled = null;
-            if (unspooled == null)
+            if (_endsNotSpooled.Count == 0)
                 return;
-
-            if (_sessionEndCache?.Enqueue(unspooled) != null)
+            CancellationToken stopToken = _sending.Token;
+            List<FlockSessionSnapshot> unspooled = _endsNotSpooled;
+            _endsNotSpooled = new List<FlockSessionSnapshot>();
+            bool queued = false;
+            bool failed = false;
+            foreach (FlockSessionSnapshot end in unspooled)
             {
-                await FlushSessionEndsAsync(cancellationToken);
-                return;
+                // Erased, or consent withdrawn, while an earlier one was sent.
+                if (stopToken.IsCancellationRequested)
+                    return;
+                if (_sessionEndCache?.Enqueue(end) != null)
+                {
+                    queued = true;
+                    continue;
+                }
+                // The new session waits for these, so the first that fails leaves the rest for the next time.
+                failed = failed || (string.IsNullOrEmpty(end.ServerSessionId) && RegistrationMustWait) || !await TrySendSessionEndAsync(end, cancellationToken);
+                if (failed && !stopToken.IsCancellationRequested)
+                    _endsNotSpooled.Add(end);
             }
-            await TrySendSessionEndAsync(unspooled, cancellationToken);
+            if (queued)
+                await FlushSessionEndsAsync(cancellationToken);
         }
 
         // Non-fatal registration: on failure the session continues locally and the
@@ -600,18 +648,25 @@ namespace Flock.Providers
                 return _session.ServerSessionId;
 
             string localSessionId = _session.SessionId;
-            if (_registeringSessionId == localSessionId)
+            TaskCompletionSource<string> registered = new TaskCompletionSource<string>();
+            if (!_registering.TryAdd(localSessionId, registered.Task))
                 return null;
 
-            _registeringSessionId = localSessionId;
             // Cancelled when the session ends or consent is withdrawn. An end queued without a server id registers its session itself.
             CancellationToken sessionToken = _session.SessionToken;
+            CancellationToken stopToken = _sending.Token;
+            string serverSessionId = null;
 
             try
             {
-                string serverSessionId;
-                using (CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, sessionToken))
-                    serverSessionId = await PostSessionStartAsync(BuildSessionStartRequest(_session.TakeSnapshot()), either.Token);
+                // The session's end stops the next try, never the one on its way: the server may have it already, and its end needs the id.
+                using (CancellationTokenSource request = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                // Consent withdrawn ends the session first; an erase while it goes on leaves its registration alone.
+                using (stopToken.Register(() => { if (!_session.IsActive || _session.SessionId != localSessionId) request.Cancel(); }))
+                using (CancellationTokenSource nextTry = CancellationTokenSource.CreateLinkedTokenSource(request.Token, sessionToken))
+                    serverSessionId = await PostSessionStartAsync(BuildSessionStartRequest(_session.TakeSnapshot(), WhatEarlierLaunchesLeft()), request.Token, nextTry.Token);
+                if (Client.HasShutDown)
+                    return null;
 
                 // Adopt the id only if the session didn't rotate or end while the POST was in flight.
                 if (_session.IsActive && _session.SessionId == localSessionId)
@@ -622,29 +677,99 @@ namespace Flock.Providers
                     return serverSessionId;
                 }
 
-                Client.Logger.LogWarning(
-                    $"Session '{localSessionId}' ended before registration completed; server session '{serverSessionId}' may be left open (see README backend backlog)");
+                GiveServerIdToTheEnd(localSessionId, serverSessionId);
+                Client.Logger.LogDebug($"Session '{localSessionId}' ended while it was being registered; its end goes to server session '{serverSessionId}'");
                 return null;
             }
-            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (sessionToken.IsCancellationRequested || stopToken.IsCancellationRequested)
             {
                 Client.Logger.LogDebug($"Session '{localSessionId}' was over before its registration was answered");
                 return null;
             }
             catch (Exception ex)
             {
+                WaitBeforeTheNextRegistration(ex);
                 Client.Logger.LogWarning($"Failed to register session with server, continuing locally: {ex.Message}");
                 return null;
             }
             finally
             {
-                // A session that ended first may have been followed by one that is registering now.
-                if (_registeringSessionId == localSessionId)
-                    _registeringSessionId = null;
+                _registering.TryRemove(localSessionId, out _);
+                registered.TrySetResult(serverSessionId);
             }
         }
 
-        private SessionStartRequest BuildSessionStartRequest(FlockSessionSnapshot snapshot)
+        private const double RegistrationWaitWithoutHeartbeats = 30.0;
+
+        private bool RegistrationMustWait => _clock.Elapsed.TotalSeconds < _nextRegistrationAt;
+
+        private void WaitBeforeTheNextRegistration(Exception failure)
+        {
+            if (!MayHaveMadeASession(failure))
+                return;
+            // Heartbeats may be turned off, with an interval of 0.
+            double shortest = _config.HeartbeatIntervalSeconds > 0f ? _config.HeartbeatIntervalSeconds : RegistrationWaitWithoutHeartbeats;
+            _registrationWaitSeconds = Math.Min(Math.Max(_registrationWaitSeconds, shortest) * 2.0, Math.Max(MaxFlushWaitSeconds, shortest));
+            _nextRegistrationAt = _clock.Elapsed.TotalSeconds + _registrationWaitSeconds;
+        }
+
+        // The id a registration still on its way brings for this session; null when none is, or it brought none.
+        private async Task<string> IdOnItsWayAsync(string localSessionId, CancellationToken cancellationToken)
+        {
+            if (!_registering.TryGetValue(localSessionId, out Task<string> registration))
+                return null;
+            if (!await FlockWaiting.FinishedBeforeGivenUpAsync(registration, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread))
+                throw new OperationCanceledException(cancellationToken);
+            return await registration.ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+        }
+
+        // Every kept copy of an end whose session was registered after it ended, so none of them registers it a second time.
+        private void GiveServerIdToTheEnd(string localSessionId, string serverSessionId)
+        {
+            _sessionEndCache?.RewriteWhileSending(
+                record => record.SessionId == localSessionId && string.IsNullOrEmpty(record.ServerSessionId),
+                record => record.ServerSessionId = serverSessionId);
+            foreach (FlockSessionSnapshot end in _endsNotSpooled)
+            {
+                if (end.SessionId != localSessionId || !string.IsNullOrEmpty(end.ServerSessionId))
+                    continue;
+                end.ServerSessionId = serverSessionId;
+                _session.KeepServerIdInTheRecord(end);
+            }
+        }
+
+        // The events, log entries and session ends earlier launches left unsent here; null when there are none.
+        private SessionPending WhatEarlierLaunchesLeft()
+        {
+            DateTime? oldest = null;
+            int Count<T>(IEventCache<T> cache, long savedBefore) where T : class
+            {
+                if (cache == null || cache.PendingCount == 0)
+                    return 0;
+                int count = cache.CountSavedBefore(savedBefore, out DateTime? oldestHere);
+                if (oldest == null || oldestHere < oldest)
+                    oldest = oldestHere ?? oldest;
+                return count;
+            }
+
+            SessionPending pending = new SessionPending
+            {
+                Events = Count(_eventCache, _launchStamp),
+                LogEvents = Count(_logEventCache, _launchStamp),
+                // Every end is a session this one does not cover, an earlier launch's recovered just now included.
+                SessionEnds = Count(_sessionEndCache, long.MaxValue)
+            };
+            if (pending.Events + pending.LogEvents + pending.SessionEnds == 0)
+                return null;
+            pending.OldestAt = oldest?.ToString("o");
+            return pending;
+        }
+
+        // A request the server never received, or refused, registered nothing.
+        private static bool MayHaveMadeASession(Exception failure)
+            => !(failure is FlockException sent && (sent.Hint == FlockErrorHints.CouldNotReachTheServer || (sent.StatusCode >= 400 && sent.StatusCode < 500)));
+
+        private SessionStartRequest BuildSessionStartRequest(FlockSessionSnapshot snapshot, SessionPending pending = null)
         {
             return new SessionStartRequest
             {
@@ -653,22 +778,26 @@ namespace Flock.Providers
                 Platform = snapshot.DeviceInfo?.Platform,
                 DeviceType = snapshot.DeviceInfo?.DeviceType,
                 GameVersionId = Client.GameVersionId,
-                StartedAt = snapshot.StartTimeUtc.ToString("o")
+                StartedAt = snapshot.StartTimeUtc.ToString("o"),
+                SdkVersion = snapshot.DeviceInfo?.SdkVersion,
+                Pending = pending
             };
         }
 
-        // Throws on failure; shared by live registration and spool recovery.
-        private async Task<string> PostSessionStartAsync(SessionStartRequest request, CancellationToken cancellationToken)
+        // Throws on failure; shared by live registration and spool recovery. Not sent again after an answer that never came: the server makes a session each time.
+        private async Task<string> PostSessionStartAsync(SessionStartRequest request, CancellationToken cancellationToken, CancellationToken nextTryToken)
         {
             SessionStartResponse response = await ExecuteAsync(
                 () => FlockHttpClient.PostAsync<SessionStartResponse>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.AnalyticsSessions}",
                     request, Client.GetBaseHeaders(), cancellationToken),
-                "Start session", cancellationToken);
+                "Start session", nextTryToken, idempotent: false).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
 
             if (response == null || string.IsNullOrEmpty(response.SessionId))
                 throw new FlockNetworkException("The server's answer to the session registration has no session id") { Hint = FlockErrorHints.NotFlocksAnswer };
 
+            _registrationWaitSeconds = 0.0;
+            _nextRegistrationAt = 0.0;
             return response.SessionId;
         }
 
@@ -763,7 +892,7 @@ namespace Flock.Providers
         // Queued on disk; with no queue, or a write that failed, sent once while someone is signed in. Every event gets the flock_ parameters.
         private bool QueueOrSendOnce(AnalyticsEventRequest request, int? sessionNumber, FlockDeviceInfo device = null)
         {
-            FlockDefaultEvents.AddParameters(request.Properties, device ?? _launchDevice, sessionNumber);
+            FlockDefaultEvents.AddParameters(request.Properties, device ?? _launchDevice, sessionNumber, _launchCulture);
             string eventName = request.EventName;
             if (_eventCache?.Enqueue(request) != null)
             {
@@ -1150,6 +1279,7 @@ namespace Flock.Providers
             QueueDrain logs = await TryFlush(_logEventCache, SendLogEventsAsync, token, waitForRunningFlushes).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
             pass.LogEventsDrained = logs.Drained;
             pass.Result = pass.Result.Plus(logs.Result);
+            EndTheFlushWaitAfterADelivery(pass);
             return pass;
         }
 
@@ -1301,17 +1431,33 @@ namespace Flock.Providers
             UpdateFlushWait(startedAt, pass);
         }
 
+        // Whatever started the flush: the server takes entries again, or nothing waits.
+        private void EndTheFlushWaitAfterADelivery(FlushPass pass)
+        {
+            if (!pass.AnythingDrained || AnyEnded(pass, FlockDrainEnding.StoppedAnswered) || AnyEnded(pass, FlockDrainEnding.StoppedUnanswered)
+                || (pass.Result.Sent == 0 && AnythingQueued))
+                return;
+            lock (_flushWaitLock)
+            {
+                _flushWaitSeconds = 0.0;
+                _nextIntervalFlushAt = 0.0;
+            }
+        }
+
+        private bool AnythingQueued => (_sessionEndCache?.PendingCount ?? 0) + (_eventCache?.PendingCount ?? 0) + (_logEventCache?.PendingCount ?? 0) > 0;
+
+        // Only a queue this pass drained says anything about the server now: one it skipped (the events queue with nobody
+        // signed in) keeps the ending of an older drain, which must not stretch the wait pass after pass.
+        private bool AnyEnded(FlushPass pass, FlockDrainEnding ending)
+            => (pass.SessionEndsDrained && Ended(_sessionEndCache, ending))
+                || (pass.EventsDrained && Ended(_eventCache, ending))
+                || (pass.LogEventsDrained && Ended(_logEventCache, ending));
+
         private void UpdateFlushWait(double startedAt, FlushPass pass)
         {
-            // Only a queue this pass drained says anything about the server now: one it skipped (the events queue with nobody
-            // signed in) keeps the ending of an older drain, which must not stretch the wait pass after pass.
-            bool answered = (pass.SessionEndsDrained && Ended(_sessionEndCache, FlockDrainEnding.StoppedAnswered))
-                || (pass.EventsDrained && Ended(_eventCache, FlockDrainEnding.StoppedAnswered))
-                || (pass.LogEventsDrained && Ended(_logEventCache, FlockDrainEnding.StoppedAnswered));
-            bool unanswered = (pass.SessionEndsDrained && Ended(_sessionEndCache, FlockDrainEnding.StoppedUnanswered))
-                || (pass.EventsDrained && Ended(_eventCache, FlockDrainEnding.StoppedUnanswered))
-                || (pass.LogEventsDrained && Ended(_logEventCache, FlockDrainEnding.StoppedUnanswered));
-            bool stillQueued = (_sessionEndCache?.PendingCount ?? 0) + (_eventCache?.PendingCount ?? 0) + (_logEventCache?.PendingCount ?? 0) > 0;
+            bool answered = AnyEnded(pass, FlockDrainEnding.StoppedAnswered);
+            bool unanswered = AnyEnded(pass, FlockDrainEnding.StoppedUnanswered);
+            bool stillQueued = AnythingQueued;
             double interval = _config.EventBufferFlushIntervalSeconds;
             lock (_flushWaitLock)
             {
@@ -1350,7 +1496,7 @@ namespace Flock.Providers
             try
             {
                 // Heal a failed startup registration; the heartbeat records no event, the Game Metrics dashboards are the game's.
-                if (string.IsNullOrEmpty(_session.ServerSessionId))
+                if (string.IsNullOrEmpty(_session.ServerSessionId) && !RegistrationMustWait)
                     await TryRegisterSessionAsync();
             }
             catch (Exception ex)
@@ -1385,7 +1531,7 @@ namespace Flock.Providers
             {
                 Client.Logger.LogError($"Session end {snapshot.SessionId} was NOT spooled — trying again before the next session starts, else on the next launch.");
                 _session.ReportEndSpoolFailed();
-                _endNotSpooled = snapshot;
+                _endsNotSpooled.Add(snapshot);
                 return;
             }
 
@@ -1580,9 +1726,22 @@ namespace Flock.Providers
                     string serverSessionId = snapshot.ServerSessionId;
                     bool registeredNow = string.IsNullOrEmpty(serverSessionId);
                     if (registeredNow)
+                        serverSessionId = await IdOnItsWayAsync(snapshot.SessionId, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                    if (string.IsNullOrEmpty(serverSessionId))
                     {
-                        serverSessionId = await PostSessionStartAsync(
-                            BuildSessionStartRequest(snapshot), cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                        // Left in the queue: the server may have the last one asked for, and would make another.
+                        if (RegistrationMustWait)
+                            throw new OperationCanceledException("The next session registration waits after the last one.");
+                        try
+                        {
+                            serverSessionId = await PostSessionStartAsync(
+                                BuildSessionStartRequest(snapshot), cancellationToken, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                        }
+                        catch (FlockException ex) when (!FlockNetworkException.IsPermanentStatus(ex.StatusCode))
+                        {
+                            WaitBeforeTheNextRegistration(ex);
+                            throw;
+                        }
 
                         string localSessionId = snapshot.SessionId;
                         // This batch is being sent, so a plain rewrite would skip the record and a retry would register the session again.
@@ -1603,7 +1762,7 @@ namespace Flock.Providers
                 {
                     Client.Logger.LogWarning($"Session end for '{snapshot.SessionId}' dropped (validation): {ex.Message}");
                 }
-                catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion)
+                catch (FlockNetworkException ex) when (FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion && !ex.IsAboutTheAddress)
                 {
                     Client.Logger.LogWarning($"Session end for '{snapshot.SessionId}' rejected by server (HTTP {ex.StatusCode}), dropping");
                 }
@@ -1631,34 +1790,39 @@ namespace Flock.Providers
             }
         }
 
-        // One-shot best-effort send, used only when the spool is unavailable. Never throws.
-        private async Task TrySendSessionEndAsync(
+        // One-shot best-effort send, used only when the spool is unavailable. Never throws; false when it is worth another try.
+        private async Task<bool> TrySendSessionEndAsync(
             FlockSessionSnapshot snapshot,
             CancellationToken cancellationToken = default)
         {
             CancellationToken stopToken = _sending.Token;
             // Sends one end directly, bypassing the caches, so it needs its own consent gate.
             if (!_hasConsent)
-                return;
-
-            string sessionId = snapshot.ServerSessionId ?? snapshot.SessionId;
-            if (string.IsNullOrEmpty(sessionId))
-            {
-                Client.Logger.LogWarning("Cannot end session: no session ID available");
-                return;
-            }
+                return false;
 
             try
             {
                 using (CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopToken))
-                    await PatchSessionEndAsync(sessionId, snapshot, either.Token);
+                {
+                    // The server does not know a session that was never registered.
+                    bool registeredNow = string.IsNullOrEmpty(snapshot.ServerSessionId);
+                    if (registeredNow)
+                        snapshot.ServerSessionId = await IdOnItsWayAsync(snapshot.SessionId, either.Token)
+                            ?? await PostSessionStartAsync(BuildSessionStartRequest(snapshot), either.Token, either.Token);
+                    await EndSpooledSessionAsync(snapshot.ServerSessionId, snapshot, registeredNow, either.Token);
+                }
+                return true;
             }
             catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
             {
+                return false;
             }
             catch (Exception ex)
             {
                 Client.Logger.LogWarning($"Failed to end session on server: {ex.Message}");
+                // Refused for good, it would be refused again.
+                return ex is FlockException refused && FlockNetworkException.IsPermanentStatus(refused.StatusCode)
+                    && !refused.IsAboutTheGameVersion && !refused.IsAboutTheAddress;
             }
         }
 

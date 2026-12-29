@@ -29,6 +29,9 @@ namespace Flock.Tests.Support
         private Func<FlockHttpRequest, FlockHttpResponse> _default = request => Ok("{}");
         private bool _offline;
 
+        /// <summary>True ends a held request once its token is cancelled, as a real transport does.</summary>
+        public bool DropsWhatIsCancelled;
+
         private TaskCompletionSource<bool> _gate;
         private string _gateFragment;
 
@@ -95,13 +98,20 @@ namespace Flock.Tests.Support
 
             TaskCompletionSource<bool> gate = _gate;
             if (gate != null && _gateFragment != null && !gate.Task.IsCompleted && request.Url.Contains(_gateFragment))
-                return AwaitGateThenResolve(gate, request);
+                return AwaitGateThenResolve(gate, request, cancellationToken);
 
             return Task.FromResult(Resolve(request));
         }
 
-        private async Task<FlockHttpResponse> AwaitGateThenResolve(TaskCompletionSource<bool> gate, FlockHttpRequest request)
+        private async Task<FlockHttpResponse> AwaitGateThenResolve(TaskCompletionSource<bool> gate, FlockHttpRequest request, CancellationToken cancellationToken)
         {
+            if (DropsWhatIsCancelled)
+            {
+                TaskCompletionSource<bool> cancelled = new TaskCompletionSource<bool>();
+                using (cancellationToken.Register(() => cancelled.TrySetResult(true)))
+                    await Task.WhenAny(gate.Task, cancelled.Task);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             await gate.Task;
             return Resolve(request);
         }

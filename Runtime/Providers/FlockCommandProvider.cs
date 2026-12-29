@@ -610,8 +610,7 @@ namespace Flock.Providers
         private static bool SaysNothingAboutTheWrite(FlockException ex)
             => ex.IsAboutTheGameVersion
                 || (ex is FlockAuthException refused && refused.IsAboutTheGamesApiKey)
-                || (ex.StatusCode == 404 && (string.IsNullOrEmpty(ex.Code) || ex.ErrorCode == FlockErrorCode.RequestNotFound))
-                || ex.StatusCode == 405
+                || ex.IsAboutTheAddress
                 || ex.StatusCode == 429;
 
         // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 (re-login) and what says nothing about the write are recoverable -> keep queued.

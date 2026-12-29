@@ -259,7 +259,7 @@ server, not here.
 | Event | Category | When | Properties |
 |---|---|---|---|
 | `app_open` | `app` | Each time the SDK starts, or when consent is given later in that launch (credited to the next player who signs in) | the parameters below |
-| `first_launch` | `app` | The first start of this game on this device | the parameters below |
+| `first_launch` | `app` | The first start of this game on this device. A game that already ran here with Flock, on a version without this event or before consent was asked, records none | the parameters below |
 | `app_update` | `app` | A start on another app version than the one this game last started with on this device | `previous_app_version` |
 | `screen_view` | `screen` | Each `RecordScreenView` call that names a screen | `screen_name` |
 | `session_end` | `session` | A session ends | below |
@@ -268,9 +268,12 @@ server, not here.
 `TrackEvent` refuses these names, so a game's own event of the same name does not count twice; give it another name.
 
 **Parameters on every event.** Every analytics event, your own included, carries `flock_platform`, `flock_os`,
-`flock_device_model`, `flock_app_version`, `flock_sdk_version` and `flock_language` (the device's language), and `flock_session_number` while a session runs. A property
+`flock_device_model`, `flock_app_version`, `flock_sdk_version` and `flock_language`, and `flock_session_number` while a session runs. A property
 your event already sets under one of these names keeps your value. They stay when Send Default Events is off. A
 `session_end` for a session a crashed launch left open carries the versions that launch ran, not the updated ones.
+
+- `flock_platform` is `windows`, `macos`, `linux`, `android`, `ios` or `web`; any other platform is Unity's name in lower case.
+- `flock_language` is the device's language as a language tag, such as `en-US`, or the language alone (`en`) when its region is not known.
 
 **The `session_end` event.** It is credited to the player whose session it was. Its properties:
 

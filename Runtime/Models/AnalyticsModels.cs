@@ -19,6 +19,28 @@ namespace Flock.Models
 
         [JsonProperty("started_at")]
         public string StartedAt { get; set; }
+
+        [JsonProperty("sdk_version", NullValueHandling = NullValueHandling.Ignore)]
+        internal string SdkVersion { get; set; }
+
+        [JsonProperty("pending", NullValueHandling = NullValueHandling.Ignore)]
+        internal SessionPending Pending { get; set; }
+    }
+
+    /// <summary>What earlier launches left unsent on this device, for the dashboard's tracking health check.</summary>
+    internal class SessionPending
+    {
+        [JsonProperty("events")]
+        public int Events { get; set; }
+
+        [JsonProperty("log_events")]
+        public int LogEvents { get; set; }
+
+        [JsonProperty("session_ends")]
+        public int SessionEnds { get; set; }
+
+        [JsonProperty("oldest_at", NullValueHandling = NullValueHandling.Ignore)]
+        public string OldestAt { get; set; }
     }
 
     public class SessionStartResponse

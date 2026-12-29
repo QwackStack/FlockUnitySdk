@@ -61,6 +61,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   so each asset loaded once and then failed. Each asset is downloaded when asked for. **What you need to do:** nothing.
 - **Leave Enable Offline Cache on for WebGL.** The guides said to turn it off; saved reads work there and survive a closed tab. **What
   you need to do:** if you turned it off for WebGL, turn it on again.
+- **`flock_platform` and `flock_language` use the words every Flock SDK sends**: `windows`, `macos`, `linux`, `android`, `ios` or `web`, and a
+  language tag such as `en-US`. They were Unity's own names, such as `WindowsPlayer` and `English`. **What you need to do:** update a
+  dashboard filter that names the old values; events already recorded keep them.
+- **`first_launch` is not recorded for a game that already ran on the device** before the update that brought the event, or before you began to ask for
+  consent. Those players were counted as new installs. A game run in the Editor sends `windows`, `macos` or `linux` too.
 - **A login or registration you cancel ends with an `OperationCanceledException`** instead of a `FlockAuthException`. **What you need to do:** if you cancel a sign-in, catch `OperationCanceledException` too.
 - The warning for a player who is already registered says that nobody was signed in, and which login call to make.
 - The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
@@ -83,6 +88,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   announced and `GetPendingSchedules` was empty.
 - **The unread count could jump back** when a count read was on its way while notifications were marked read.
 - **A schedule failed until the game restarted** when its template had been deleted and made again under the same name.
+- **A session could be recorded twice** when the answer to its start was lost. A start that may have arrived is not sent again at once, and later tries
+  wait longer each time.
+- **A wrong API URL no longer empties the analytics queue.** Events, log entries and session ends wait until the address is right.
+- **One refused event no longer costs its whole batch** when the server answers with a conflict: the batch is split to find it.
+- **Analytics start again at the normal pace as soon as any delivery works** after an outage; the next one could wait up to 15 minutes.
+- **A session that ended while it was being registered** was registered a second time by its end. The end now waits for the first answer.
+- **Session ends are not lost or recorded twice when the disk refuses to save them.** Each is kept until it is delivered, and an end whose session was
+  registered late goes to that session.
+- **Withdrawing consent also forgets a session end that could not be saved**, and what waited for a sign-in.
+- **An answer to the consent question is saved even when it changes nothing now**, so a later version that requires consent does not ask again.
+- **`EraseLocalAnalyticsData` also deletes what an earlier launch left behind** when the disk had refused to move it.
+- Analytics used after `FlockClient.Shutdown` no longer write into a folder a later launch has taken over.
 - **A store purchase could answer the wrong call.** With an older unfinished purchase of the same product waiting, `PurchaseAsync`
   could end with that one's result while the store's dialog was still open. Only the dialog's own answer ends the call now; the older
   purchase is delivered through `PurchaseCompleted` as usual.

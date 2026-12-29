@@ -91,14 +91,18 @@ namespace Flock.Tests.Editor
         }
 
         // The game version is checked before the batch is read; a 404 about anything else is final.
-        [TestCase("game_version.game_version_not_found", 1)]
-        [TestCase("analytics.not_found", 0)]
-        public void Flush_NotFound_KeepsBatchOnlyForAnotherGamesVersion(string code, int kept)
+        [TestCase(404, "game_version.game_version_not_found", 1)]
+        [TestCase(404, "analytics.not_found", 0)]
+        [TestCase(404, "request.not_found", 1, Description = "No route answered: the API URL is wrong")]
+        [TestCase(404, null, 1)]
+        [TestCase(405, null, 1)]
+        [TestCase(410, null, 0)]
+        public void Flush_RefusedForTheAddressOrTheVersion_KeepsTheBatch(int status, string code, int kept)
         {
             FlockEventCache<Dummy> cache = new FlockEventCache<Dummy>(_tempDir, "sub", 100, 10, new NullFlockLogger());
             cache.Enqueue(new Dummy { Value = "a" });
 
-            cache.FlushAsync((batch, ct) => throw new FlockNetworkException("Not found", 404) { Code = code },
+            cache.FlushAsync((batch, ct) => throw new FlockNetworkException("Refused", status) { Code = code },
                 CancellationToken.None).GetAwaiter().GetResult();
 
             Assert.AreEqual(kept, cache.PendingCount);

@@ -38,6 +38,9 @@ namespace Flock.Exceptions
         // Another game's version than the API key's: refused before the server reads what was sent, so it says nothing about that.
         internal bool IsAboutTheGameVersion => ErrorCode == FlockErrorCode.GameVersionGameVersionNotFound;
 
+        // A 404 or 405 no route answered (a wrong API URL, a server without the route), so it says nothing about what was sent.
+        internal bool IsAboutTheAddress => StatusCode == 405 || (StatusCode == 404 && (string.IsNullOrEmpty(Code) || ErrorCode == FlockErrorCode.RequestNotFound));
+
         /// <summary>Composed from <see cref="Operation"/>, the server's reason, the code/status tag and <see cref="Hint"/> so one console line names both the problem and the fix.</summary>
         public override string Message => ComposeMessage();
 
