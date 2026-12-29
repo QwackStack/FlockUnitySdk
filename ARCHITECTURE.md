@@ -474,7 +474,7 @@ script.
 
 ## Offline caching
 
-Reads are snapshotted to `persistentDataPath/Flock/snapshots/` and served when the server is unreachable or its answer cannot be read (after one online session); the server is always fetched first, no TTLs. Settings on `FlockInitConfig` / the FlockConfig asset: `EnableOfflineCache` (default `true`; set `false` on WebGL) and `OfflineCacheDirectory`. Each provider's `ClearCache()` drops its in-memory and disk snapshots.
+Reads are snapshotted to `persistentDataPath/Flock/snapshots/` and served when the server is unreachable or its answer cannot be read (after one online session); the server is always fetched first, no TTLs. Settings on `FlockInitConfig` / the FlockConfig asset: `EnableOfflineCache` (default `true`) and `OfflineCacheDirectory`. Each provider's `ClearCache()` drops its in-memory and disk snapshots, and a read on its way then keeps nothing (`FlockProviderBase.ReadsDropped`). A copy served with no connection is held apart from what the server answered and never kept in memory as one; it answers with no connection, and for 30 seconds after the server gave no answer (`FetchToKeepAsync`).
 
 | Data | Refreshes |
 |---|---|

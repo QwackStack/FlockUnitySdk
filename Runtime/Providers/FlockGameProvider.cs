@@ -29,7 +29,7 @@ namespace Flock.Providers
             if (_game != null)
                 return _game;
 
-            _game = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, "game", async () =>
                 {
                     string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.Game}";
@@ -37,9 +37,7 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, "Fetch game info", cancellationToken);
-
-            return _game;
+                }, "Fetch game info", game => _game = game, cancellationToken);
         }
 
         public async Task<GameVersionSchema> GetGameVersionAsync(CancellationToken cancellationToken = default)
@@ -47,7 +45,7 @@ namespace Flock.Providers
             if (_gameVersion != null)
                 return _gameVersion;
 
-            _gameVersion = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, "game_version", async () =>
                 {
                     string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameVersion}";
@@ -55,9 +53,7 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, "Fetch game version", cancellationToken);
-
-            return _gameVersion;
+                }, "Fetch game version", version => _gameVersion = version, cancellationToken);
         }
 
         public async Task<GameVersionSchema> GetGameVersionByNameAsync(string name, CancellationToken cancellationToken = default)
@@ -68,7 +64,7 @@ namespace Flock.Providers
 
             // Uses the BootstrapScope snapshot namespace for by-name version lookups (populated lazily
             // on first call now that init no longer pre-resolves the version).
-            GameVersionSchema version = await FetchAtScopeAsync(
+            return await ReadAsync(
                 FlockSnapshotStore.BootstrapScope, $"{Client.GetApiUrl()}|{name}", async () =>
                 {
                     string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameVersionByName(name)}";
@@ -76,10 +72,7 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, "Fetch game version By Name", cancellationToken);
-
-            _gameVersionsByName[name] = version;
-            return version;
+                }, "Fetch game version By Name", version => _gameVersionsByName[name] = version, cancellationToken, null);
         }
     }
 }

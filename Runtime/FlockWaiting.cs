@@ -31,7 +31,18 @@ namespace Flock
         // No RunContinuationsAsynchronously: Task.WhenAny over such a source never finished in a WebGL player (measured).
         internal static async Task<bool> FinishedBeforeGivenUpAsync(Task work, CancellationToken cancellationToken)
         {
-            if (work.IsCompleted || !cancellationToken.CanBeCanceled)
+            if (!cancellationToken.CanBeCanceled)
+            {
+                try
+                {
+                    await work;
+                }
+                catch
+                {
+                    // The caller hears it from the work itself.
+                }
+            }
+            if (work.IsCompleted)
                 return true;
             TaskCompletionSource<bool> givenUp = new TaskCompletionSource<bool>();
             using (cancellationToken.Register(() => givenUp.TrySetResult(true)))

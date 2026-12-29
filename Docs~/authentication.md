@@ -124,7 +124,7 @@ public static class PlatformSignIn
         return FlockClient.Instance.Authentication.LoginWithDiscordAsync(discordId);
     }
 
-    // Signs the player out on this device (no network call).
+    // Signs the player out on this device.
     public static void SignOut()
     {
         FlockClient.Instance.Authentication.Logout();
@@ -445,7 +445,8 @@ public static class BoothScore
 
 ## Token Revocation
 
-`Logout()` is local-only by design: it clears the sign-in on this device and tells the server nothing.
+`Logout()` clears the sign-in on this device and unregisters the player's push tokens in the background. It does not revoke the
+sign-in on the server.
 `RevokeTokenAsync()` goes further: it kills the player's refresh token **on the server**, so a stolen
 refresh token stops working. Access tokens already issued keep working until they expire, a short while later.
 

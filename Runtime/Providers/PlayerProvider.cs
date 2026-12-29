@@ -150,7 +150,7 @@ namespace Flock.Providers
         {
             try
             {
-                List<PlayerTemplateSchema> templates = await FetchWithSnapshotAsync(
+                return await FetchToKeepAsync(
                     SnapshotCategory, "all", async () =>
                     {
                         string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerTemplate}";
@@ -158,12 +158,12 @@ namespace Flock.Providers
                             url, Client.GetBaseHeaders(), cancellationToken);
                         ValidateResponse(response);
                         return response.Result;
-                    }, "Fetch player templates", cancellationToken);
-
-                foreach (PlayerTemplateSchema t in templates)
-                    IndexTemplate(t);
-                _allTemplatesFetched = true;
-                return templates;
+                    }, "Fetch player templates", templates =>
+                    {
+                        foreach (PlayerTemplateSchema t in templates)
+                            IndexTemplate(t);
+                        _allTemplatesFetched = true;
+                    }, cancellationToken);
             }
             finally
             {
@@ -176,14 +176,18 @@ namespace Flock.Providers
             RequireNotEmpty(playerTemplateId, "Player Template ID");
             if (_templatesById.TryGetValue(playerTemplateId, out PlayerTemplateSchema cached))
                 return cached;
+            if (TryFindInSavedLists(template => template.Id == playerTemplateId, out PlayerTemplateSchema saved))
+                return saved;
 
+            int dropsWhenSent = ReadsDropped;
             return await ExecuteAsync(async () =>
             {
                 string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerTemplateById(playerTemplateId)}";
                 GenericResponse<PlayerTemplateSchema> response = await FlockHttpClient.GetAsync<GenericResponse<PlayerTemplateSchema>>(
                     url, Client.GetBaseHeaders(), cancellationToken);
                 ValidateResponse(response);
-                IndexTemplate(response.Result);
+                if (dropsWhenSent == ReadsDropped)
+                    IndexTemplate(response.Result);
                 return response.Result;
             }, $"Fetch player template {playerTemplateId}", cancellationToken);
         }
@@ -193,14 +197,18 @@ namespace Flock.Providers
             RequireNotEmpty(name, "Player Template Name");
             if (_templateIdByName.TryGetValue(name, out string id) && _templatesById.TryGetValue(id, out PlayerTemplateSchema cached))
                 return cached;
+            if (TryFindInSavedLists(template => template.Name == name, out PlayerTemplateSchema saved))
+                return saved;
 
+            int dropsWhenSent = ReadsDropped;
             return await ExecuteAsync(async () =>
             {
                 string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerTemplateByName(name)}";
                 GenericResponse<PlayerTemplateSchema> response = await FlockHttpClient.GetAsync<GenericResponse<PlayerTemplateSchema>>(
                     url, Client.GetBaseHeaders(), cancellationToken);
                 ValidateResponse(response);
-                IndexTemplate(response.Result);
+                if (dropsWhenSent == ReadsDropped)
+                    IndexTemplate(response.Result);
                 return response.Result;
             }, $"Fetch player template by name {name}", cancellationToken);
         }

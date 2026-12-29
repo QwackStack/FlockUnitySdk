@@ -53,6 +53,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   The game would have played on the old version.
 - **Starting Flock with an API URL that names no server** ("https://" alone) throws a `FlockValidationException` that says so. Every
   call failed later instead.
+- **Signing out unregisters the player's push tokens.** `Logout()` asks the server in the background to stop push for every token registered
+  with this version or later; with no connection, the next player's sign-in on the device does it. **What you need to do:** register the
+  token again after each sign-in. A call to `UnregisterDeviceTokenAsync` before `Logout()` still works, and is needed only for a token
+  an older version registered and your game has not registered since.
+- **The asset cache is never used in a WebGL player**, whatever **Enable Asset Cache** says: the browser refuses to load a saved file,
+  so each asset loaded once and then failed. Each asset is downloaded when asked for. **What you need to do:** nothing.
+- **Leave Enable Offline Cache on for WebGL.** The guides said to turn it off; saved reads work there and survive a closed tab. **What
+  you need to do:** if you turned it off for WebGL, turn it on again.
 - **A login or registration you cancel ends with an `OperationCanceledException`** instead of a `FlockAuthException`. **What you need to do:** if you cancel a sign-in, catch `OperationCanceledException` too.
 - The warning for a player who is already registered says that nobody was signed in, and which login call to make.
 - The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
@@ -62,6 +70,19 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 
 ### Fixed
 
+- **A save made while a browser is offline is kept and sent later.** Unity always says a browser is online, so on WebGL the save failed instead.
+- **After one read with no connection, old data stayed until the game restarted.** Shop items, configs, templates, leaderboards, assets and game
+  details served from disk are now asked for again once there is a connection. When the server gives no answer, the saved copy answers
+  for 30 seconds before it is asked again.
+- **`ClearCache` during a read could keep the old answer.** What such a read brings is handed to its caller and kept nowhere.
+- **Some new notifications were never announced.** `FlockEvents.OnNotificationReceived` now fires for two that arrive in the same instant and
+  with the offline cache off. When more arrive than one read shows, a later page or a larger read announces the rest; they were skipped
+  for good.
+- **An asset download that lost its connection said that storage refused it.** It now says that storage could not be reached.
+- **With the offline cache off**, waiting reminders and which notifications were already announced are kept on the device now; before, nothing was
+  announced and `GetPendingSchedules` was empty.
+- **The unread count could jump back** when a count read was on its way while notifications were marked read.
+- **A schedule failed until the game restarted** when its template had been deleted and made again under the same name.
 - **A store purchase could answer the wrong call.** With an older unfinished purchase of the same product waiting, `PurchaseAsync`
   could end with that one's result while the store's dialog was still open. Only the dialog's own answer ends the call now; the older
   purchase is delivered through `PurchaseCompleted` as usual.

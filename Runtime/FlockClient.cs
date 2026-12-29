@@ -490,8 +490,20 @@ namespace Flock
         // code, run by what comes before one of these, can shut Flock down: the next start's listeners hear nothing of it.
         internal void AnnounceAuthenticated(FlockAuthInfo info)
         {
+#if !FLOCK_NO_NOTIFICATION
+            // Before the game hears of it: the game may register this device from there.
+            _notification?.ReleaseOtherPlayersDeviceTokens();
+#endif
             if (IsLocalPlayer) _localPlayer.RaiseAuthenticated(info);
             else if (!_shutDown) FlockEvents.InvokeAuthenticated(info);
+        }
+
+        // While the leaving player's token is still held: the server unregisters a device only for a signed-in player.
+        internal void ReleaseDeviceTokensOnSignOut()
+        {
+#if !FLOCK_NO_NOTIFICATION
+            _notification?.ReleaseThisPlayersDeviceTokens();
+#endif
         }
 
         internal void AnnounceLoggedOut()
@@ -533,8 +545,17 @@ namespace Flock
 
         // Reachability seam: production reads Application.internetReachability; tests override to force offline.
         // Non-behavioral — the default is identical to the previous inline check.
-        internal Func<bool> ReachabilityProbe = () =>
-            Application.internetReachability != NetworkReachability.NotReachable;
+        internal Func<bool> ReachabilityProbe = DeviceIsOnline;
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // Unity always says a browser is online; the browser itself knows.
+        private static bool DeviceIsOnline() => FlockBrowserIsOnline() != 0;
+
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        private static extern int FlockBrowserIsOnline();
+#else
+        private static bool DeviceIsOnline() => Application.internetReachability != NetworkReachability.NotReachable;
+#endif
 
         internal bool IsReachable() => ReachabilityProbe();
 

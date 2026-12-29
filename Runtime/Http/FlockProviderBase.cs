@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock.Exceptions;
@@ -180,6 +182,7 @@ namespace Flock.Http
 
         protected void DeleteSnapshotCategory(string category)
         {
+            DropReadsOnTheirWay();
             string snapshotScope = GetSnapshotScope(category);
             Client.SnapshotStore?.DeleteScope(snapshotScope);
         }
@@ -200,8 +203,60 @@ namespace Flock.Http
         protected void WriteSnapshot<T>(string category, string key, T value) where T : class
         {
             string snapshotScope = GetSnapshotScope(category);
+            _savedCopies.Remove(SavedCopyKey(snapshotScope, key));
             Client.SnapshotStore?.Write(snapshotScope, key, value);
         }
+
+        // One saved answer the server no longer stands behind.
+        private protected void DeleteSnapshot(string category, string key)
+        {
+            string snapshotScope = GetSnapshotScope(category);
+            _savedCopies.Remove(SavedCopyKey(snapshotScope, key));
+            Client.SnapshotStore?.Delete(snapshotScope, key);
+        }
+
+        // Saved copies standing in for the server's answer, with when to ask it again: with no connection, and for a short while after it gave none.
+        private readonly Dictionary<string, KeyValuePair<object, TimeSpan>> _savedCopies = new Dictionary<string, KeyValuePair<object, TimeSpan>>();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+        /// <summary>How long a saved copy answers at once after the server gave no answer.</summary>
+        internal TimeSpan SavedCopyPauseAfterNoAnswer { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>When the server may be asked again, after it gave no answer now.</summary>
+        private protected TimeSpan AskAgainAt => _clock.Elapsed + SavedCopyPauseAfterNoAnswer;
+
+        private protected bool ASavedCopyAnswers(TimeSpan askAgainAt) => !IsServerReachable() || _clock.Elapsed < askAgainAt;
+
+        /// <summary>One record of a saved list that stands in for the server, for a read of that record alone.</summary>
+        private protected bool TryFindInSavedLists<T>(Func<T, bool> isIt, out T found) where T : class
+        {
+            foreach (KeyValuePair<object, TimeSpan> copy in _savedCopies.Values)
+            {
+                IEnumerable<T> records = (copy.Key as PaginatedResponse<T>)?.Items ?? copy.Key as IEnumerable<T>;
+                if (records == null || !ASavedCopyAnswers(copy.Value))
+                    continue;
+                foreach (T record in records)
+                {
+                    if (record == null || !isIt(record))
+                        continue;
+                    found = record;
+                    return true;
+                }
+            }
+            found = null;
+            return false;
+        }
+
+        /// <summary>Changes when a cache clear, or a write that makes them wrong, passes the reads already on their way: what they answer is kept nowhere.</summary>
+        private protected int ReadsDropped { get; private set; }
+
+        private protected void DropReadsOnTheirWay()
+        {
+            ReadsDropped++;
+            _savedCopies.Clear();
+        }
+
+        private static string SavedCopyKey(string scope, string key) => $"{scope}|{key}";
 
         protected Task<T> FetchWithSnapshotAsync<T>(
             string category,
@@ -215,28 +270,65 @@ namespace Flock.Http
             return FetchAtScopeAsync(snapshotScope, key, operation, context, cancellationToken, actsForSignIn);
         }
 
+        /// <summary>As <see cref="FetchWithSnapshotAsync{T}"/>, for a provider that keeps the answer in memory: <paramref name="keep"/> runs only for what the server answered now, with no cache clear since the read was sent. A saved copy is never kept, or it would hide the server's answer for the rest of the launch. <paramref name="isIt"/> finds the record in a saved list read before it.</summary>
+        private protected Task<T> FetchToKeepAsync<T>(
+            string category,
+            string key,
+            Func<Task<T>> operation,
+            string context,
+            Action<T> keep,
+            CancellationToken cancellationToken,
+            Func<T, bool> isIt = null) where T : class
+            => ReadAsync(GetSnapshotScope(category), key, operation, context, keep, cancellationToken, null, isIt);
+
         // Raw-scope escape hatch for the rare caller that can't use a plain category — e.g. FlockGameProvider's
         // by-name version lookup, which stays on BootstrapScope (not nested under GameVersionId) on purpose.
-        protected async Task<T> FetchAtScopeAsync<T>(
+        protected Task<T> FetchAtScopeAsync<T>(
             string scope,
             string key,
             Func<Task<T>> operation,
             string context,
             CancellationToken cancellationToken,
             int? actsForSignIn = null) where T : class
+            => ReadAsync(scope, key, operation, context, null, cancellationToken, actsForSignIn);
+
+        private protected async Task<T> ReadAsync<T>(
+            string scope,
+            string key,
+            Func<Task<T>> operation,
+            string context,
+            Action<T> keep,
+            CancellationToken cancellationToken,
+            int? actsForSignIn,
+            Func<T, bool> isIt = null) where T : class
         {
             // A saved answer served offline never reaches the headers, which refuse for an ended local player.
             Client.RefuseIfEnded();
             FlockSnapshotStore store = Client.SnapshotStore;
+            int dropsWhenSent = ReadsDropped;
             if (store == null)
-                return await ExecuteAsync(operation, context, cancellationToken, actsForSignIn: actsForSignIn);
+            {
+                T answer = await ExecuteAsync(operation, context, cancellationToken, actsForSignIn: actsForSignIn);
+                if (dropsWhenSent == ReadsDropped)
+                    keep?.Invoke(answer);
+                return answer;
+            }
+
+            string copyKey = SavedCopyKey(scope, key);
+            if (_savedCopies.TryGetValue(copyKey, out KeyValuePair<object, TimeSpan> held) && held.Key is T heldCopy && ASavedCopyAnswers(held.Value))
+                return heldCopy;
+            if (isIt != null && TryFindInSavedLists(isIt, out T listed))
+                return listed;
 
             bool hasCache = store.TryRead(scope, key, out T cached);
 
             // No connection and a cached copy in hand — skip the network entirely.
-            if (hasCache && !this.IsServerReachable())
+            if (hasCache && !IsServerReachable())
             {
                 Client.Logger.LogDebug($"{context}: serving cached snapshot (no connectivity)");
+                // Only for a provider that keeps answers: the others hand each caller a copy of their own.
+                if (keep != null)
+                    _savedCopies[copyKey] = new KeyValuePair<object, TimeSpan>(cached, TimeSpan.Zero);
                 return cached;
             }
 
@@ -245,7 +337,12 @@ namespace Flock.Http
                 // With a cache to fall back on, don't burn the full retry backoff — one attempt, then serve cache.
                 int? retryBudget = hasCache ? 0 : (int?)null;
                 T result = await ExecuteAsync(operation, context, cancellationToken, maxRetriesOverride: retryBudget, actsForSignIn: actsForSignIn);
-                store.Write(scope, key, result);
+                if (dropsWhenSent == ReadsDropped)
+                {
+                    _savedCopies.Remove(copyKey);
+                    store.Write(scope, key, result);
+                    keep?.Invoke(result);
+                }
                 return result;
             }
             catch (FlockException e)
@@ -255,6 +352,8 @@ namespace Flock.Http
                     // A local player removed meanwhile gets no saved answer either.
                     Client.RefuseIfEnded();
                     Client.Logger.LogDebug($"{context}: serving cached snapshot (couldn't reach server)");
+                    if (keep != null && dropsWhenSent == ReadsDropped)
+                        _savedCopies[copyKey] = new KeyValuePair<object, TimeSpan>(cached, AskAgainAt);
                     return cached;
                 }
                 throw;

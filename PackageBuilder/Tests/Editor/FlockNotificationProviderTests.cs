@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
 using Flock.Exceptions;
+using Flock.Config;
 using Flock.Http;
 using Flock.Models;
 using Flock.Providers;
@@ -1680,6 +1681,492 @@ namespace Flock.Tests.Editor
 
                 transport.On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Coded(403, "auth.forbidden"));
                 Assert.Catch<FlockException>(() => h.Run(() => h.Client.Notification.GetUnreadCountAsync()), "Control: the server's own refusal is not hidden");
+            }
+        }
+
+        // ---- What counts as new, whatever page a game reads ----
+
+        private static string InboxOf(params string[] idAndSecond)
+        {
+            List<string> rows = new List<string>();
+            foreach (string entry in idAndSecond)
+            {
+                string[] parts = entry.Split('@');
+                bool read = parts[1].EndsWith("r");
+                rows.Add($"{{\"id\":\"{parts[0]}\",\"created_at\":\"2026-08-01T00:00:{parts[1].TrimEnd('r')}Z\",\"read_at\":{(read ? "\"2026-08-02T00:00:00Z\"" : "null")}}}");
+            }
+            return "{\"items\":[" + string.Join(",", rows) + "],\"total\":" + rows.Count + ",\"page\":1,\"limit\":2}";
+        }
+
+        // Reads the pages given in order, each with (page, limit, unread only), and answers what was announced.
+        private static List<string> AnnouncedBy(Action<FlockInitConfig> tweak, params (string Body, int Page, int Limit, bool Unread)[] reads)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport, tweak))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                List<string> raised = new List<string>();
+                Action<Notification> handler = n => raised.Add(n.Id);
+                FlockEvents.OnNotificationReceived += handler;
+                try
+                {
+                    foreach ((string Body, int Page, int Limit, bool Unread) read in reads)
+                    {
+                        transport.On("notification?page=", FlockFakeTransport.Ok(read.Body));
+                        h.Run(() => h.Client.Notification.GetInboxAsync(read.Unread, read.Page, read.Limit));
+                    }
+                }
+                finally { FlockEvents.OnNotificationReceived -= handler; }
+                return raised;
+            }
+        }
+
+        [Test]
+        public void Received_ALaterPageReadFirst_DoesNotMakeTheNewerOnesNew()
+            => CollectionAssert.IsEmpty(AnnouncedBy(null, (InboxOf("n-1@01"), 2, 2, false), (InboxOf("n-3@03", "n-2@02"), 1, 2, false)),
+                "They were there before the first read.");
+
+        [Test]
+        public void Received_ABurstLargerThanAPage_IsAnnouncedToTheLast()
+            => CollectionAssert.AreEqual(new[] { "n-4", "n-5", "n-2", "n-3" }, AnnouncedBy(null,
+                (InboxOf("n-1@01"), 1, 2, false),
+                (InboxOf("n-5@05", "n-4@04"), 1, 2, false),
+                (InboxOf("n-3@03", "n-2@02"), 2, 2, false),
+                (InboxOf("n-5@05", "n-4@04", "n-3@03", "n-2@02", "n-1@01"), 1, 10, false),
+                (InboxOf("n-5@05", "n-4@04"), 1, 2, false)));
+
+        [Test]
+        public void Received_ASecondOneOfTheSameInstant_IsAnnounced()
+            => CollectionAssert.AreEqual(new[] { "n-2" }, AnnouncedBy(null,
+                (InboxOf("n-1@01"), 1, 2, false), (InboxOf("n-2@01", "n-1@01"), 1, 2, false), (InboxOf("n-2@01", "n-1@01"), 1, 2, false)));
+
+        [Test]
+        public void Received_AGameThatReadsOneAtATime_HearsWhatIsNew()
+            => CollectionAssert.AreEqual(new[] { "n-2", "n-3" }, AnnouncedBy(null,
+                (InboxOf("n-1@01"), 1, 1, false), (InboxOf("n-2@02"), 1, 1, false), (InboxOf("n-3@03"), 1, 1, false)));
+
+        // The list of what was announced is bounded, and one still shown is never dropped from it.
+        [Test]
+        public void Received_AnOldOneStillUnread_IsAnnouncedOnce_HoweverManyFollow()
+        {
+            NotificationWatermark mark = new NotificationWatermark();
+            Notification old = new Notification { Id = "old", CreatedAt = "2026-08-01T00:00:01Z" };
+            mark.TakeNew(new Notification[0], 10, true, true, out _);
+            int announced = 0;
+            for (int i = 0; i < 1200; i++)
+            {
+                Notification newer = new Notification { Id = "n-" + i, CreatedAt = $"2026-08-02T00:{i / 60:00}:{i % 60:00}Z" };
+                announced += mark.TakeNew(new[] { newer, old }, 10, true, true, out _).FindAll(entry => entry.Id == "old").Count;
+            }
+            Assert.AreEqual(1, announced);
+            Assert.LessOrEqual(mark.Announced.Count, 500);
+        }
+
+        [Test]
+        public void Received_AGameThatReadsOnlyUnread_HearsWhatIsNew_AndNeverWhatWasReadBefore()
+            => CollectionAssert.AreEqual(new[] { "n-4" }, AnnouncedBy(null,
+                (InboxOf("n-1@01"), 1, 5, true), (InboxOf("n-4@04", "n-1@01"), 1, 5, true), (InboxOf("n-4@04", "n-3@03r", "n-1@01"), 1, 5, false)));
+
+        [Test]
+        public void Received_WithTheOfflineCacheOff_StillAnnounced()
+            => CollectionAssert.AreEqual(new[] { "n-2" }, AnnouncedBy(config => config.EnableOfflineCache = false,
+                (InboxOf("n-1@01"), 1, 2, false), (InboxOf("n-2@02", "n-1@01"), 1, 2, false)));
+
+        [Test]
+        public void Received_AMarkSavedByAnEarlierVersion_DoesNotAnnounceItsNewestAgain()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().On("notification?page=", FlockFakeTransport.Ok(InboxOf("n-2@02", "n-1@01")));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Client.StateStore.Write(FlockSnapshotStore.StateScope + "/notification", "seen_watermark_player-a",
+                    new Dictionary<string, object> { ["seeded"] = true, ["newest_created_at"] = "2026-08-01T00:00:02.0000000Z" });
+                List<string> raised = new List<string>();
+                Action<Notification> handler = n => raised.Add(n.Id);
+                FlockEvents.OnNotificationReceived += handler;
+                try { h.Run(() => h.Client.Notification.GetInboxAsync()); }
+                finally { FlockEvents.OnNotificationReceived -= handler; }
+                CollectionAssert.IsEmpty(raised);
+            }
+        }
+
+        [Test]
+        public void PendingSchedules_WithTheOfflineCacheOff_AreKept()
+        {
+            using (FlockTestClient h = FlockTestClient.Create(ScheduleTransport(), config => config.EnableOfflineCache = false))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Notification.ScheduleAsync("GameplayTest", DeliverAt));
+                Assert.AreEqual(1, h.Client.Notification.GetPendingSchedules().Count);
+            }
+        }
+
+        // A count sent before everything was marked read answers its caller, but neither the badge nor the saved count goes back to it.
+        [UnityTest]
+        public IEnumerator UnreadCount_ReadBeforeAllWereMarkedRead_DoesNotBringTheBadgeBack()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Ok("{\"result\":{\"count\":5}}"))
+                .On(FlockEndpoints.NotificationReadAll, FlockFakeTransport.Ok("{\"result\":{\"updated\":5}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                List<int> raised = new List<int>();
+                Action<int> handler = count => raised.Add(count);
+                FlockEvents.OnUnreadCountChanged += handler;
+                try
+                {
+                    transport.GateNext(FlockEndpoints.NotificationUnreadCount);
+                    Task<int> early = h.Client.Notification.GetUnreadCountAsync();
+                    h.Run(() => h.Client.Notification.MarkAllReadAsync());
+                    transport.ReleaseGate();
+                    yield return Finished(early);
+
+                    Assert.AreEqual(5, early.Result, "Its caller still gets the server's answer.");
+                    CollectionAssert.AreEqual(new[] { 0 }, raised);
+                    h.SetReachable(false);
+                    Assert.AreEqual(0, h.Run(() => h.Client.Notification.GetUnreadCountAsync()));
+                }
+                finally { FlockEvents.OnUnreadCountChanged -= handler; }
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ACountOnItsWayWhenTheCacheIsCleared_IsNeitherRaisedNorSaved([Values] bool summary)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Ok("{\"result\":{\"count\":5}}"))
+                .On(FlockEndpoints.NotificationSummary, FlockFakeTransport.Ok("{\"result\":{\"unread_count\":5,\"items\":[]}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                List<int> raised = new List<int>();
+                Action<int> handler = count => raised.Add(count);
+                FlockEvents.OnUnreadCountChanged += handler;
+                try
+                {
+                    transport.GateNext(summary ? FlockEndpoints.NotificationSummary : FlockEndpoints.NotificationUnreadCount);
+                    Task early = summary ? (Task)h.Client.Notification.GetSummaryAsync() : h.Client.Notification.GetUnreadCountAsync();
+                    h.Client.Notification.ClearCache();
+                    transport.ReleaseGate();
+                    yield return Finished(early);
+                    CollectionAssert.IsEmpty(raised);
+                    h.SetReachable(false);
+                    int sent = transport.Requests.Count;
+                    h.Run(() => h.Client.Notification.GetUnreadCountAsync());
+                    Assert.AreEqual(sent + 1, transport.Requests.Count, "Nothing is saved to answer with, so the server is asked");
+                }
+                finally { FlockEvents.OnUnreadCountChanged -= handler; }
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator UnreadCount_OfTheNextPlayer_IsRaisedThoughTheLastOnesMarkEndsMeanwhile()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationUnreadCount, FlockFakeTransport.Ok("{\"result\":{\"count\":5}}"))
+                .On(FlockEndpoints.NotificationReadAll, FlockFakeTransport.Ok("{\"result\":{\"updated\":5}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                List<int> raised = new List<int>();
+                Action<int> handler = count => raised.Add(count);
+                FlockEvents.OnUnreadCountChanged += handler;
+                try
+                {
+                    TaskCompletionSource<bool> mark = transport.GateNext(FlockEndpoints.NotificationReadAll);
+                    Task<int> marking = h.Client.Notification.MarkAllReadAsync();
+                    h.LoginAs("player-b");
+                    TaskCompletionSource<bool> count = transport.GateNext(FlockEndpoints.NotificationUnreadCount);
+                    Task<int> counting = h.Client.Notification.GetUnreadCountAsync();
+                    mark.TrySetResult(true);
+                    yield return Finished(marking);
+                    count.TrySetResult(true);
+                    yield return Finished(counting);
+                    CollectionAssert.AreEqual(new[] { 5 }, raised);
+                }
+                finally { FlockEvents.OnUnreadCountChanged -= handler; }
+            }
+        }
+
+        [Test]
+        public void Summary_ReadTwiceWithNoConnection_IsACopyOfItsOwnEachTime()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().On(FlockEndpoints.NotificationSummary, FlockFakeTransport.Ok("{\"result\":{\"unread_count\":1,\"items\":[]}}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Notification.GetSummaryAsync());
+                h.SetReachable(false);
+                Assert.AreNotSame(h.Run(() => h.Client.Notification.GetSummaryAsync()), h.Run(() => h.Client.Notification.GetSummaryAsync()));
+            }
+        }
+
+        // ---- A template made again under the same name ----
+
+        [Test]
+        public void Schedule_AfterItsTemplateWasMadeAgain_UsesTheNewOne()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.OnSequence(FlockEndpoints.NotificationTemplate, FlockFakeTransport.Ok(TemplateBody), FlockFakeTransport.Ok(TemplateBody.Replace("tmpl-1", "tmpl-2")));
+            transport.OnSequence(FlockEndpoints.NotificationSchedule, FlockFakeTransport.Ok(ScheduledBody),
+                FlockFakeTransport.Coded(404, "notification.template_not_found"), FlockFakeTransport.Ok(ScheduledBody.Replace("sched-1", "sched-2")));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                h.Run(() => h.Client.Notification.ScheduleAsync("GameplayTest", DeliverAt));
+                Assert.AreEqual("sched-2", h.Run(() => h.Client.Notification.ScheduleAsync("GameplayTest", DeliverAt)).Id);
+                Assert.AreEqual("tmpl-2", (string)JObject.Parse(transport.LastTo(FlockEndpoints.NotificationSchedule).JsonBody)["template_id"]);
+            }
+        }
+
+        [Test]
+        public void Schedule_RefusedForATemplateThatIsTheSame_IsSentOnce()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport()
+                .On(FlockEndpoints.NotificationTemplate, FlockFakeTransport.Ok(TemplateBody))
+                .On(FlockEndpoints.NotificationSchedule, FlockFakeTransport.Coded(404, "notification.template_not_found"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                h.SetReachable(true);
+                Assert.Catch<FlockNetworkException>(() => h.Run(() => h.Client.Notification.ScheduleAsync("GameplayTest", DeliverAt)));
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.NotificationSchedule));
+            }
+        }
+
+        // ---- A player who leaves takes this device's notifications with them ----
+
+        private const string RegisteredBody = "{\"result\":{\"id\":\"device-1\",\"platform\":\"android\",\"token\":\"push-a\"}}";
+        private const string UnregisteredBody = "{\"result\":{\"deactivated\":true}}";
+
+        private static FlockFakeTransport PushTransport()
+            => new FlockFakeTransport()
+                .On(FlockEndpoints.DeviceTokenUnregister, FlockFakeTransport.Ok(UnregisteredBody))
+                .On(FlockEndpoints.DeviceTokenRegister, FlockFakeTransport.Ok(RegisteredBody));
+
+        private static void SignIn(FlockTestClient h, string playerId)
+        {
+            h.LoginAs(playerId);
+            h.Client.AnnounceAuthenticated(new FlockAuthInfo(playerId, FlockAuthMethod.Device));
+        }
+
+        [Test]
+        public void Logout_UnregistersTheTokensRegisteredForThatPlayer_AsThatPlayer()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport, config => config.EnableOfflineCache = false))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                string bearer = h.Client.GetBaseHeaders()["Authorization"];
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                h.Client.Authentication.Logout();
+
+                FlockHttpRequest sent = transport.LastTo(FlockEndpoints.DeviceTokenUnregister);
+                Assert.IsNotNull(sent);
+                Assert.AreEqual("push-a", (string)JObject.Parse(sent.JsonBody)["token"]);
+                Assert.AreEqual(bearer, sent.Headers["Authorization"], "Sent as the player who leaves.");
+
+                SignIn(h, "player-b");
+                h.Client.Authentication.Logout();
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.DeviceTokenUnregister), "Released once; the next player has none.");
+            }
+        }
+
+        [Test]
+        public void SignIn_UnregistersWhatAnEarlierPlayerLeft_AndNotTheirOwn()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                transport.On(FlockEndpoints.DeviceTokenUnregister, FlockFakeTransport.Offline());
+                h.Client.Authentication.Logout();
+                transport.On(FlockEndpoints.DeviceTokenUnregister, FlockFakeTransport.Ok(UnregisteredBody));
+
+                SignIn(h, "player-a");
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.DeviceTokenUnregister), "Theirs, so it stays.");
+                SignIn(h, "player-b");
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.DeviceTokenUnregister));
+            }
+        }
+
+        [Test]
+        public void SignIn_OfALocalPlayer_LeavesTheMainPlayersToken()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                FlockLocalPlayer second = h.Client.AddLocalPlayer();
+                second.Client.SetTokens(FlockTestClient.MakeJwt("player-b", 3600), "refresh-b");
+                second.Client.AnnounceAuthenticated(new FlockAuthInfo("player-b", FlockAuthMethod.Device));
+                h.Client.RemoveLocalPlayer(second);
+                Assert.IsFalse(transport.Sent(FlockEndpoints.DeviceTokenUnregister));
+            }
+        }
+
+        // Two releases of one token go one after the other, and a registration waits for both.
+        [UnityTest]
+        public IEnumerator Register_WhileTheLastPlayersReleaseIsStillOnItsWay_IsTheLastTheServerHears()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                transport.GateNext(FlockEndpoints.DeviceTokenUnregister);
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-b");
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.DeviceTokenUnregister), "The second waits for the first.");
+                Task<DeviceToken> registering = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a");
+                transport.ReleaseGate();
+                yield return Finished(registering);
+                StringAssert.Contains(FlockEndpoints.DeviceTokenRegister, transport.Requests[transport.Requests.Count - 1].Url);
+            }
+        }
+
+        // The first release found nothing to turn off, and the late one cannot be sent: the next player's sign-in still does it.
+        [UnityTest]
+        public IEnumerator Register_EndedAfterItsPlayerSignedOut_IsStillOwedWhenItsReleaseFails([Values] bool answered)
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                if (!answered)
+                    transport.On(FlockEndpoints.DeviceTokenRegister, FlockFakeTransport.Offline());
+                transport.GateNext(FlockEndpoints.DeviceTokenRegister);
+                Task<DeviceToken> registering = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a");
+                h.Client.Authentication.Logout();
+                transport.On(FlockEndpoints.DeviceTokenUnregister, FlockFakeTransport.Offline());
+                transport.ReleaseGate();
+                yield return FlockTestWait.Until(() => registering.IsCompleted, "the registration ends");
+                Assert.AreEqual(answered, registering.Status == TaskStatus.RanToCompletion);
+                transport.On(FlockEndpoints.DeviceTokenUnregister, FlockFakeTransport.Ok(UnregisteredBody));
+                int before = transport.CountTo(FlockEndpoints.DeviceTokenUnregister);
+                SignIn(h, "player-b");
+                yield return FlockTestWait.Until(() => transport.CountTo(FlockEndpoints.DeviceTokenUnregister) == before + 1, "it is unregistered at the next sign-in");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Register_WaitingForARelease_CanBeCancelled()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            using (System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource())
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                transport.GateNext(FlockEndpoints.DeviceTokenUnregister);
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-b");
+                Task<DeviceToken> registering = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a", giveUp.Token);
+                giveUp.Cancel();
+                yield return FlockTestWait.Until(() => registering.IsCompleted, "it stops waiting");
+                Assert.IsTrue(registering.IsCanceled);
+                transport.ReleaseGate();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Register_AnsweredAfterAShutdown_IsLeftRegistered()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                transport.GateNext(FlockEndpoints.DeviceTokenRegister);
+                Task<DeviceToken> registering = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a");
+                FlockClient.Shutdown();
+                transport.ReleaseGate();
+                yield return Finished(registering);
+                Assert.IsFalse(transport.Sent(FlockEndpoints.DeviceTokenUnregister), "The sign-in is kept for the next launch.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Register_AnsweredAfterTheNextPlayerRegisteredTheSameToken_LeavesTheirs()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                System.Threading.Tasks.TaskCompletionSource<bool> held = transport.GateNext(FlockEndpoints.DeviceTokenRegister);
+                Task<DeviceToken> early = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a");
+                // Holds nothing more: the next player's registration is answered at once.
+                transport.GateNext("no such route");
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-b");
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                int released = transport.CountTo(FlockEndpoints.DeviceTokenUnregister);
+                held.TrySetResult(true);
+                yield return Finished(early);
+                Assert.AreEqual(released, transport.CountTo(FlockEndpoints.DeviceTokenUnregister));
+            }
+        }
+
+        // Registering waits for the release under way, or the release could reach the server second and turn the new one off.
+        [UnityTest]
+        public IEnumerator Register_WhileTheSameTokenIsBeingReleased_GoesAfterIt()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                h.Run(() => h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a"));
+                transport.GateNext(FlockEndpoints.DeviceTokenUnregister);
+                h.Client.Authentication.Logout();
+                SignIn(h, "player-b");
+                Task<DeviceToken> registering = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a");
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.DeviceTokenRegister), "Not while the release is on its way.");
+                transport.ReleaseGate();
+                yield return Finished(registering);
+                Assert.AreEqual(2, transport.CountTo(FlockEndpoints.DeviceTokenRegister));
+
+                int released = transport.CountTo(FlockEndpoints.DeviceTokenUnregister);
+                h.Client.Authentication.Logout();
+                Assert.AreEqual(released + 1, transport.CountTo(FlockEndpoints.DeviceTokenUnregister), "It is player-b's now.");
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Register_AnsweredAfterItsPlayerSignedOut_IsReleasedAsThatPlayer()
+        {
+            FlockFakeTransport transport = PushTransport();
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                SignIn(h, "player-a");
+                string bearer = h.Client.GetBaseHeaders()["Authorization"];
+                transport.GateNext(FlockEndpoints.DeviceTokenRegister);
+                Task<DeviceToken> registering = h.Client.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, "push-a");
+                h.Client.Authentication.Logout();
+                int before = transport.CountTo(FlockEndpoints.DeviceTokenUnregister);
+                transport.ReleaseGate();
+                yield return Finished(registering);
+                Assert.AreEqual(before + 1, transport.CountTo(FlockEndpoints.DeviceTokenUnregister), "The one sent at sign-out may have come first.");
+                Assert.AreEqual(bearer, transport.LastTo(FlockEndpoints.DeviceTokenUnregister).Headers["Authorization"]);
             }
         }
 

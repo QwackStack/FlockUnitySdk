@@ -416,9 +416,6 @@ namespace Flock.Providers
                 WaitingWrite waiting = new WaitingWrite { SignIn = signIn, CancellationToken = cancellationToken, Keep = keep };
                 writes.Waiting.Add(waiting);
                 await FlockWaiting.FinishedBeforeGivenUpAsync(waiting.Woken.Task, cancellationToken);
-                // Without a token that can be cancelled, the line above does not wait.
-                if (!cancellationToken.IsCancellationRequested)
-                    await waiting.Woken.Task;
                 // Off the stack of the write that ended: many ending at once, at a sign-out or by one cancel, would each end inside the last one.
                 await Task.Yield();
                 writes.Waiting.Remove(waiting);

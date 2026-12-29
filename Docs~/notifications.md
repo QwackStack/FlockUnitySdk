@@ -349,18 +349,17 @@ public static class PushTokens
         return FlockClient.Instance.Notification.RegisterDeviceTokenAsync(FlockDevicePlatform.Android, token);
     }
 
-    // Before signing out on a shared device.
-    public static async Task SignOutAsync(string token)
+    // The player turned push off in your settings screen.
+    public static Task<bool> TurnPushOffAsync(string token)
     {
-        await FlockClient.Instance.Notification.UnregisterDeviceTokenAsync(token);
-        FlockClient.Instance.Authentication.Logout();
+        return FlockClient.Instance.Notification.UnregisterDeviceTokenAsync(token);
     }
 }
 ```
 
 **Re-register whenever the OS issues a new token** — they rotate on reinstall, restore, and at the platform's discretion. Subscribe to your provider's token-refresh callback and call register again, or push quietly stops reaching that player.
 
-**`Logout()` does not unregister.** It's local-only by design (no network call), so on a shared device call `UnregisterDeviceTokenAsync` *before* logging out, or the next player keeps receiving the last one's push.
+**Signing out stops the player's push on this device.** `Logout()` unregisters every token registered through the SDK for that player with 1.113.0 or later, in the background; one registered by an older version is known once your game registers it again. When that cannot reach the server (no connection, or a sign-in that expired), the next player's sign-in does it. **Register again after each sign-in**, or the player who signed in gets no push.
 
 ### Where push works, and where it can't
 

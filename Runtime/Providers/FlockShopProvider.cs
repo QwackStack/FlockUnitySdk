@@ -50,9 +50,6 @@ namespace Flock.Providers
         private readonly Dictionary<string, string> _shopIdByName = new Dictionary<string, string>();
         private readonly Dictionary<string, List<string>> _itemIdsByShop = new Dictionary<string, List<string>>();
 
-        // Counts every time the cached shops are dropped, so a read already on its way never puts back what was dropped.
-        private int _catalogDrops;
-
         // The store account token and the sign-in it belongs to.
         private string _accountToken;
         private int? _accountTokenSignIn;
@@ -68,7 +65,7 @@ namespace Flock.Providers
         // The next read of a shop or item asks the server; the copy on disk stays for reading offline.
         private void ForgetTheCatalog()
         {
-            _catalogDrops++;
+            DropReadsOnTheirWay();
             _shopPages.Clear();
             _shopsById.Clear();
             _shopIdByName.Clear();
@@ -104,24 +101,19 @@ namespace Flock.Providers
             if (_shopPages.TryGetValue(pageKey, out PaginatedResponse<Shop> cached))
                 return cached;
 
-            int dropsWhenSent = _catalogDrops;
-            PaginatedResponse<Shop> shops = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, pageKey, async () =>
                 {
                     return await FlockHttpClient.GetAsync<PaginatedResponse<Shop>>(
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.Shop}?page={page}&limit={limit}", Client.GetBaseHeaders(), cancellationToken);
-                }, "Fetch shops", cancellationToken);
-
-            if (shops != null && _catalogDrops == dropsWhenSent)
-            {
-                _shopPages[pageKey] = shops;
-                if (shops.Items != null)
+                }, "Fetch shops", shops =>
                 {
-                    foreach (Shop shop in shops.Items)
+                    if (shops == null)
+                        return;
+                    _shopPages[pageKey] = shops;
+                    foreach (Shop shop in shops.Items ?? new Shop[0])
                         IndexShop(shop);
-                }
-            }
-            return shops;
+                }, cancellationToken);
         }
 
         public async Task<Shop> GetByIdAsync(
@@ -131,17 +123,16 @@ namespace Flock.Providers
             if (_shopsById.TryGetValue(shopId, out Shop cached))
                 return cached;
 
-            int dropsWhenSent = _catalogDrops;
-            Shop shop = await FetchWithSnapshotAsync(
+            // Kept by the requested id (not shop.Id) so a hit is guaranteed on the next call with this same shopId.
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"shop_{shopId}",
                 async () => await FlockHttpClient.GetAsync<Shop>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopById(shopId)}", Client.GetBaseHeaders(), cancellationToken),
-                "Fetch shop", cancellationToken);
-
-            // Keyed by the requested id (not shop.Id) so a hit is guaranteed on the next call with this same shopId.
-            if (shop != null && _catalogDrops == dropsWhenSent)
-                _shopsById[shopId] = shop;
-            return shop;
+                "Fetch shop", shop =>
+                {
+                    if (shop != null)
+                        _shopsById[shopId] = shop;
+                }, cancellationToken, shop => shop.Id == shopId);
         }
 
         public async Task<Shop> GetByNameAsync(
@@ -151,18 +142,17 @@ namespace Flock.Providers
             if (_shopIdByName.TryGetValue(name, out string cachedId) && _shopsById.TryGetValue(cachedId, out Shop cached))
                 return cached;
 
-            int dropsWhenSent = _catalogDrops;
-            Shop shop = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"shop_name_{name}",
                 async () => await FlockHttpClient.GetAsync<Shop>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopByName(name)}", Client.GetBaseHeaders(), cancellationToken),
-                "Fetch shop by name", cancellationToken);
-
-            if (shop == null || string.IsNullOrEmpty(shop.Id) || _catalogDrops != dropsWhenSent)
-                return shop;
-            IndexShop(shop);
-            _shopIdByName[name] = shop.Id;
-            return shop;
+                "Fetch shop by name", shop =>
+                {
+                    if (string.IsNullOrEmpty(shop?.Id))
+                        return;
+                    IndexShop(shop);
+                    _shopIdByName[name] = shop.Id;
+                }, cancellationToken);
         }
 
         private void IndexShop(Shop shop)
@@ -178,17 +168,16 @@ namespace Flock.Providers
             if (_itemsById.TryGetValue(shopItemId, out ShopItem cached))
                 return cached;
 
-            int dropsWhenSent = _catalogDrops;
-            ShopItem item = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"item_{shopItemId}", async () =>
                 {
                     return await FlockHttpClient.GetAsync<ShopItem>(
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopItemById(shopItemId)}", Client.GetBaseHeaders(), cancellationToken);
-                }, "Fetch shop item", cancellationToken);
-
-            if (item != null && _catalogDrops == dropsWhenSent)
-                _itemsById[shopItemId] = item;
-            return item;
+                }, "Fetch shop item", item =>
+                {
+                    if (item != null)
+                        _itemsById[shopItemId] = item;
+                }, cancellationToken, item => item.Id == shopItemId);
         }
 
         public async Task<List<ShopItem>> GetItemsByShopAsync(
@@ -200,8 +189,7 @@ namespace Flock.Providers
             if (_itemIdsByShop.TryGetValue(cacheKey, out List<string> cachedIds))
                 return ResolveItems(cachedIds);
 
-            int dropsWhenSent = _catalogDrops;
-            List<ShopItem> items = await FetchWithSnapshotAsync(
+            List<ShopItem> items = await FetchToKeepAsync(
                 SnapshotCategory, cacheKey, async () =>
                 {
                     string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.ShopItemsByShop(shopId)}{(!string.IsNullOrEmpty(patchId) ? $"?patch_id={patchId}" : "")}";
@@ -210,19 +198,20 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, "Fetch shop items", cancellationToken);
-            items.RemoveAll(item => string.IsNullOrEmpty(item?.Id));
-            if (_catalogDrops != dropsWhenSent)
-                return items;
-
-            List<string> ids = new List<string>(items.Count);
-            foreach (ShopItem item in items)
-            {
-                _itemsById[item.Id] = item;
-                ids.Add(item.Id);
-            }
-            _itemIdsByShop[cacheKey] = ids;
-            return ResolveItems(ids);
+                }, "Fetch shop items", read =>
+                {
+                    List<string> ids = new List<string>(read.Count);
+                    foreach (ShopItem item in read)
+                    {
+                        if (string.IsNullOrEmpty(item?.Id))
+                            continue;
+                        _itemsById[item.Id] = item;
+                        ids.Add(item.Id);
+                    }
+                    _itemIdsByShop[cacheKey] = ids;
+                }, cancellationToken);
+            // A list of the caller's own: the one read may be held as the offline copy.
+            return items.FindAll(item => !string.IsNullOrEmpty(item?.Id));
         }
 
         private List<ShopItem> ResolveItems(List<string> ids)

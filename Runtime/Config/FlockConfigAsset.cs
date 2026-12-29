@@ -111,7 +111,7 @@ namespace Flock.Config
         public float analyticsEventBufferFlushInterval = 10f;
 
         [Header("Asset Cache")]
-        [Tooltip("Cache asset downloads on disk, keyed by asset ID + UpdatedAt. Disable on WebGL — persistentDataPath there does not support synchronous writes.")]
+        [Tooltip("Cache asset downloads on disk, keyed by asset ID + UpdatedAt. Never used in a WebGL player, where each asset is downloaded when asked for.")]
         public bool enableAssetCache = true;
 
         [Tooltip("Absolute path for the asset cache. Leave empty to default to Application.persistentDataPath/Flock/flock_assets.")]

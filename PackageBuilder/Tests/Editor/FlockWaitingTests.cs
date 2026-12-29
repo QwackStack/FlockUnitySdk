@@ -13,6 +13,20 @@ namespace Flock.Tests.Editor
     /// <summary>How the SDK waits: the frame-by-frame wait WebGL uses, and a guard against waits WebGL can never finish.</summary>
     public class FlockWaitingTests
     {
+        [UnityTest]
+        public IEnumerator ACallerThatCannotGiveUp_WaitsUntilTheWorkEnds([Values] bool fails)
+        {
+            TaskCompletionSource<bool> work = new TaskCompletionSource<bool>();
+            Task<bool> waiting = FlockWaiting.FinishedBeforeGivenUpAsync(work.Task, CancellationToken.None);
+            Assert.IsFalse(waiting.IsCompleted, "The work still goes on");
+            if (fails)
+                work.SetException(new InvalidOperationException("the work's own failure"));
+            else
+                work.SetResult(true);
+            yield return Await(waiting, 5);
+            Assert.IsTrue(waiting.Result, "Finished, whether it worked or not");
+        }
+
         private static IEnumerator Await(Task task, float seconds)
         {
             DateTime until = DateTime.UtcNow.AddSeconds(seconds);
