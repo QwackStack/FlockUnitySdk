@@ -84,7 +84,7 @@ namespace Flock.Providers
             catch (FlockAuthException unrenewed) when (unrenewed.StatusCode == 401)
             {
                 // The sign-in could not be renewed just now, which says nothing about whether this server has live updates.
-                throw new FlockNetworkException(unrenewed.Message, unrenewed);
+                throw new FlockNetworkException(unrenewed.Message, unrenewed) { Hint = unrenewed.Hint };
             }
         }
 
