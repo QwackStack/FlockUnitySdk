@@ -1,6 +1,7 @@
 using Flock.Config;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
+using UnityEngine;
 
 namespace Protokite.Playtest.Editor
 {
@@ -14,7 +15,16 @@ namespace Protokite.Playtest.Editor
             string why = WhyTheBuildIsRefused(ProtokitePlaytestSettings.Load(), ProtokitePlaytestSetupInput.LoadFlockSettings());
             if (why != null)
                 throw new BuildFailedException(why);
+            string warning = WhatToWarnAbout(ProtokitePlaytestSettings.Load());
+            if (warning != null)
+                Debug.LogWarning(warning);
         }
+
+        /// <summary>What a build with playtesting off is warned about, never refused: a Playtest ID no playtest was found for, as a game can turn playtesting on from code. Null when there is nothing to say.</summary>
+        internal static string WhatToWarnAbout(ProtokitePlaytestSettings settings)
+            => settings == null || settings.PlaytestingEnabled || !settings.ChoosesAPlaytest || settings.PlaytestVersionId != null ? null
+                : $"[Protokite Playtest] Playtest ID '{settings.PlaytestId}' has not been resolved to a playtest. Playtesting Enabled is off, so the build goes on; if the game turns it on from code, " +
+                  "its players would join none. Open Protokite > Playtest > Settings while Flock can be reached, so the editor resolves it and says what Flock found; or clear Playtest ID.";
 
         /// <summary>Why a build with these settings is refused, or null; playtesting off, or no Playtest ID, is never refused here.</summary>
         internal static string WhyTheBuildIsRefused(ProtokitePlaytestSettings settings, FlockConfigAsset flock)

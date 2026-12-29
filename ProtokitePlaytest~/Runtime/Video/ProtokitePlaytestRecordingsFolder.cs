@@ -48,6 +48,9 @@ namespace Protokite.Playtest
 
         internal ProtokitePlaytestRecordingKind Kind { get; }
 
+        /// <summary>The player took the screen back: nothing of this run is sent from now on, whatever is answered later, and it is deleted.</summary>
+        internal bool TakenBack { get; private set; }
+
         /// <summary>The folder's name: the UTC time the run started and eight random hex digits, so names sort oldest first.</summary>
         internal string Name => Path.GetFileName(FolderPath);
 
@@ -140,9 +143,10 @@ namespace Protokite.Playtest
             return SaveThroughTemporaryFile(SessionFileName, saved.ToString(Formatting.None), out error);
         }
 
-        /// <summary>Removes the run's saved session, and saves of it in progress, so no later launch uploads its recording: a run without one is deleted.</summary>
+        /// <summary>Removes the run's saved session, and saves of it in progress, so no launch uploads its recording: a run without one is deleted.</summary>
         internal bool ForgetSession(out string error)
         {
+            TakenBack = true;
             error = null;
             DeleteTemporaryFiles();
             string path = Path.Combine(FolderPath, SessionFileName);

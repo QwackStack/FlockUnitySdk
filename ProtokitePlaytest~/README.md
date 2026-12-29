@@ -204,7 +204,7 @@ analytics consent, and exceptions the Flock SDK captures are the Flock SDK's, wh
 
 The question is drawn over the game once this build's playtest has loaded, with UI Toolkit built from code: nothing to
 import, and no EventSystem of the game's needed; it works with the Input Manager, the Input System or both. It is answered
-with the mouse: while it is on screen the cursor is shown and free, and it goes back to how the game had it once the player
+with the mouse, or on a keyboard with Tab and the game's Submit key: while it is on screen the cursor is shown and free, and it goes back to how the game had it once the player
 answers. No answer is selected when it appears, so the game's own Submit key (Space, by default) presses nothing, and a
 press in its first half second, or in the half second after the pop-up shuts, is ignored. A game that locks the cursor again every frame puts each click at the screen's
 centre, so no click is taken as an answer there and a warning says so: stop locking it while `IsConsentQuestionOpen`.
@@ -217,7 +217,7 @@ debug facts as `playtest_consent` (`video_and_play_data`, `video_only`, `play_da
 | Setting | Default | |
 |---|---|---|
 | Ask The Player For Playtest Consent | on | Put the question, and collect nothing until it is answered; on a phone that records, the question about upload networks follows (below). Turn it off only where players were asked another way, or for a test run with nobody to answer; everything the playtest turns on is then collected, and each session says nobody was asked |
-| Ask For Playtest Consent On Every Launch | off | For a machine many players share (an event booth): the answer saved on the machine is not read when the game starts, so every launch puts the question, and the answer holds for that launch; the pop-up then says of the answer "Asked again every time the game starts." No effect while Ask The Player For Playtest Consent is off |
+| Ask For Playtest Consent On Every Launch | off | For a machine many players share (an event booth): the answer saved on the machine is not read when the game starts, so every launch puts the question, the one about upload networks too, and the answer holds for that launch; the pop-up then says of the answer "Asked again every time the game starts." No effect while Ask The Player For Playtest Consent is off |
 
 A picture of the question is at
 [docs.qwacks.com/protokite/unity-package#step-5-press-play](https://docs.qwacks.com/protokite/unity-package#step-5-press-play).
@@ -277,7 +277,7 @@ public class MyPlaytestPrivacyMenu : MonoBehaviour
 - `AskForPlaytestConsent` returns false when no playtest is loaded, as there is nothing to ask about.
 
 - **Taking the screen back deletes this launch's recording**, rather than keeping it for a later launch to send. One already
-  uploading goes on.
+  uploading goes on, but is not sent a second time if that upload fails.
 - **Recordings earlier launches kept wait** while the question is on screen (and while the config that decides whether it is
   put is on its way), and for as long as the answer is **nothing**, even with Playtesting Enabled off. They are kept, and go
   in the same launch the player changes their mind.
@@ -406,7 +406,8 @@ sends **whatever their consent answer**, "nothing" included; it never opens over
   started, and is sent with the Game Version ID it was filled in under.
 - A form that names no session, whose send failed after Protokite may already have stored it, is sent again: the studio may
   see that report twice rather than lose it. One naming a session is replaced, never added.
-- Closing it without sending keeps what was typed for the rest of the launch. Escape in a text box does nothing (Unity's own
+- Closing it without sending keeps what was typed for the rest of the launch, until a playtest session ends or the consent question
+  is asked again: the next player may be somebody else. Escape in a text box does nothing (Unity's own
   text box would put back what it held before), and a click puts the caret where it lands rather than selecting everything.
 - **Upload your recording**: while this launch records the screen and its session has started, the form offers to stop the
   recording and send it now. Opening the form never stops the recording on its own.
@@ -421,7 +422,7 @@ sends **whatever their consent answer**, "nothing" included; it never opens over
 |---|---|---|
 | Feedback Form Key | F9 | Opens the form and closes it again, also while the player types in it. Click **Detect Key** and press the key (Escape or **Cancel** keeps the old one), or choose it from the list. Read when the playtest loads; None leaves opening it to your game |
 | Pause The Game While The Form Is Open | off | The time scale is 0 while the form is open, and put back when it closes unless the game set another one meanwhile |
-| Feedback Form Logos | empty | Your own images (a studio's, an event's or its sponsors'), drawn left to right in a row above the form's title, each in its own shape. Import each with **Non-Power of 2** set to **None** (otherwise Unity rounds its size to a power of two and the logo is drawn stretched) and **Generate Mip Maps** on (so it stays smooth drawn smaller). Images with transparent backgrounds suit the form's dark panel. Only the images listed go into a build |
+| Feedback Form Logos | empty | Your own images (a studio's, an event's or its sponsors'), drawn left to right in one row above the form's title, each in its own shape, all drawn smaller when they do not fit. Import each with **Non-Power of 2** set to **None** (otherwise Unity rounds its size to a power of two and the logo is drawn stretched) and **Generate Mip Maps** on (so it stays smooth drawn smaller). Images with transparent backgrounds suit the form's dark panel. Only the images listed go into a build |
 | Feedback Form Logo Height | 40 | How tall each logo is drawn, from 16 to 96 points at a 1280x720 screen |
 | Feedback Form Footer Logo | empty | Empty, the form shows Powered by Qwacks at its bottom left, on the row of Close and Send. One small image of your own drawn there instead, in its own shape; on a narrow screen it is drawn smaller, never the buttons. Import it like the logos above |
 | Feedback Form Footer Logo Height | 22 | How tall the footer logo is drawn, from 12 to 48 points at a 1280x720 screen |
@@ -619,7 +620,7 @@ on the main thread:
 
 The start and end calls say in the Console why they returned false. One session and one recording run at a time, and a launch may hold
 several of each. A recording always goes to the session open while it recorded, never a later one; one that uploaded is
-deleted before the next starts, and one that did not is kept on disk with its session, for a later launch to upload. Recordings
+deleted before the next starts, and one that did not is kept on disk with its session, for a later launch to upload, also when the player asked next says **Not now**. Recordings
 made while no session is open are all kept, and all go to the next session started. With the setting on (the default), the first
 session and recording start by themselves, and every session the game starts later gets a recording of its own too; these calls
 are there to end them and start more.

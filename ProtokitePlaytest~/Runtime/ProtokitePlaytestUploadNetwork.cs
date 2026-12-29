@@ -85,6 +85,8 @@ namespace Protokite.Playtest
     public static partial class ProtokitePlaytest
     {
         private static ProtokitePlaytestUploadNetworkChoice? _savedUploadNetwork;
+        // Until this launch's player answers, what an earlier one recorded still waits for the network that player chose.
+        private static ProtokitePlaytestUploadNetworkChoice _uploadNetworkOfEarlierLaunches;
         private static bool _askedToChangeUploadNetwork;
         private static bool _saidUploadsWaitForWiFi;
         private static CancellationTokenSource _stopUploadsOffWiFi;
@@ -106,10 +108,19 @@ namespace Protokite.Playtest
         /// </summary>
         public static bool SetPlaytestUploadNetwork(ProtokitePlaytestUploadNetworkChoice choice)
         {
+            bool saved = SaveUploadNetwork(choice);
+            _stateAtLastRefresh = null;
+            Refresh();
+            return saved;
+        }
+
+        private static bool SaveUploadNetwork(ProtokitePlaytestUploadNetworkChoice choice)
+        {
             ProtokitePlaytestUploadNetworkFile file = new ProtokitePlaytestUploadNetworkFile(UploadNetworkFilePath);
             bool saved = file.Save(choice);
             // Held for the launch even when it could not be kept: it is what the player chose, and asking again at once would ask for ever.
             _savedUploadNetwork = choice;
+            _uploadNetworkOfEarlierLaunches = choice;
             _askedToChangeUploadNetwork = false;
             _saidUploadsWaitForWiFi = false;
             if (saved)
@@ -118,8 +129,6 @@ namespace Protokite.Playtest
                 Debug.LogWarning(LogPrefix + $"The player's answer about which networks recordings upload on could not be removed from {file.Path}, so the next launch reads it again.");
             else
                 Debug.LogWarning(LogPrefix + $"The player's answer about which networks recordings upload on could not be saved to {file.Path}; it holds for this launch, and the next launch asks again.");
-            _stateAtLastRefresh = null;
-            Refresh();
             return saved;
         }
 
@@ -129,14 +138,22 @@ namespace Protokite.Playtest
         private static ProtokitePlaytestUploadNetworkChoice SavedUploadNetwork()
         {
             if (!_savedUploadNetwork.HasValue)
-                _savedUploadNetwork = new ProtokitePlaytestUploadNetworkFile(UploadNetworkFilePath).Read();
+            {
+                _uploadNetworkOfEarlierLaunches = new ProtokitePlaytestUploadNetworkFile(UploadNetworkFilePath).Read();
+                // Asked on every launch, the last player's answer is not this player's, as with consent.
+                _savedUploadNetwork = AsksOnEveryLaunch(ProtokitePlaytestSettings.Load()) ? ProtokitePlaytestUploadNetworkChoice.NotAnswered : _uploadNetworkOfEarlierLaunches;
+            }
             return _savedUploadNetwork.Value;
         }
 
         private static NetworkReachability CurrentNetwork() => NetworkForTesting?.Invoke() ?? Application.internetReachability;
 
         /// <summary>Whether the player's answer holds recordings back on the network the device is on now. Main thread only.</summary>
-        internal static bool UploadsWaitForWiFi() => !ProtokitePlaytestUploadNetwork.AllowsUploadOn(SavedUploadNetwork(), ReadTheNetwork);
+        internal static bool UploadsWaitForWiFi()
+        {
+            ProtokitePlaytestUploadNetworkChoice answer = SavedUploadNetwork();
+            return !ProtokitePlaytestUploadNetwork.AllowsUploadOn(answer == ProtokitePlaytestUploadNetworkChoice.NotAnswered ? _uploadNetworkOfEarlierLaunches : answer, ReadTheNetwork);
+        }
 
         // The question is about a phone's recordings: put only where a build that asks records the phone's screen and the player let it.
         // Record Video On Android is read as the recording reads it: off at launch holds for the launch, and off now is off.

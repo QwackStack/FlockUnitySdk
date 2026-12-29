@@ -688,6 +688,24 @@ namespace Protokite.Playtest.Tests
             }
         }
 
+        // Code can turn playtesting on in a build made with it off.
+        [Test]
+        public void APlaytestIdNeverResolvedWarnsWhilePlaytestingIsOff()
+        {
+            ProtokitePlaytestSettings settings = _settings.Settings;
+            settings.PlaytestingEnabled = false;
+            ChoosePlaytest(TestId, "", "");
+            StringAssert.Contains(TestId, ProtokitePlaytestBuildCheck.WhatToWarnAbout(settings));
+            settings.PlaytestingEnabled = true;
+            Assert.IsNull(ProtokitePlaytestBuildCheck.WhatToWarnAbout(settings), "Playtesting on refuses the build instead");
+            settings.PlaytestingEnabled = false;
+            ChoosePlaytest(TestId, TestId, PlaytestVersionId);
+            Assert.IsNull(ProtokitePlaytestBuildCheck.WhatToWarnAbout(settings), "Resolved, there is nothing to say");
+            ChoosePlaytest(" ", "", "");
+            Assert.IsNull(ProtokitePlaytestBuildCheck.WhatToWarnAbout(settings), "Nor without a Playtest ID");
+            Assert.IsNull(ProtokitePlaytestBuildCheck.WhatToWarnAbout(null));
+        }
+
         // ---- The package's own source
 
         [Test]

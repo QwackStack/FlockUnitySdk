@@ -16,7 +16,7 @@ namespace Protokite.Playtest
 
         /// <summary>The view in <paramref name="language"/>, the answer that spends none of the player's data first, with the consent question's guards on a deliberate answer.</summary>
         internal static VisualElement Build(Action<ProtokitePlaytestUploadNetworkChoice> chosen, int megabytesAMinute, Func<bool> theGameKeepsTheCursorLocked,
-            Action pressIgnoredForALockedCursor, ProtokitePlaytestTextLanguage language = ProtokitePlaytestTextLanguage.English)
+            Action pressIgnoredForALockedCursor, ProtokitePlaytestTextLanguage language = ProtokitePlaytestTextLanguage.English, bool askedOnEveryLaunch = false)
         {
             string Text(ProtokitePlaytestPanelText text) => ProtokitePlaytestPanelTexts.Get(text, language);
             Action<ProtokitePlaytestUploadNetworkChoice, EventBase> deliberate = ProtokitePlaytestPanel.DeliberateAnswers(chosen, theGameKeepsTheCursorLocked, pressIgnoredForALockedCursor);
@@ -28,7 +28,8 @@ namespace Protokite.Playtest
                     WiFiAndMobileDataExplanation(megabytesAMinute, language), press => deliberate(ProtokitePlaytestUploadNetworkChoice.WiFiAndMobileData, press))
             };
             VisualElement view = ProtokitePlaytestPanel.QuestionView("protokite-upload-network-question", Text(ProtokitePlaytestPanelText.UploadNetworkHeading),
-                Text(ProtokitePlaytestPanelText.UploadNetworkIntroduction), answers, Text(ProtokitePlaytestPanelText.UploadNetworkFootnote));
+                Text(ProtokitePlaytestPanelText.UploadNetworkIntroduction), answers,
+                Text(askedOnEveryLaunch ? ProtokitePlaytestPanelText.AnswerAskedOnEveryLaunch : ProtokitePlaytestPanelText.UploadNetworkFootnote));
             ProtokitePlaytestPanel.DrawIn(view, language);
             return view;
         }

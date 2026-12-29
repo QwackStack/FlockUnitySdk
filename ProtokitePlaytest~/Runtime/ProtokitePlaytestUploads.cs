@@ -79,6 +79,8 @@ namespace Protokite.Playtest
         private static CancellationTokenSource _uploadsCancel = new CancellationTokenSource();
         private static bool _earlierUploadsStarted;
         private static string _recordingContentType;
+        // The one the pass over earlier recordings is sending now, while it does.
+        private static ProtokitePlaytestRecordingRun _earlierRecordingBeingSent;
         // Whether the game was told this launch's recording waits for Wi-Fi, since it last began uploading.
         private static bool _thisLaunchsRecordingSaidWaiting;
 
@@ -99,9 +101,18 @@ namespace Protokite.Playtest
                 return;
             // Before the other checks: a recording kept through quitting, or after an upload that did not go, is one a later launch
             // sends, so only deleting it honours the answer.
-            if (!ProtokitePlaytestConsent.AllowsVideoRecording(EffectiveConsent()))
+            if (_recordingRun.TakenBack)
             {
                 DeleteWithdrawnRecording();
+                return;
+            }
+            if (!ProtokitePlaytestConsent.AllowsVideoRecording(EffectiveConsent()))
+            {
+                // Let go, so the next player's own recording never waits for this one to be sent.
+                if (TheRecordingsSessionHasEnded())
+                    LetGoOfTheLastRecording();
+                else
+                    DeleteWithdrawnRecording();
                 return;
             }
             // One upload a launch, but one the device leaving Wi-Fi stopped starts again once it is back on Wi-Fi. Its result is read only
@@ -187,8 +198,8 @@ namespace Protokite.Playtest
             }
         }
 
-        // An upload still being sent goes on whatever the player answers meanwhile, and an uploaded recording is sent; anything else of this
-        // launch's (not begun, refused, or stopped on leaving Wi-Fi) is still the player's to take back.
+        // A file being sent is let finish whatever the player answers meanwhile, and an uploaded recording is sent; anything else of this
+        // launch's (not begun, refused, about to be sent again, or stopped on leaving Wi-Fi) is still the player's to take back.
         private static bool ThisLaunchsUploadIsUnderWayOrDone()
             => ThisLaunchsUpload != null && (ThisLaunchsUpload.Status != TaskStatus.RanToCompletion || ThisLaunchsUpload.Result.Uploaded);
 
@@ -206,7 +217,7 @@ namespace Protokite.Playtest
             if (outcome.Uploaded)
                 Debug.Log(LogPrefix + Invariant($"Playtest recording uploaded to Protokite session {sessionId} ({outcome.BytesSent / BytesPerMegabyte:0.#} MB); ") +
                           (outcome.Deleted ? "it is no longer kept on disk." : "its files could not all be deleted now."));
-            else
+            else if (!run.TakenBack)
                 Debug.LogWarning(LogPrefix + "The playtest recording was not uploaded, so it is kept for a later launch to upload: " + outcome.WhyNot);
             return outcome;
         }
@@ -253,6 +264,12 @@ namespace Protokite.Playtest
                         stoppedWhenTheDeviceLeftWiFi = true;
                         break;
                     }
+                    // Answered while the one before was being sent; the rest go once the answer allows them again.
+                    if (HoldingBackEarlierRecordings())
+                    {
+                        _lookAgainForThisLaunchsRecordings = true;
+                        break;
+                    }
                     using (ProtokitePlaytestRecordingRun run = ProtokitePlaytestRecordingRun.ClaimEnded(runFolder, ProtokitePlaytestRecordingKind.Playtest))
                     {
                         // Still recording, or another launch is sending it.
@@ -266,8 +283,13 @@ namespace Protokite.Playtest
 
                         bool fromAnEarlierLaunch = !_thisLaunchsRecordingsLetGo.Contains(Path.GetFullPath(runFolder));
                         TellTheGameAboutTheUpload(ProtokitePlaytestUploadState.Started, session.PlaytestSessionId, fromAnEarlierLaunch, launch);
+                        _earlierRecordingBeingSent = run;
                         ProtokitePlaytestRecordingUploadOutcome outcome = await UploadWaitingRecordingAsync(run, videoPath, session, launchHeaders,
                             retryPolicy, launchEnds, deviceLeavesWiFi);
+                        if (ReferenceEquals(_earlierRecordingBeingSent, run))
+                            _earlierRecordingBeingSent = null;
+                        if (run.TakenBack && !outcome.Uploaded)
+                            run.DeleteEverything();
                         if (outcome.Uploaded)
                         {
                             uploaded++;
@@ -361,6 +383,8 @@ namespace Protokite.Playtest
             for (int attempt = 1; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (TakenBackBeforeSending(run, outcome))
+                    return outcome;
                 ProtokitePlaytestRecordingLink link;
                 try
                 {
@@ -372,6 +396,8 @@ namespace Protokite.Playtest
                     return outcome;
                 }
 
+                if (TakenBackBeforeSending(run, outcome))
+                    return outcome;
                 FlockFileUploadOutcome sent = await FlockHttpClient.UploadFileAsync(link.UploadUrl, videoPath, contentType, cancellationToken);
                 outcome.BytesSent = sent.BytesSent;
                 if (sent.IsUploaded)
@@ -387,6 +413,13 @@ namespace Protokite.Playtest
                     return outcome;
                 Debug.Log(LogPrefix + outcome.WhyNot + " Asking for a fresh link and trying once more.");
             }
+        }
+
+        private static bool TakenBackBeforeSending(ProtokitePlaytestRecordingRun run, ProtokitePlaytestRecordingUploadOutcome outcome)
+        {
+            if (run.TakenBack)
+                outcome.WhyNot = "the player asked for the screen not to be recorded, so it is deleted.";
+            return run.TakenBack;
         }
 
         // A fresh link mends a link that expired (a 403 not about its signature), a storage that had a moment (408, 429, 5xx), or no answer
@@ -457,6 +490,7 @@ namespace Protokite.Playtest
             StopUploads();
             _uploadsCancel = new CancellationTokenSource();
             _earlierUploadsStarted = false;
+            _earlierRecordingBeingSent = null;
             _recordingContentType = null;
             ThisLaunchsUpload = null;
             EarlierUploads = null;

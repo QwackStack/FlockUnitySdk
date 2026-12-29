@@ -337,6 +337,43 @@ namespace Protokite.Playtest.Tests
             Assert.IsEmpty(_heardWhileOnScreen, "Opening and drawing the question logged: " + string.Join(" | ", _heardWhileOnScreen));
         }
 
+        // As a keyboard or pad does it: a direction selects an answer, and Submit presses it.
+#if UNITY_6000_0_OR_NEWER
+        // Tab reaches the panel as this event. A direction selects nothing while no answer is selected, which the player's walking keys rely on.
+        [UnityTest]
+        public IEnumerator TabThenSubmit_AnswersWithoutAMouse()
+        {
+            yield return ReadTheQuestion();
+            VisualElement question = ProtokitePlaytest.ConsentQuestionForTesting;
+            FocusController focus = question.focusController;
+            foreach (Vector2 direction in new[] { Vector2.down, Vector2.up, Vector2.left, Vector2.right })
+            {
+                using (NavigationMoveEvent move = NavigationMoveEvent.GetPooled(direction))
+                {
+                    move.target = question;
+                    question.SendEvent(move);
+                }
+                yield return null;
+                Assert.AreSame(question, focus.focusedElement, $"Walking {direction} selects no answer");
+            }
+            string notNow = ProtokitePlaytestConsentQuestionView.ButtonName(ProtokitePlaytestConsentChoice.Nothing);
+            for (int tabs = 0; tabs < 4 && ((VisualElement)focus.focusedElement).name != notNow; tabs++)
+            {
+                VisualElement from = (VisualElement)focus.focusedElement;
+                using (NavigationMoveEvent tab = NavigationMoveEvent.GetPooled(NavigationMoveEvent.Direction.Next))
+                {
+                    tab.target = from;
+                    from.SendEvent(tab);
+                }
+                yield return null;
+            }
+            Assert.AreEqual(notNow, ((VisualElement)focus.focusedElement).name, "Tab reaches it");
+            Press((Button)focus.focusedElement);
+            yield return Until(() => !ProtokitePlaytest.IsConsentQuestionOpen, "Submit answers it");
+            Assert.AreEqual(ProtokitePlaytestConsentChoice.Nothing, ProtokitePlaytest.PlaytestConsent);
+        }
+#endif
+
         [UnityTest]
         public IEnumerator NoAnswerIsSelectedSoTheGamesSubmitKeyPressesNothing()
         {

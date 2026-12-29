@@ -28,6 +28,7 @@ namespace Protokite.Playtest
         private static string _openFormGameVersionId;
         private static ProtokitePlaytestFormAnswers _unsentAnswers;
         private static string _unsentAnswersFormId;
+        private static bool _forgetTheOpenFormsAnswers;
         private static bool _pausedForTheForm;
         private static float _timeScaleBeforeTheForm = 1f;
         private static bool _loggedNowhereToShowTheForm;
@@ -92,6 +93,7 @@ namespace Protokite.Playtest
 
             ProtokitePlaytestFormAnswers answers = _unsentAnswers != null && _unsentAnswersFormId == form.Id ? _unsentAnswers : new ProtokitePlaytestFormAnswers();
             _unsentAnswers = null;
+            _forgetTheOpenFormsAnswers = false;
             // Kept from here, as a config fetched again while the form is open (a Flock restart) is gone for a moment.
             _openFormId = form.Id;
             _openFormGameVersionId = _configGameVersionId;
@@ -133,7 +135,7 @@ namespace Protokite.Playtest
         {
             if (_formPanel == null)
                 return false;
-            _unsentAnswers = _formView.Answers;
+            _unsentAnswers = _forgetTheOpenFormsAnswers ? null : _formView.Answers;
             _unsentAnswersFormId = _openFormId;
             TakeTheFormOffTheScreen();
             LetAWaitingConsentQuestionOpen();
@@ -474,10 +476,33 @@ namespace Protokite.Playtest
 
         private static bool NetworkIsReachable() => CurrentNetwork() != NetworkReachability.NotReachable;
 
-        private static DateTime Now() => ClockForTesting?.Invoke() ?? DateTime.UtcNow;
+        private static DateTime Now() => ClockForTesting?.Invoke() ?? new DateTime((RealTime.Elapsed + _asleep).Ticks);
+
+        // Never the computer's clock, which a player or the network can move while something waits.
+        private static readonly System.Diagnostics.Stopwatch RealTime = System.Diagnostics.Stopwatch.StartNew();
+        // A sleeping phone stops that clock, so the time it slept while the game was away is read off the computer's clock and added.
+        private static TimeSpan _asleep;
+        private static (DateTime Clock, TimeSpan Counted)? _leftAt;
+
+        private static void CountTheTimeAsleep()
+        {
+            if (!_leftAt.HasValue)
+                return;
+            TimeSpan missed = DateTime.UtcNow - _leftAt.Value.Clock - (RealTime.Elapsed - _leftAt.Value.Counted);
+            _leftAt = null;
+            if (missed > TimeSpan.Zero)
+                _asleep += missed;
+        }
 
         /// <summary>Once a frame: while the form is open, the cursor stays free so the player can answer.</summary>
         internal static void KeepFeedbackFormAnswerable() => _formPanel?.KeepCursorFree();
+
+        // What one player typed is never shown to the next: the session ended, or the player is asked again. A form open now is theirs until it closes.
+        private static void ForgetUnsentAnswers()
+        {
+            _unsentAnswers = null;
+            _forgetTheOpenFormsAnswers = _formPanel != null;
+        }
 
         private static void CloseFeedbackFormForTheLaunch()
         {
@@ -488,9 +513,11 @@ namespace Protokite.Playtest
 
         private static void ResetFormsForNewLaunch()
         {
+            _leftAt = null;
             CloseFeedbackFormForTheLaunch();
             _unsentAnswers = null;
             _unsentAnswersFormId = null;
+            _forgetTheOpenFormsAnswers = false;
             _loggedNowhereToShowTheForm = false;
             _warnedFormCursorHeldLocked = false;
             _keptFormsDue = true;

@@ -8,7 +8,25 @@ It is released with the Flock SDK, at the Flock SDK's version.
 
 ## [1.113.0]
 
-No change of its own: released with the Flock SDK.
+### Changed
+- **A recording whose playtest session your game ended is kept when the next player answers Not now**, and a later launch sends it. It was deleted.
+  **What you need to do:** nothing. A player who says Not now during their own session still has its recording deleted.
+- **Not now during a session reaches every recording made in it**, one an upload failed for earlier included, and a file being sent then is not sent a
+  second time when that send fails. **What you need to do:** nothing.
+- **Answers typed in the feedback form and never sent are forgotten** once a playtest session ends or the consent question is asked again. The next
+  player saw them. **What you need to do:** nothing.
+- With **Ask For Playtest Consent On Every Launch** on, the question about upload networks is asked on every launch too, and the question says so.
+  Forgetting the consent answer forgets the answer about upload networks. **What you need to do:** nothing.
+- Feedback form logos stay on one row, all drawn smaller when they do not fit. They wrapped or ran past the form.
+
+### Added
+- A build warns when its **Playtest ID** was never resolved and **Playtesting Enabled** is off, as code can turn playtesting on. The build goes on.
+
+### Fixed
+- **A recording ended for good when one frame came out of order.** That frame is left out, and the Console counts it.
+- A session still starting as **Session Length Minutes** ran out stayed open for the rest of the launch. It is ended as soon as it starts.
+- Changing the computer's clock no longer moves the session length, the wait while quitting or the wait before a recording starts.
+- A logo height saved outside its range, or not a number, is read within the range.
 
 ## [1.112.2]
 

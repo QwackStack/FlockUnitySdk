@@ -38,7 +38,7 @@ namespace Protokite.Playtest
         // This launch's run folder, held for the launch's whole life so no other launch touches its recording.
         private static ProtokitePlaytestRecordingRun _recordingRun;
         private static Task _earlierRecordings;
-        private static DateTime _stopWaitingForEarlierRecordingsAt;
+        private static TimeSpan _stopWaitingForEarlierRecordingsAt;
         // Read at launch: a platform whose video a studio turned off is never asked for its encoders.
         private static bool _videoTurnedOffOnThisPlatform;
 
@@ -88,14 +88,14 @@ namespace Protokite.Playtest
             if (settings != null && settings.PlaytestingEnabled && !_videoTurnedOffOnThisPlatform)
                 ProtokitePlaytestVideoEncoders.StartLookingForEncoders();
             Action<string> beforeEachRun = BeforeFinishingEachEarlierRecordingForTesting;
-            _stopWaitingForEarlierRecordingsAt = DateTime.UtcNow + (LongestWaitForEarlierRecordingsForTesting ?? TimeSpan.FromSeconds(10));
+            _stopWaitingForEarlierRecordingsAt = RealTime.Elapsed + (LongestWaitForEarlierRecordingsForTesting ?? TimeSpan.FromSeconds(10));
             _earlierRecordings = Task.Run(() => FinishEarlierRecordings(folder, beforeEachRun));
 #endif
         }
 
         // Making room counts a run the pass has not finished at its whole reservation, so a recording waits for the pass, a while at most.
         private static bool EarlierRecordingsGoneThrough()
-            => _earlierRecordings == null || _earlierRecordings.IsCompleted || DateTime.UtcNow >= _stopWaitingForEarlierRecordingsAt;
+            => _earlierRecordings == null || _earlierRecordings.IsCompleted || RealTime.Elapsed >= _stopWaitingForEarlierRecordingsAt;
 
         // A recording starts once asking for its encoder takes no wait, so the main thread never waits for the platform; a stand-in
         // encoder needs no answer, and a platform whose video is turned off is not asked (its recording says why it records nothing).
@@ -237,6 +237,7 @@ namespace Protokite.Playtest
         /// <summary>The game left for the background or came back: the frame that carries the time away is neither recorded nor measured.</summary>
         internal static void HandleGameLeftOrCameBack()
         {
+            CountTheTimeAsleep();
             _videoRecording?.LeaveOutNextFrame();
             _testVideo?.LeaveOutNextFrame();
             _performanceTimeline?.LeaveOutNextFrame();
@@ -245,6 +246,7 @@ namespace Protokite.Playtest
         /// <summary>The game went to the background: what each recording holds is written out, so a game Android ends while away keeps it.</summary>
         internal static void HandleGameWentToTheBackground()
         {
+            _leftAt = (DateTime.UtcNow, RealTime.Elapsed);
             _videoRecording?.WriteOutEverythingHeld();
             _testVideo?.WriteOutEverythingHeld();
         }
@@ -521,7 +523,7 @@ namespace Protokite.Playtest
         {
             // A recording the player took the screen back from is never given a session, or a later launch would send it. One that has a
             // session keeps it; one that finished before any started takes the next.
-            if (_recordingRun == null || _recordingSessionId != null || _sessionState != ProtokitePlaytestSessionState.Started
+            if (_recordingRun == null || _recordingRun.TakenBack || _recordingSessionId != null || _sessionState != ProtokitePlaytestSessionState.Started
                 || !ProtokitePlaytestConsent.AllowsVideoRecording(EffectiveConsent()))
                 return;
             _recordingSessionId = _playtestSessionId;
@@ -597,7 +599,7 @@ namespace Protokite.Playtest
                     Invariant($"and {summary.LongestEncodeMs:0.00} ms at most, and one write took at most {summary.LongestWriteMs:0.00} ms. Frames dropped: ") +
                     $"{summary.FramesDroppedBecauseEncodingFellBehind} because encoding fell behind, {summary.FramesDroppedBecauseWritingFellBehind} because writing " +
                     $"fell behind, {summary.FramesNotReadyInTime} because earlier frames were still on their way, {summary.FramesLostOnTheGraphicsCard} lost on the " +
-                    $"graphics card and {summary.FramesDroppedForWantOfABlock} for want of room." + summary.DescribeTimesInTheBackground());
+                    $"graphics card, {summary.FramesDroppedForWantOfABlock} for want of room and {summary.FramesOutOfOrder} handed over out of order." + summary.DescribeTimesInTheBackground());
             }
             UploadThisLaunchsRecordingWhenReady();
         }
@@ -613,7 +615,7 @@ namespace Protokite.Playtest
         /// <summary>Waits what is left of the quit's time for the files, then for their encoders to let go; a file not finished by then stays as its ".part" file.</summary>
         private static void WaitForVideoAtQuit(TimeSpan timeLeft)
         {
-            DateTime until = DateTime.UtcNow + timeLeft;
+            TimeSpan until = RealTime.Elapsed + timeLeft;
             // Held here: reporting a finished recording forgets it, and its encoder may still be letting go.
             ProtokitePlaytestVideoRecording video = _videoRecording;
             ProtokitePlaytestVideoRecording testVideo = _testVideo;

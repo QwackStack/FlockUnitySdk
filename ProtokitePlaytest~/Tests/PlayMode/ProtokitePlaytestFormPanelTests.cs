@@ -386,6 +386,60 @@ namespace Protokite.Playtest.Tests
             Assert.AreEqual("", Form().Q<TextField>(ProtokitePlaytestFormView.AnswerName("title")).value, "What was sent is not offered again");
         }
 
+        // The next player may be somebody else: whoever is asked again, or plays the next session, finds an empty form.
+        [UnityTest]
+        public IEnumerator AskingForConsentAgainForgetsAnswersLeftUnsent([Values] bool whileTheFormIsOpen)
+        {
+            yield return ThePlaytestLoads();
+            ProtokitePlaytest.OpenFeedbackForm();
+            yield return null;
+            Form().Q<TextField>(ProtokitePlaytestFormView.AnswerName("title")).value = "the last player's words";
+            if (whileTheFormIsOpen)
+            {
+                ProtokitePlaytest.AskForPlaytestConsent();
+                Assert.AreEqual("the last player's words", Form().Q<TextField>(ProtokitePlaytestFormView.AnswerName("title")).value, "The open form is theirs until it closes");
+                ProtokitePlaytest.CloseFeedbackForm();
+            }
+            else
+            {
+                ProtokitePlaytest.CloseFeedbackForm();
+                Assert.IsTrue(ProtokitePlaytest.AskForPlaytestConsent());
+            }
+            Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+            yield return Until(() => ProtokitePlaytest.CanOpenFeedbackForm, "The form can open");
+            Assert.IsTrue(ProtokitePlaytest.OpenFeedbackForm());
+            yield return null;
+            Assert.AreEqual("", Form().Q<TextField>(ProtokitePlaytestFormView.AnswerName("title")).value);
+        }
+
+        [UnityTest]
+        public IEnumerator ManyLogosStayInOneRowInsideTheForm()
+        {
+            yield return ThePlaytestLoads();
+            Texture2D logo = new Texture2D(400, 40);
+            try
+            {
+                _settings.FeedbackFormLogos = new[] { logo, logo, logo, logo };
+                Assert.IsTrue(ProtokitePlaytest.OpenFeedbackForm());
+                yield return null;
+                yield return null;
+                VisualElement row = Form().Q(ProtokitePlaytestFormView.LogoRowName);
+                Assert.AreEqual(4, row.childCount);
+                for (int i = 0; i < 4; i++)
+                {
+                    Assert.AreEqual(row[0].worldBound.y, row[i].worldBound.y, 0.5f, "On one row");
+                    Assert.LessOrEqual(row[i].worldBound.xMax, row.worldBound.xMax + 0.5f, "Inside it");
+                    // A height is laid out on whole pixels, so it is up to half a point from the image's own.
+                    Assert.AreEqual(row[i].layout.width / 10f, row[i].layout.height, 0.5f, "In its own shape");
+                }
+                ProtokitePlaytest.CloseFeedbackForm();
+            }
+            finally
+            {
+                Object.Destroy(logo);
+            }
+        }
+
         // Flock restarts while the form is open: the new client fetches the config again, held here until released.
         private FlockFakeTransport RestartFlockWithTheConfigHeld()
         {

@@ -213,6 +213,10 @@ namespace Protokite.Playtest.Tests
         /// <summary>The frame, counting from 0, whose encode fails; -1 for none.</summary>
         public int FailAtFrame = -1;
 
+        /// <summary>The frame, counting from 0, handed over a second time after the next one, as a phone's encoder can; -1 for none.</summary>
+        public int HandsOverAgain = -1;
+        private ProtokitePlaytestEncodedFrame? _again;
+
         public bool Finished;
         public volatile bool Disposed;
         public readonly List<long> DurationsMs = new List<long>();
@@ -273,7 +277,16 @@ namespace Protokite.Playtest.Tests
             if (HoldsEveryFrame)
                 _held.Add(frame);
             else
+            {
                 HandOver(frame, output);
+                if (_encoded - 1 == HandsOverAgain)
+                    _again = frame;
+                else if (_again.HasValue)
+                {
+                    HandOver(_again.Value, output);
+                    _again = null;
+                }
+            }
             return true;
         }
 

@@ -1157,7 +1157,8 @@ namespace Protokite.Playtest.Tests
 
                 Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.PlayDataOnly));
                 yield return ForAWhile(0.3f, ProtokitePlaytest.Refresh);
-                Assert.IsTrue(File.Exists(Path.Combine(runFolder, "session.json")), "Its files are not deleted while they are being sent");
+                Assert.AreEqual(1, Directory.GetFiles(runFolder, "*.mp4").Length, "Its video is not deleted while it is being sent");
+                Assert.IsFalse(File.Exists(Path.Combine(runFolder, "session.json")), "But a game quitting now leaves nothing a later launch would send");
                 Assert.IsFalse(_uploader.WasCancelled, "Mostly sent already, so it is let finish");
                 _uploader.ReleaseEverything();
                 yield return SettledWithRefresh(ThisLaunchsUploadEnded, 10f, "The upload ended");
@@ -1701,6 +1702,119 @@ namespace Protokite.Playtest.Tests
         }
 
         [UnityTest]
+        public IEnumerator ASendThatFailsAfterTheScreenIsTakenBack_IsNotTriedAgain_AndTheRecordingIsDeleted([Values] bool theGameEndedTheSession)
+        {
+            _uploader.HoldEach = true;
+            _uploader.Answers.Enqueue(FakeUploader.Status(500, "<Error><Code>InternalError</Code></Error>"));
+            using (FlockTestClient flock = StartFlock(Transport()))
+            {
+                ProtokitePlaytest.Refresh();
+                Frames(1);
+                yield return TheSessionStarts(flock);
+                string runFolder = ProtokitePlaytest.RecordingRunForTesting.FolderPath;
+                yield return RecordAndStop();
+                yield return SettledWithRefresh(() => _uploader.Count == 1, 10f, "The upload began");
+
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+                if (theGameEndedTheSession)
+                    Assert.IsTrue(ProtokitePlaytest.EndPlaytestSession());
+                _uploader.HoldEach = false;
+                _uploader.ReleaseEverything();
+                yield return SettledWithRefresh(() => !Directory.Exists(runFolder), 10f, "Deleted once it was let go");
+                Assert.AreEqual(1, _uploader.Count, "Not sent a second time");
+                Assert.AreEqual(1, flock.Transport.CountTo(LinkRoute));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator ARecordingTakenBackWhileItIsWritten_IsNeverSent_WhateverTheNextPlayerAnswers()
+        {
+            _settings.Settings.AskThePlayerForPlaytestConsent = true;
+            Assert.IsTrue(new ProtokitePlaytestConsentFile(_settings.ConsentFilePath).Save(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+            CloseHeldRecordingFile held = new CloseHeldRecordingFile();
+            ProtokitePlaytest.RecordingFileForTesting = () => held;
+            try
+            {
+                using (FlockTestClient flock = StartFlock(Transport()))
+                {
+                    ProtokitePlaytest.Refresh();
+                    Frames(1);
+                    yield return TheSessionStarts(flock);
+                    Frames(30);
+                    string run = ProtokitePlaytest.RecordingRunForTesting.FolderPath;
+                    Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+                    ProtokitePlaytest.EndPlaytestSession();
+                    Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+                    held.Release();
+                    yield return SettledWithRefresh(() =>
+                    {
+                        Frames(1);
+                        return !Directory.Exists(run);
+                    }, 20f, "Deleted once written");
+                    Assert.AreEqual(0, _uploader.Count);
+                    Assert.AreEqual(0, flock.Transport.CountTo(LinkRoute));
+                }
+            }
+            finally
+            {
+                held.Release();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator TheOpenSessionsEarlierRecordings_AreTakenBackToo()
+        {
+            for (int i = 0; i < 2; i++)
+                _uploader.Answers.Enqueue(FakeUploader.Status(500, "<Error><Code>InternalError</Code></Error>"));
+            using (FlockTestClient flock = StartFlock(Transport()))
+            {
+                ProtokitePlaytest.Refresh();
+                Frames(1);
+                yield return TheSessionStarts(flock);
+                string first = ProtokitePlaytest.RecordingRunForTesting.FolderPath;
+                LogAssert.Expect(LogType.Warning, new Regex("was not uploaded, so it is kept for a later launch"));
+                yield return RecordAndStop();
+                yield return ThisLaunchsUpload();
+                Assert.IsTrue(ProtokitePlaytest.StartVideoRecording());
+                Assert.IsTrue(File.Exists(Path.Combine(first, "session.json")), "Control: kept to be sent");
+
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+                Assert.IsFalse(Directory.Exists(first));
+            }
+        }
+
+        // The player who recorded it agreed; the one who says no now may be somebody else.
+        [UnityTest]
+        public IEnumerator ARecordingWhoseSessionEndedIsKeptWhenTheNextPlayerSaysNotNow()
+        {
+            _settings.Settings.AskThePlayerForPlaytestConsent = true;
+            Assert.IsTrue(new ProtokitePlaytestConsentFile(_settings.ConsentFilePath).Save(ProtokitePlaytestConsentChoice.VideoAndPlayData));
+            PlayerChooses(ProtokitePlaytestUploadNetworkChoice.WiFiOnly);
+            _network = OnMobileData;
+            using (FlockTestClient flock = StartFlock(Transport()))
+            {
+                ProtokitePlaytest.Refresh();
+                Frames(1);
+                yield return TheSessionStarts(flock);
+                string run = ProtokitePlaytest.RecordingRunForTesting.FolderPath;
+                Frames(30);
+                Assert.IsTrue(ProtokitePlaytest.EndPlaytestSession());
+                yield return TheEndIsSent(flock, 1);
+
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.Nothing));
+                yield return ForAWhile(0.5f, () =>
+                {
+                    ProtokitePlaytest.Refresh();
+                    Frames(1);
+                });
+                Assert.IsTrue(File.Exists(Path.Combine(run, "session.json")), "Kept with its session, for a later launch to send");
+                Assert.AreEqual(1, Directory.GetFiles(run, "*.mp4").Length, "And its video");
+                Assert.AreEqual(0, _uploader.Count, "Nothing is sent while this player says no");
+                Assert.IsNull(ProtokitePlaytest.RecordingRunForTesting, "Let go, so the next player's recording never waits for it");
+            }
+        }
+
+        [UnityTest]
         public IEnumerator AfterAnEndANewSessionAndRecordingGoTogether()
         {
             using (FlockTestClient flock = StartFlock(TwoSessionsTransport()))
@@ -1868,7 +1982,8 @@ namespace Protokite.Playtest.Tests
             }
 
             private readonly List<Sent> _sent = new List<Sent>();
-            private readonly List<TaskCompletionSource<FlockFileUploadOutcome>> _held = new List<TaskCompletionSource<FlockFileUploadOutcome>>();
+            // Each upload held, with what it is answered once let go.
+            private readonly List<KeyValuePair<TaskCompletionSource<FlockFileUploadOutcome>, FlockFileUploadOutcome>> _held = new List<KeyValuePair<TaskCompletionSource<FlockFileUploadOutcome>, FlockFileUploadOutcome>>();
             private FileStream _keptOpen;
 
             public readonly Queue<FlockFileUploadOutcome> Answers = new Queue<FlockFileUploadOutcome>();
@@ -1920,7 +2035,7 @@ namespace Protokite.Playtest.Tests
                     held.TrySetCanceled();
                 });
                 lock (_held)
-                    _held.Add(held);
+                    _held.Add(new KeyValuePair<TaskCompletionSource<FlockFileUploadOutcome>, FlockFileUploadOutcome>(held, answer));
                 return held.Task;
             }
 
@@ -1928,8 +2043,8 @@ namespace Protokite.Playtest.Tests
             {
                 lock (_held)
                 {
-                    foreach (TaskCompletionSource<FlockFileUploadOutcome> held in _held)
-                        held.TrySetResult(new FlockFileUploadOutcome { Result = FlockHttpResult.Success, StatusCode = 200 });
+                    foreach (KeyValuePair<TaskCompletionSource<FlockFileUploadOutcome>, FlockFileUploadOutcome> held in _held)
+                        held.Key.TrySetResult(held.Value);
                     _held.Clear();
                 }
                 _keptOpen?.Dispose();

@@ -39,6 +39,8 @@ namespace Protokite.Playtest
         public int FramesNotReadyInTime;
         public int FramesLostOnTheGraphicsCard;
         public int FramesDroppedForWantOfABlock;
+        /// <summary>Frames the encoder handed over no later than the one before, which no file can show.</summary>
+        public int FramesOutOfOrder;
         public double AverageEncodeMs;
         public double LongestEncodeMs;
         public double LongestWriteMs;
@@ -140,6 +142,7 @@ namespace Protokite.Playtest
         private long _bytesHandedToFile;
         private int _framesEncoded;
         private int _framesDroppedBecauseWritingFellBehind;
+        private int _framesOutOfOrder;
         private double _encodeMsTotal;
         private double _longestEncodeMs;
         private double _longestHandOverMs;
@@ -332,6 +335,7 @@ namespace Protokite.Playtest
             summary.FramesWritten = _keptPath == null ? _file.FramesWritten : _framesInKeptFile;
             summary.BytesWritten = _keptPath == null ? _file.BytesWritten : _bytesInKeptFile;
             summary.FramesDroppedBecauseWritingFellBehind = _framesDroppedBecauseWritingFellBehind;
+            summary.FramesOutOfOrder = _framesOutOfOrder;
             if (summary.FramesWritten > 0)
                 summary.VideoSeconds = (_file.LastTimestampMs + _settings.FrameDurationMs) / 1000.0;
             if (_framesEncoded > 0)
@@ -473,7 +477,11 @@ namespace Protokite.Playtest
             bool writeFailed = false;
             foreach (ProtokitePlaytestEncodedFrame frame in _toWrite.GetConsumingEnumerable())
             {
-                if (!writeFailed)
+                if (!writeFailed && frame.TimestampMs >= 0 && frame.TimestampMs <= _file.LastTimestampMs)
+                {
+                    _framesOutOfOrder++;
+                }
+                else if (!writeFailed)
                 {
                     // A test's hook stands in for a disk that holds or refuses the write, so it is timed as part of the write.
                     Stopwatch clock = Stopwatch.StartNew();

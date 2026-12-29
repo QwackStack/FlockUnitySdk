@@ -121,6 +121,20 @@ namespace Protokite.Playtest.Tests
         // Capturing
 
         [Test]
+        public void AFrameHandedOverOutOfOrderIsLeftOutAndTheRecordingGoesOn()
+        {
+            FakeFrameSource source = new FakeFrameSource();
+            FakeH264Encoder encoder = new FakeH264Encoder { HandsOverAgain = 4 };
+            ProtokitePlaytestVideoRecording recording = Start(source, encoder, Settings());
+            Assert.IsNull(Play(recording, 120, pacedBy: source), "The recording never asks to stop");
+            ProtokitePlaytestVideoRecordingSummary summary = StopAndWait(recording);
+            Assert.IsNull(summary.Error);
+            Assert.AreEqual(1, summary.FramesOutOfOrder);
+            Assert.AreEqual(encoder.DurationsMs.Count, summary.FramesWritten, "Every other frame is in the file");
+            Assert.IsTrue(File.Exists(FinishedPath));
+        }
+
+        [Test]
         public void FramesAreCapturedAtTheRecordingsRateAndWrittenInOrder()
         {
             FakeFrameSource source = new FakeFrameSource();
