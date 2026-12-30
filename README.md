@@ -411,7 +411,7 @@ See the [Error handling guide](Docs~/errors.md) for the exception types, the sta
 Reads are saved to disk and served when the server is unreachable or its answer cannot be read, after at least one online session — the server is
 always tried first, with no expiry times. Switch it with **Enable Offline Cache** (**Flock > Settings**, **Advanced
 Settings** tab, **Offline Cache** card; on by default); **Offline Cache Directory** sets where it is kept (empty means `Application.persistentDataPath/Flock/snapshots`). Each service has
-`ClearCache()`; bans, inventory, and purchases are never cached. See [ARCHITECTURE.md](ARCHITECTURE.md) for what
+`ClearCache()`; player data is kept in memory only, so a game started offline cannot read it, and bans, inventory, and purchases are never cached. See [ARCHITECTURE.md](ARCHITECTURE.md) for what
 refreshes when.
 
 ## Platform notes

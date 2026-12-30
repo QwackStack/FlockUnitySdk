@@ -479,7 +479,7 @@ Reads are snapshotted to `persistentDataPath/Flock/snapshots/` and served when t
 | Data | Refreshes |
 |---|---|
 | Configs, schemas, shop catalog, game info, asset metadata, player templates, player features | Once per launch (first access); new content appears next launch. |
-| Player data | At launch, and after every game command (the command's response updates the cache). A record not in memory is asked for again while online. |
+| Player data | At launch, and after every game command (the command's response updates the cache). A record not in memory is asked for again while online. In memory only: a game started offline cannot read it. |
 | Ban status, inventory, purchases | Never cached — always live. |
 
 ## Codegen — type mapping & CI

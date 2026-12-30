@@ -276,7 +276,7 @@ That one is bookkeeping rather than a server query: it only knows this install's
 
 ## What the player wants to get
 
-A player can turn push and email off, each on its own. Both are on until then, and the in-game inbox always gets every notification.
+A player can turn push and email off, each on its own. Both are on until then, and the in-game inbox always gets every notification. Change these only when the player does.
 
 ```csharp
 using System.Threading.Tasks;
