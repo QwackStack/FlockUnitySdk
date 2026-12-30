@@ -2083,6 +2083,8 @@ namespace Flock.Tests.Editor
                 yield return FlockTestWait.Until(() => registering.IsCompleted, "it stops waiting");
                 Assert.IsTrue(registering.IsCanceled);
                 transport.ReleaseGate();
+                // Both releases are sent before the test ends, or the second is counted in the next test.
+                yield return FlockTestWait.Until(() => transport.CountTo(FlockEndpoints.DeviceTokenUnregister) == 2, "the second release follows the first");
             }
         }
 
