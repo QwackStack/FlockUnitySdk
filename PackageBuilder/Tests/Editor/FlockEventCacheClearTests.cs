@@ -51,6 +51,34 @@ namespace Flock.Tests.Editor
             Assert.AreEqual(0, Directory.GetFiles(subDir).Length);
         }
 
+        // A count below zero would make the next event look like an empty queue, and it would wait for another one.
+        [Test]
+        public void AnEraseWhileABatchIsDropped_LeavesTheCountAtZero()
+        {
+            for (int round = 0; round < 150; round++)
+            {
+                FlockEventCache<Dummy> cache = new FlockEventCache<Dummy>(_tempDir, "race" + round, 100, 20, new NullFlockLogger());
+                for (int i = 0; i < 20; i++)
+                    cache.Enqueue(new Dummy { Value = "a" });
+                using (System.Threading.Barrier together = new System.Threading.Barrier(2))
+                {
+                    System.Threading.Tasks.Task erase = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        together.SignalAndWait();
+                        cache.Clear();
+                    });
+                    cache.FlushAsync((batch, token) =>
+                    {
+                        together.SignalAndWait();
+                        cache.Delivered(batch);
+                        return System.Threading.Tasks.Task.CompletedTask;
+                    }, System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+                    erase.GetAwaiter().GetResult();
+                }
+                Assert.AreEqual(0, cache.PendingCount, $"Round {round}");
+            }
+        }
+
         // ---- A coded 403 must drop the batch, not defer it forever ----
         // FlockAuthException derives from FlockException, not FlockNetworkException, so it falls past the
         // permanent-status catch and lands in the generic "transient" one. An authoritative 403 then parks the

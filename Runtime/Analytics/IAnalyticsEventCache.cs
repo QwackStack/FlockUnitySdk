@@ -49,6 +49,10 @@ namespace Flock.Analytics
             CancellationToken cancellationToken,
             bool waitForARunningFlush);
 
+        // The server took these, the entries a sender was given: they leave the disk at once, on whichever thread heard it.
+        // Waiting for the sender to finish would wait for a frame, and a game ended in the background never runs one.
+        void Delivered(IReadOnlyList<T> entries);
+
         void Clear();
     }
 }

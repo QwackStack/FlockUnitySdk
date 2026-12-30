@@ -87,6 +87,9 @@ namespace Flock.Analytics
         // rewrite). The lock makes ReadBatch's read+mark atomic against Rewrite — closing the read-then-mark gap.
         private readonly object _inFlightLock = new object();
         private HashSet<string> _inFlightPaths;
+        // What the sender was given and the files it came from, for Delivered. Under _inFlightLock too.
+        private IReadOnlyList<T> _givenToTheSender;
+        private List<CachedEvent> _filesOfTheSender;
 
         public FlockEventCache(string directory, string subfolder, int maxEvents, int batchSize, IFlockLogger logger,
             Func<T, string> sendTogetherKey = null, Func<bool> holdsItsFolder = null)
@@ -165,8 +168,7 @@ namespace Flock.Analytics
             if (string.IsNullOrEmpty(handle))
                 return;
 
-            if (TryDelete(handle))
-                Interlocked.Decrement(ref _pendingCount);
+            DropEntry(handle);
         }
 
         public void Rewrite(Func<T, bool> shouldRewrite, Action<T> mutate) => Rewrite(shouldRewrite, mutate, false);
@@ -338,7 +340,11 @@ namespace Flock.Analytics
             finally
             {
                 lock (_inFlightLock)
+                {
                     _inFlightPaths = null;
+                    _givenToTheSender = null;
+                    _filesOfTheSender = null;
+                }
             }
             return new FlockFlushResult(sent, refused, _firstRefusalThisDrain);
         }
@@ -363,6 +369,11 @@ namespace Flock.Analytics
             try
             {
                 List<T> list = batch.Select(b => b.Event).ToList();
+                lock (_inFlightLock)
+                {
+                    _givenToTheSender = list;
+                    _filesOfTheSender = batch;
+                }
                 await sender(list, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
 
                 _logger?.LogDebug($"Sent Pending {list.Count} events batch");
@@ -416,15 +427,27 @@ namespace Flock.Analytics
             }
         }
 
+        public void Delivered(IReadOnlyList<T> entries)
+        {
+            List<CachedEvent> files;
+            lock (_inFlightLock)
+                files = ReferenceEquals(entries, _givenToTheSender) ? _filesOfTheSender : null;
+            if (files != null)
+                DropBatch(files);
+        }
+
         public void Clear()
         {
             // Bumped before the delete so an in-flight flush abandons the batch it already read.
             Interlocked.Increment(ref _epoch);
 
-            foreach (string path in EnumerateFiles())
-                TryDelete(path);
+            lock (_inFlightLock)
+            {
+                foreach (string path in EnumerateFiles())
+                    TryDelete(path);
 
-            Interlocked.Exchange(ref _pendingCount, 0);
+                Interlocked.Exchange(ref _pendingCount, 0);
+            }
         }
 
         private List<CachedEvent> ReadBatch()
@@ -461,14 +484,13 @@ namespace Flock.Analytics
                                 continue;
                             batch.Add(new CachedEvent { Path = path, Event = evt });
                         }
-                        else if (TryDelete(path))
-                            Interlocked.Decrement(ref _pendingCount);
+                        else
+                            DropEntry(path);
                     }
                     catch
                     {
                         // Corrupt file (rare since writes are atomic) — drop it and move on.
-                        if (TryDelete(path))
-                            Interlocked.Decrement(ref _pendingCount);
+                        DropEntry(path);
                     }
                 }
 
@@ -483,8 +505,7 @@ namespace Flock.Analytics
         {
             foreach (CachedEvent item in batch)
             {
-                if (TryDelete(item.Path))
-                    Interlocked.Decrement(ref _pendingCount);
+                DropEntry(item.Path);
             }
         }
 
@@ -499,8 +520,7 @@ namespace Flock.Analytics
             int overflow = files.Count - _maxEvents;
             for (int i = 0; i < overflow; i++)
             {
-                if (TryDelete(files[i]))
-                    Interlocked.Decrement(ref _pendingCount);
+                DropEntry(files[i]);
             }
         }
 
@@ -531,6 +551,16 @@ namespace Flock.Analytics
                 return Enumerable.Empty<string>();
 
             return Directory.EnumerateFiles(_dir).Where(p => p.EndsWith(Extension, StringComparison.Ordinal));
+        }
+
+        // Deleted and counted as one step, or an erase in between would leave the count below zero.
+        private void DropEntry(string path)
+        {
+            lock (_inFlightLock)
+            {
+                if (TryDelete(path))
+                    Interlocked.Decrement(ref _pendingCount);
+            }
         }
 
         private bool TryDelete(string path)

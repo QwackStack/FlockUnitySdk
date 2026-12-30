@@ -143,8 +143,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
   announced and `GetPendingSchedules` was empty.
 - **The unread count could jump back** when a count read was on its way while notifications were marked read.
 - **A schedule failed until the game restarted** when its template had been deleted and made again under the same name.
-- **A session could be recorded twice** when the answer to its start was lost. A start that may have arrived is not sent again at once, and later tries
-  wait longer each time.
+- **Events and log entries could be recorded twice when the player left a phone game and closed it.** What was sent as the game went to the background
+  stayed on the device until the game's next frame, which never came, so the next launch sent it again. It now leaves the device as soon as the server has it.
+- **An event made after `EraseLocalAnalyticsData` could wait for the next one** before it was sent, when the erase came while earlier events were being sent.
+- **A session is recorded twice less often** when the answer to its start was lost. A start that may have arrived is not sent again at once, and later
+  tries wait longer each time. The server still records one session for each start that reaches it.
 - **A wrong API URL no longer empties the analytics queue.** Events, log entries and session ends wait until the address is right.
 - **One refused event no longer costs its whole batch** when the server answers with a conflict: the batch is split to find it.
 - **Analytics start again at the normal pace as soon as any delivery works** after an outage; the next one could wait up to 15 minutes.

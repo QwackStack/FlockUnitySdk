@@ -1169,9 +1169,13 @@ namespace Flock.Providers
             };
 
             return ExecuteWithoutResultAsync(
-                () => FlockHttpClient.PostAsync(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.LogEvent}",
-                    payload, Client.GetBaseHeaders(), cancellationToken),
+                async () =>
+                {
+                    await FlockHttpClient.PostAsync(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.LogEvent}",
+                        payload, Client.GetBaseHeaders(), cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                    _logEventCache?.Delivered(requests);
+                },
                 "Log events (batch)", cancellationToken);
         }
         // Catches non-serializable values (Unity objects, circular refs)
@@ -1202,9 +1206,13 @@ namespace Flock.Providers
             };
 
             return ExecuteWithoutResultAsync(
-                () => FlockHttpClient.PostAsync(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.AnalyticsEvents}",
-                    payload, Client.GetBaseHeaders(), cancellationToken),
+                async () =>
+                {
+                    await FlockHttpClient.PostAsync(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.AnalyticsEvents}",
+                        payload, Client.GetBaseHeaders(), cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
+                    _eventCache?.Delivered(events);
+                },
                 "Track events", cancellationToken, idempotent);
         }
 

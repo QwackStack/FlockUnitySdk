@@ -36,9 +36,9 @@ namespace Flock.Http
 
                 try
                 {
-                    using (HttpResponseMessage response = await _client.SendAsync(message, cancellationToken))
+                    using (HttpResponseMessage response = await _client.SendAsync(message, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread))
                     {
-                        string body = await response.Content.ReadAsStringAsync();
+                        string body = await response.Content.ReadAsStringAsync().ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
                         return new FlockHttpResponse
                         {
                             Result = FlockHttpResult.Success,
