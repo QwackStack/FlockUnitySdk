@@ -114,6 +114,7 @@ namespace Flock.Analytics
         internal static string FolderForTesting { get; set; }
 
         private readonly string _analyticsFolder;
+        private readonly string _launchesFolder;
         private FlockLaunchFolder _thisLaunch;
         private List<FlockEndedLaunch> _endedLaunches = new List<FlockEndedLaunch>();
 
@@ -126,9 +127,10 @@ namespace Flock.Analytics
         internal string SessionStatePath => Folder == null ? null : Path.Combine(Folder, SessionStateFileName);
         internal string TerminationMarkerPath => Folder == null ? null : Path.Combine(Folder, TerminationMarkerFileName);
 
-        private FlockAnalyticsLaunches(string analyticsFolder)
+        private FlockAnalyticsLaunches(string analyticsFolder, string gameKey)
         {
             _analyticsFolder = Path.GetFullPath(analyticsFolder);
+            _launchesFolder = LaunchesFolderOf(_analyticsFolder, gameKey);
         }
 
         /// <summary>persistentDataPath/Flock/analytics, as a full path.</summary>
@@ -144,8 +146,8 @@ namespace Flock.Analytics
         /// <summary>Makes this launch's folder among its game's, holds its lock, and takes over every launch of the game that has ended, the launches an earlier build kept for every game, and the files a still earlier build left. Without the lock it still gets a folder of its own but takes over nothing.</summary>
         internal static FlockAnalyticsLaunches Start(string analyticsFolder, string gameKey, FlockEarlierBuildFiles earlierBuildFiles)
         {
-            FlockAnalyticsLaunches launches = new FlockAnalyticsLaunches(analyticsFolder);
-            string launchesFolder = LaunchesFolderOf(launches._analyticsFolder, gameKey);
+            FlockAnalyticsLaunches launches = new FlockAnalyticsLaunches(analyticsFolder, gameKey);
+            string launchesFolder = launches._launchesFolder;
 
             launches._thisLaunch = FlockLaunchFolder.Create(launchesFolder);
             if (launches._thisLaunch == null)
@@ -198,6 +200,27 @@ namespace Flock.Analytics
             List<FlockEndedLaunch> ended = _endedLaunches;
             _endedLaunches = new List<FlockEndedLaunch>();
             return ended;
+        }
+
+        /// <summary>Deletes every ended launch of the game with what is still in it, one let go earlier for a later launch included; a launch still running is left alone where one process sees another's file lock.</summary>
+        internal void EraseEndedLaunches()
+        {
+            foreach (FlockEndedLaunch ended in TakeEndedLaunches())
+                ended.Erase();
+            if (!IsHoldingItsFolder)
+                return;
+            foreach (string launchesFolder in new[] { EveryGamesLaunchesFolder(_analyticsFolder), _launchesFolder })
+            {
+                try
+                {
+                    foreach (string folder in FlockLaunchFolder.FindFolders(launchesFolder))
+                        FlockLaunchFolder.ClaimEnded(folder)?.DeleteEverything();
+                }
+                catch (Exception)
+                {
+                    // A folder that cannot be listed could not be taken over either.
+                }
+            }
         }
 
         /// <summary>Lets go of this launch and of every launch taken over and not handed on, leaving their files for a later launch.</summary>

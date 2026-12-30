@@ -16,9 +16,11 @@ namespace Flock.Models
         public string GameVersionId { get; set; }
 
         [JsonProperty("schema")]
+        [JsonConverter(typeof(TypedSchemaListConverter))]
         public List<TypedSchema> Schema { get; set; }
 
         [JsonProperty("data")]
+        [JsonConverter(typeof(DataFieldListConverter))]
         public List<DataField> Data { get; set; }
 
         [JsonProperty("tag")]
@@ -40,6 +42,7 @@ namespace Flock.Models
         public string PlayerId { get; set; }
 
         [JsonProperty("data")]
+        [JsonConverter(typeof(DataFieldListConverter))]
         public List<DataField> Data { get; set; }
 
         [JsonProperty("created_at")]

@@ -12,9 +12,10 @@ namespace Flock.Editor.Codegen
     {
         public static EmitResult Emit(IList<PlayerTemplateSchema> templates, string outputDir)
         {
-            GeneratedFiles.ClearFolder(outputDir);
+            Directory.CreateDirectory(outputDir);
 
-            HashSet<string> used = new HashSet<string>();
+            // Each class is a file, and two names that differ only in case are one file on Windows and macOS.
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Dictionary<string, string> classNamesById = new Dictionary<string, string>();
             int emitted = 0, skipped = 0;
 

@@ -12,6 +12,8 @@ namespace Flock.Analytics
     internal class FlockSession
     {
         private const string PrefKeySessionNumber = "flock_session_number";
+        /// <summary>Whether a session was ever started on this device.</summary>
+        internal static bool HasRunBefore => PlayerPrefs.HasKey(PrefKeySessionNumber);
         // The name list is saved on every heartbeat, so it is capped;
         // ScreensViewed keeps the full count.
         private const int MaxTrackedScreenNames = 100;
@@ -148,9 +150,13 @@ namespace Flock.Analytics
                 {
                     // Not deleted here: the caller spools the end durably, then deletes.
                     recovered.IsActive = false;
-                    recovered.EndTimeUtc = recovered.LastHeartbeatUtc ?? recovered.StartTimeUtc;
-                    // Its length is what the last saved record held, so a bounce is judged on that.
-                    recovered.IsBounce = recovered.DurationSeconds < bounceThresholdSeconds;
+                    // A session that ended, kept because its end could not be queued, has its own end time and bounce.
+                    if (!recovered.EndTimeUtc.HasValue)
+                    {
+                        recovered.EndTimeUtc = recovered.LastHeartbeatUtc ?? recovered.StartTimeUtc;
+                        // Its length is what the last saved record held, so a bounce is judged on that.
+                        recovered.IsBounce = recovered.DurationSeconds < bounceThresholdSeconds;
+                    }
                     logger.LogWarning($"Recovering orphaned session: {recovered.SessionId}");
                     return recovered;
                 }
@@ -269,8 +275,8 @@ namespace Flock.Analytics
             OnSessionEnded?.Invoke(snapshot);
 
             // Before the delete: a record that outlives it (a failed spool, a failed delete) must not get a second event.
-            if (_endEventRecorded)
-                MarkRecordEndEventRecorded(snapshot);
+            if (_endEventRecorded || _endSpoolFailed)
+                KeepTheEndInTheRecord(snapshot, _endEventRecorded);
 
             if (_endSpoolFailed)
                 _logger.LogError($"Session end {SessionId} was not spooled — keeping the live marker for next-launch recovery.");
@@ -541,8 +547,15 @@ namespace Flock.Analytics
             }
         }
 
-        // The open record, kept recoverable, with its event marked recorded; nothing when the session is not kept on disk.
-        private void MarkRecordEndEventRecorded(FlockSessionSnapshot ended)
+        /// <summary>Saves an end that was not queued in the record again, once the server has given its session an id, so a later launch does not register it a second time.</summary>
+        internal void KeepServerIdInTheRecord(FlockSessionSnapshot ended)
+        {
+            if (!_active && ended.SessionId == SessionId)
+                KeepTheEndInTheRecord(ended, _endEventRecorded);
+        }
+
+        // The record, kept recoverable, as the session ended and whether its event was recorded; nothing when the session is not kept on disk.
+        private void KeepTheEndInTheRecord(FlockSessionSnapshot ended, bool endEventRecorded)
         {
             if (!_config.PersistSessionOnDisk || string.IsNullOrEmpty(_stateFilePath) || !File.Exists(_stateFilePath))
                 return;
@@ -551,12 +564,12 @@ namespace Flock.Analytics
             {
                 FlockSessionSnapshot record = JsonConvert.DeserializeObject<FlockSessionSnapshot>(JsonConvert.SerializeObject(ended));
                 record.IsActive = true;
-                record.EndEventRecorded = true;
+                record.EndEventRecorded = endEventRecorded;
                 FlockTemporaryFiles.Save(_stateFilePath, JsonConvert.SerializeObject(record));
             }
             catch (Exception ex)
             {
-                _logger.LogWarning($"Failed to mark the session's end event as recorded: {ex.Message}");
+                _logger.LogWarning($"Failed to keep the session's end in its record: {ex.Message}");
             }
         }
 

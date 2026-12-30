@@ -32,7 +32,8 @@ In Unity:
    of them is installed. Every player of a game must use the same major version. Verified on Unity 2021.3 with Netcode
    1.14, on Unity 6000.3 with Netcode 2.13 and on Unity 6000.7 with Netcode 3.2.
 2. In **Flock > Settings**, **Advanced Settings** tab, **Multiplayer** card, set **Party Refresh Seconds**: how often the
-   SDK reads the player's party in the background (10 by default; 0 turns it off). In code it is
+   SDK reads the player's party in the background, beside hearing of its changes from the server (10 by default; 0 turns both
+   off). In code it is
    `FlockInitConfig.PartyRefreshInterval`.
 3. Use one `NetworkManager` with Unity Transport, left at its default message size.
 4. Sign the player in before any multiplayer call (see [Authentication](authentication.md)), and make every call from the
@@ -300,8 +301,9 @@ public class PartyScreen : MonoBehaviour
 }
 ```
 
-The SDK reads the party every Party Refresh Seconds and after each change your game makes, and raises `MembersChanged`
-and `LeaderChanged` when something moved. `Ended` is raised once, with a `FlockPartyEndReason`:
+The SDK hears of a change to the party, a search or a session from the server within a second or two, and reads it then. It also reads the
+party every Party Refresh Seconds and after each change your game makes. It raises `MembersChanged`,
+`LeaderChanged` and `SettingsChanged` (the size or the settings) when something moved. `Ended` is raised once, with a `FlockPartyEndReason`:
 
 | Reason | When |
 | --- | --- |
@@ -330,7 +332,7 @@ public class SessionScreen : MonoBehaviour
 {
     private FlockMultiplayerSession _session;
 
-    // 2 to 16 seats (the game's setting when not given), and the game's own data, set once.
+    // 2 to 16 seats (the game's setting when not given), and the game's own data.
     public async Task HostAsync()
     {
         FlockMultiplayerSession session = await FlockClient.Instance.Multiplayer.HostSessionAsync(
@@ -397,6 +399,9 @@ public class SessionScreen : MonoBehaviour
 }
 ```
 
+Only the host reads a private session's join code; `JoinCode` is empty for the other players, so the host gives it out. Every seated player
+reads a public session's.
+
 A session takes only players on the host's Game Version unless the host passes `sameVersionOnly: false`; a player on
 another build is refused with `MultiplayerVersionMismatch`.
 
@@ -412,11 +417,91 @@ The SDK sends the session's heartbeat every 20 seconds while the game runs, so a
 | The game restarts within the timeout | Keeps the seat | `GetMySessionAsync` finds it |
 
 `Ended` is raised once with one of `FlockMultiplayerSessionEndReason`'s reasons (`EndedByHost`, `HostLeft`, `Empty`,
-`Expired`, `Left`, `Dropped`, `MovedToAnotherSession`, `SignedOut`). The server can add reasons, so keep a default.
+`Expired`, `Left`, `Dropped`, `Kicked`, `MovedToAnotherSession`, `SignedOut`). `Kicked` says the host removed the player, who
+cannot join that session again. The server can add reasons, so keep a default.
 `Ended` is not raised when the game quits.
 
 Errors: `MultiplayerInvalidJoinCode`, `MultiplayerSessionFull`, `MultiplayerSessionNotFound`,
 `MultiplayerVersionMismatch`, `MultiplayerNotHost` (a call only the host can make).
+
+### Public sessions: a list, and quick join
+
+A session is private unless you say otherwise: only its join code lets players in. A public one is listed for every player.
+
+```csharp
+using System.Threading.Tasks;
+using Flock;
+using Flock.Providers;
+using UnityEngine;
+
+public class SessionList : MonoBehaviour
+{
+    // Public: listed for every player, and joined by its id or with a quick join. Mode and Map are labels players filter on.
+    public Task<FlockMultiplayerSession> HostAsync()
+    {
+        return FlockClient.Instance.Multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings
+        {
+            Public = true,
+            Mode = "duel",
+            Map = "crypt",
+            MaxPlayers = 4,
+        });
+    }
+
+    // Newest first, 20 a page unless you ask for another number (50 at most).
+    public async Task ShowAsync()
+    {
+        FlockMultiplayerSessionListPage page = await FlockClient.Instance.Multiplayer.BrowseSessionsAsync(mode: "duel");
+        foreach (FlockMultiplayerSessionListing listed in page.Items)
+            Debug.Log($"{listed.Id}: {listed.PlayersSeated} of {listed.MaxPlayers} on {listed.Map}");
+    }
+
+    public Task<FlockMultiplayerSession> JoinAsync(FlockMultiplayerSessionListing chosen)
+    {
+        return FlockClient.Instance.Multiplayer.JoinSessionByIdAsync(chosen.Id);
+    }
+
+    // A seat in the fullest public "duel" session, or a new one this player hosts when none has a seat.
+    public Task<FlockMultiplayerSession> PlayNowAsync()
+    {
+        return FlockClient.Instance.Multiplayer.QuickJoinAsync(new FlockMultiplayerSessionSettings { Mode = "duel" });
+    }
+}
+```
+
+The list holds what the player could join now: public, open to new players, with a free seat, and on a Game Version their build may join.
+By the time they choose one it may be full or closed, and the join says so (`MultiplayerSessionFull`, `MultiplayerSessionClosed`).
+A player may ask for the list 30 times a minute, unless your server is set otherwise: ask when the player opens or refreshes it.
+
+A quick join is for one player. Friends play together through their party: see below.
+
+### Changing a session
+
+The host's game can change everything the session was hosted with, except `SameVersionOnly`:
+
+```csharp
+await session.UpdateAsync(new FlockMultiplayerSessionSettings { OpenToNewPlayers = false });   // only what you set changes
+await session.KickAsync(playerId);      // they cannot come back to this session
+await session.NewJoinCodeAsync();       // the old code stops working; seated players stay
+```
+
+An empty `Mode` or `Map` clears the label, `Data` replaces all of the old data, and `MaxPlayers` cannot go below the players seated. The
+other players' games raise `SettingsChanged` within seconds. A removed player's session ends as `Kicked`; when the netcode was started
+with `StartNetcodeAsync`, the host's game disconnects them at once.
+
+### A session for a party
+
+The leader hosts, and every member gets a seat:
+
+```csharp
+party.SessionHosted += session => Follow(session);   // raised on every member's game, the leader's included
+
+if (party.IsLeader)
+    await party.HostSessionAsync(new FlockMultiplayerSessionSettings { Mode = "coop" });
+```
+
+A member's game hears it within a second or two, or at the party's next reading (Party Refresh Seconds; with 0 it never does). A seat a member held in another session
+is given up.
 
 ## Matchmaking
 
@@ -447,7 +532,7 @@ public class MatchSearch : MonoBehaviour
             if (found.IsMatched && found.Session != null)
                 Debug.Log($"Matched with {found.PlayerIds.Count - 1} others");   // start the netcode with found.Session
             else if (found.Outcome == FlockMatchmakingOutcome.Expired)
-                Debug.Log("Nobody found in 5 minutes. Search again?");
+                Debug.Log("Nobody found in time. Search again?");
             else
                 Debug.Log("The search stopped.");
         }
@@ -518,8 +603,60 @@ public class PartySearch : MonoBehaviour
 }
 ```
 
+Signing out and quitting the game cancel a running search too; quitting waits up to a second for the server to hear it. When a cancel
+fails and the search is still running, the call throws a `FlockException` whose fix says what to do, instead of ending as cancelled:
+the search may still find a match. Signing out or quitting after that cancels it once more. One member's cancel, sign-out or quit stops a
+party's search for every member.
+
 The SDK checks a search every 3 seconds. `FlockMatchmakingOptions.Attributes` passes your own data with a search;
 matching does not use it.
+
+### Listing the queues
+
+`GetMatchmakingQueuesAsync` reads the game's queues, to offer them to the player or to check a name before searching:
+
+```csharp
+IReadOnlyList<FlockMatchmakingQueue> queues = await FlockClient.Instance.Multiplayer.GetMatchmakingQueuesAsync();
+foreach (FlockMatchmakingQueue queue in queues)
+    Debug.Log($"{queue.Name}: {queue.MinPlayers} to {queue.MaxPlayers} players");
+```
+
+### Teams, and replacements for players who left
+
+`Team` on each of `session.Players` is the team matchmaking put the player on, from 1. It is 0 when no match with teams made the session, and for a player who joined it another
+way.
+
+When a matched player leaves, the host can have matchmaking fill the free seats from the match's own queue:
+
+```csharp
+using System.Threading.Tasks;
+using Flock.Exceptions;
+using Flock.Providers;
+using UnityEngine;
+
+public static class Replacements
+{
+    // On the host, when a matched player has left and the match should go on.
+    public static async Task FindAsync(FlockMultiplayerSession session)
+    {
+        session.ReplacementSearchChanged += () => Debug.Log($"Replacements: {session.ReplacementSearch.Status}, {session.ReplacementSearch.SeatsFilled} seated");
+        try
+        {
+            await session.FindReplacementPlayersAsync(timeLimitSeconds: 60);
+        }
+        catch (FlockException noSearch) when (noSearch.ErrorCode == FlockErrorCode.MultiplayerNoOpenSeats)
+        {
+            Debug.Log("Every seat is taken.");
+        }
+    }
+}
+```
+
+A replacement's own search ends matched, as any search does; they take a free seat on the team with room, and `PlayersChanged` is raised.
+The time limit is 15 to 3600 seconds; without one the search runs as long as the queue's own. `ReplacementSearch.Status` is then `Filled`, `Expired`, `Cancelled` or `Ended`
+(`FlockReplacementSearchStatus`), and `StopFindingReplacementPlayersAsync` stops it early; a start still being tried again then ends with an
+`OperationCanceledException`. `MultiplayerNoOpenSeats` means every seat is taken, and
+`MultiplayerBackfillUnavailable` that no match made this session, so it has no queue to search.
 
 ### Region and skill
 
@@ -562,11 +699,12 @@ FlockMatchmakingResult result = await party.FindMatchAsync("ranked", options);
 | `FlockMatchmakingOutcome` | When |
 | --- | --- |
 | `Matched` | `Session` is where the players play; `PlayerIds` lists them, the longest waiting first. If `Session` is null, `GetMySessionAsync` finds it; with "Create a session when a match forms" off, there is none and your game makes one. |
-| `Expired` | Nobody was found within 5 minutes. |
+| `Expired` | Nobody was found within the queue's Search time limit in the dashboard, 5 minutes unless changed. |
 | `PartyChanged` | A player joined or left the party during the search; the leader searches again. |
 | `Cancelled` | Another game stopped it: a party member's, or the player's own on another device. |
 
-A search your game cancels through its token ends the call with an `OperationCanceledException` instead. The server can
+A search your game cancels through its token ends the call with an `OperationCanceledException` instead, or
+with a `FlockException` when the cancel failed and the search still runs. The server can
 add outcomes, so treat any other as ended without a match. On a "Same game version only" queue, each member's version is
 taken from their game's last read of the party: have every member's game call `GetMyPartyAsync` once it is running.
 
@@ -618,13 +756,13 @@ public static class Connect
 
 | `FlockNetcodeStartOutcome` | Meaning |
 | --- | --- |
-| `StartedAsHost` | This device hosts, and players can reach it. |
+| `StartedAsHost` | This device hosts, and players can reach it. A player waiting for a host who becomes the host starts hosting. |
 | `Connected` | This device joined the host. `ThroughRelay` says whether through the relay. |
 | `Refused` | The host refused this player; `RefusedReason` says why. |
 | `RelayFailed` | The relay was needed and could not be used; `RelayFailureReason` says why. |
 | `HostNeverPublished` | The host did not say where to reach it within `WaitForHost`. |
 | `CouldNotConnect` | The host did not answer, or its netcode turned this player away without a reason. |
-| `CouldNotStart` | Netcode for GameObjects refused to start, such as when the port is in use, or a network prefab or the player prefab has a `GhostObject` (see [Limits today](#limits-today)). |
+| `CouldNotStart` | Your game stopped the netcode before the start ended, or Netcode for GameObjects refused to start, such as when the port is in use, or a network prefab or the player prefab has a `GhostObject` (see [Limits today](#limits-today)). |
 | `SessionEnded` | The session ended while waiting. |
 | `NotDirect` | The host published a connection of its own kind; see [Other networking](#other-networking). |
 | `Restarted` | The game started the netcode again before this start ended, and the newer start took over. |
@@ -860,15 +998,15 @@ address otherwise. Outside a local network, players reach that address only thro
 
 ## What counts as an API call
 
-The background reads (the party, a search, the session, waiting for the host to say where it is) and heartbeats are not
-billed. They share a limit of 120 a minute per player; the SDK's defaults use under 60. Actions are billed as usual:
+The background reads (the party, a search, the session, waiting for the host to say where it is), heartbeats and the request held for live
+updates are not billed. The reads and heartbeats share a limit of 120 a minute per player: the SDK's defaults use under 60, and more while changes keep
+arriving. The held request has a limit of its own. Actions are billed as usual:
 making or joining a party or session, starting a search, leaving, the host's check of each joining player, relay logins,
 and a relayed player telling the host its relay address (once for each address).
 
 ## Limits today
 
 - **No dedicated servers.** A player hosts every session.
-- **A host cannot remove a player, and a session's data is set once** when it is created.
 - **Netcode for GameObjects 1.x, 2.x and 3.x only.** Other networking uses the session's published connection and join token
   directly; see [Other networking](#other-networking).
 - **No hybrid mode in Netcode 3.x.** With a `GhostObject` on any network prefab or the player prefab, `StartNetcodeAsync` stops

@@ -30,6 +30,14 @@ namespace Flock.Tests.PlayMode
         internal const string JoinToken = "join-token";
         internal const string Verify = "verify";
         internal const string RelayCredentials = "relay-credentials";
+        internal const string QuickJoin = "quick-join";
+        internal const string Browse = "browse";
+        internal const string JoinById = "join-by-id";
+        internal const string Update = "update";
+        internal const string Kick = "kick";
+        internal const string FindReplacements = "find-replacements";
+        internal const string StopReplacements = "stop-replacements";
+        internal const string NewCode = "new-code";
         internal const string Other = "other";
 
         // How to reach the seat's player, as it published for its seat (backend 2026-10-12): read by the host and the player alone, cleared when the seat ends.
@@ -37,6 +45,7 @@ namespace Flock.Tests.PlayMode
         {
             public string PlayerId;
             public string Status = "joined";
+            public int? Team;
             public JObject Connection = new JObject();
             public int ConnectionEpoch;
         }
@@ -55,6 +64,14 @@ namespace Flock.Tests.PlayMode
             public JObject Data = new JObject();
             public string GameVersion = GameBuild;
             public bool SameVersionOnly = true;
+            public string Visibility = "private";
+            public bool Joinable = true;
+            public string Mode;
+            public string Map;
+            public string MatchId;
+            // How many players its queue matches, and its newest search for replacements.
+            public int MatchPlayers;
+            public JObject Replacements;
             public readonly List<Seat> Seats = new List<Seat>();
             public bool Live => Status != "ended";
             public IEnumerable<string> Seated => Seats.Where(seat => seat.Status == "joined").Select(seat => seat.PlayerId);
@@ -81,6 +98,9 @@ namespace Flock.Tests.PlayMode
         // The relay entry's addresses (none: the relay switched off for the game), and whether the studio's relay is paused.
         internal readonly List<string> RelayUrls = new List<string> { "turn:relay.test:3479?transport=udp", "turn:relay.test:3479?transport=tcp" };
         internal bool RelayPaused;
+
+        // The parties a session can be hosted for; null for a test without any.
+        internal FakePartyServer Parties;
 
         private readonly object _lock = new object();
         private readonly List<Session> _sessions = new List<Session>();
@@ -150,6 +170,13 @@ namespace Flock.Tests.PlayMode
                 return _sessions.FirstOrDefault(session => session.Id == id);
         }
 
+        /// <summary>The live session the player holds a seat in, or null.</summary>
+        internal Session SeatOf(string playerId)
+        {
+            lock (_lock)
+                return _sessions.FirstOrDefault(session => session.Live && session.Seated.Contains(playerId));
+        }
+
         // ---- what other players (or this player on another device, or the server's own sweep) do ----
 
         internal Session HostedBy(string playerId, int maxPlayers = 8)
@@ -178,6 +205,8 @@ namespace Flock.Tests.PlayMode
                     HostId = playerIds[0],
                     MaxPlayers = Math.Max(8, playerIds.Count),
                     GameVersion = gameVersion,
+                    MatchId = "01MATCH" + _nextId.ToString("D19"),
+                    MatchPlayers = playerIds.Count,
                 };
                 foreach (string playerId in playerIds)
                     session.Seats.Add(new Seat { PlayerId = playerId });
@@ -201,6 +230,9 @@ namespace Flock.Tests.PlayMode
 
         // The server's sweep after it stopped hearing from the player.
         internal void Drops(Session session, string playerId) => GivesUp(session, playerId, "dropped");
+
+        // The host's game removes a player, who cannot come back.
+        internal void Kicks(Session session, string playerId) => GivesUp(session, playerId, "kicked");
 
         internal void Ends(Session session, string reason = "ended_by_host")
         {
@@ -294,17 +326,30 @@ namespace Flock.Tests.PlayMode
 
         private static string RouteOf(string method, string path)
         {
+            path = path.Split('?')[0];
             const string prefix = "multiplayer/sessions";
             if (path == "multiplayer/relay-credentials" && method == "POST")
                 return RelayCredentials;
             if (!path.StartsWith(prefix, StringComparison.Ordinal))
                 return Other;
             if (path == prefix)
-                return Host;
+                return method == "GET" ? Browse : Host;
+            if (path == prefix + "/quick-join")
+                return QuickJoin;
             if (path == prefix + "/join")
                 return Join;
             if (path == prefix + "/current")
                 return Current;
+            if (path.EndsWith("/join", StringComparison.Ordinal))
+                return JoinById;
+            if (path.EndsWith("/kick", StringComparison.Ordinal))
+                return Kick;
+            if (path.EndsWith("/backfill", StringComparison.Ordinal))
+                return method == "DELETE" ? StopReplacements : FindReplacements;
+            if (path.EndsWith("/join-code", StringComparison.Ordinal))
+                return NewCode;
+            if (method == "PATCH")
+                return Update;
             if (path.EndsWith("/heartbeat", StringComparison.Ordinal))
                 return Heartbeat;
             if (path.EndsWith("/leave", StringComparison.Ordinal))
@@ -358,11 +403,19 @@ namespace Flock.Tests.PlayMode
             Session session = _sessions.FirstOrDefault(each => each.Id == sessionId);
             bool live = session != null && session.Live;
             bool seated = session != null && session.Seats.Any(seat => seat.PlayerId == player && seat.Status == "joined");
+            // Every route that acts from a seat tells a removed player so; a read still answers.
+            if (live && route != Read && session.Seats.Any(seat => seat.PlayerId == player && seat.Status == "kicked"))
+                return Refused(403, "multiplayer.kicked");
 
             switch (route)
             {
                 case Host:
                 {
+                    FakePartyServer.Party party = body?["party_id"] == null ? null : Parties?.ActiveById((string)body["party_id"]);
+                    if (body?["party_id"] != null && party == null)
+                        return Refused(404, "party.not_found");
+                    if (party != null && party.LeaderId != player)
+                        return Refused(403, "party.not_party_leader");
                     JToken size = body?["max_players"];
                     if (size != null && (size.Type == JTokenType.Null || size.Value<int>() < 2 || size.Value<int>() > 16))
                         return Refused(422, "request.validation_failed");
@@ -371,8 +424,72 @@ namespace Flock.Tests.PlayMode
                         made.Data = data;
                     made.GameVersion = version;
                     made.SameVersionOnly = body?["same_version_only"]?.Value<bool>() ?? true;
+                    TakeSettings(made, body);
+                    if (party != null)
+                    {
+                        foreach (string member in party.Members.Where(member => member != player).ToList())
+                            Joins(made, member);
+                    }
                     return Answer(Describe(made, player, true));
                 }
+                case Browse:
+                {
+                    Dictionary<string, string> asked = path.Substring(path.IndexOf('?') + 1).Split('&').Select(pair => pair.Split('='))
+                        .ToDictionary(pair => pair[0], pair => Uri.UnescapeDataString(pair[1]));
+                    int page = int.Parse(asked["page"]);
+                    int limit = int.Parse(asked["limit"]);
+                    List<Session> listed = Joinables(asked.TryGetValue("mode", out string mode) ? mode : null, asked.TryGetValue("map", out string map) ? map : null, version).Reverse().ToList();
+                    return new FlockHttpResponse
+                    {
+                        Result = FlockHttpResult.Success,
+                        StatusCode = 200,
+                        Body = new JObject
+                        {
+                            ["items"] = new JArray(listed.Skip((page - 1) * limit).Take(limit).Select(each => new JObject
+                            {
+                                ["id"] = each.Id,
+                                ["host_player_id"] = each.HostId,
+                                ["max_players"] = each.MaxPlayers,
+                                ["seated_count"] = each.Seated.Count(),
+                                ["free_seats"] = each.MaxPlayers - each.Seated.Count(),
+                                ["mode"] = each.Mode,
+                                ["map"] = each.Map,
+                                ["data"] = each.Data.DeepClone(),
+                                ["game_version_id"] = each.GameVersion,
+                                ["same_version_only"] = each.SameVersionOnly,
+                                ["created_at"] = "2026-10-07T17:35:34.926450",
+                            })),
+                            ["total"] = listed.Count,
+                            ["page"] = page,
+                            ["limit"] = limit,
+                        }.ToString(),
+                    };
+                }
+                case QuickJoin:
+                {
+                    Session found = Joinables((string)body?["mode"], (string)body?["map"], version).OrderByDescending(each => each.Seated.Count()).FirstOrDefault();
+                    if (found != null)
+                    {
+                        Joins(found, player);
+                        return Answer(Describe(found, player, true));
+                    }
+                    Session quick = HostedBy(player, body?["max_players"]?.Value<int>() ?? 8);
+                    quick.GameVersion = version;
+                    TakeSettings(quick, body);
+                    quick.Visibility = "public";
+                    return Answer(Describe(quick, player, true));
+                }
+                case JoinById:
+                    if (!live || (session.Visibility != "public" && session.Seats.All(seat => seat.PlayerId != player)))
+                        return Refused(404, "multiplayer.session_not_found");
+                    if (seated)
+                        return Answer(Describe(session, player, true));
+                    if (!session.Joinable)
+                        return Refused(409, "multiplayer.session_closed");
+                    if (session.Seated.Count() >= session.MaxPlayers)
+                        return Refused(409, "multiplayer.session_full");
+                    Joins(session, player);
+                    return Answer(Describe(session, player, true));
                 case Current:
                 {
                     Session mine = _sessions.FirstOrDefault(each => each.Live && each.Seated.Contains(player));
@@ -388,6 +505,8 @@ namespace Flock.Tests.PlayMode
                     Session joining = _sessions.FirstOrDefault(each => each.Live && each.Code == code);
                     if (joining == null)
                         return Refused(404, "multiplayer.invalid_join_code");
+                    if (joining.Seats.Any(seat => seat.PlayerId == player && seat.Status == "kicked"))
+                        return Refused(403, "multiplayer.kicked");
                     if (joining.Seated.Contains(player))
                         return Answer(Describe(joining, player, true));
                     if (joining.SameVersionOnly && joining.GameVersion != version)
@@ -439,6 +558,47 @@ namespace Flock.Tests.PlayMode
                 return Refused(403, "multiplayer.not_host");
             switch (route)
             {
+                case Update:
+                {
+                    int? size = body?["max_players"]?.Value<int>();
+                    if (size < session.Seated.Count())
+                        return Refused(409, "multiplayer.max_players_below_seated");
+                    if (size.HasValue)
+                        session.MaxPlayers = size.Value;
+                    TakeSettings(session, body);
+                    return Answer(Describe(session, player, true));
+                }
+                case Kick:
+                {
+                    string removed = (string)body?["player_id"];
+                    if (removed == player)
+                        return Refused(400, "multiplayer.cannot_kick_host");
+                    if (!session.Seated.Contains(removed))
+                        return Refused(404, "multiplayer.target_not_a_participant");
+                    Kicks(session, removed);
+                    return Answer(Describe(session, player, true));
+                }
+                case FindReplacements:
+                {
+                    if (!session.Joinable)
+                        return Refused(409, "multiplayer.session_closed");
+                    if (session.MatchId == null)
+                        return Refused(409, "multiplayer.backfill_unavailable");
+                    if ((string)session.Replacements?["status"] == "open")
+                        return Answer(Describe(session, player, true));
+                    if (session.Seated.Count() >= session.MatchPlayers)
+                        return Refused(409, "multiplayer.no_open_seats");
+                    session.Replacements = new JObject { ["status"] = "open", ["seats_filled"] = 0, ["expires_at"] = "2026-10-07T17:40:34.921920Z" };
+                    return Answer(Describe(session, player, true));
+                }
+                case StopReplacements:
+                    if ((string)session.Replacements?["status"] != "open")
+                        return Refused(404, "multiplayer.backfill_not_found");
+                    session.Replacements["status"] = "cancelled";
+                    return Answer(Describe(session, player, true));
+                case NewCode:
+                    session.Code = "N" + (++_nextId + 10000).ToString("D5");
+                    return Answer(Describe(session, player, true));
                 case End:
                     Close(session, "ended_by_host");
                     return Answer(Describe(session, player, true));
@@ -475,6 +635,54 @@ namespace Flock.Tests.PlayMode
                 }
             }
             return Refused(404, "request.not_found");
+        }
+
+        // What a body leaves out stays; an empty label is cleared, and data is replaced whole.
+        private static void TakeSettings(Session session, JObject body)
+        {
+            if (body?["visibility"] != null)
+                session.Visibility = (string)body["visibility"];
+            if (body?["joinable"] != null)
+                session.Joinable = (bool)body["joinable"];
+            if (body?["mode"] != null)
+                session.Mode = (string)body["mode"] == "" ? null : (string)body["mode"];
+            if (body?["map"] != null)
+                session.Map = (string)body["map"] == "" ? null : (string)body["map"];
+            if (body?["data"] is JObject data)
+                session.Data = data;
+        }
+
+        private IEnumerable<Session> Joinables(string mode, string map, string version)
+            => _sessions.Where(each => each.Live && each.Visibility == "public" && each.Joinable && each.Seated.Count() < each.MaxPlayers
+                && (mode == null || each.Mode == mode) && (map == null || each.Map == map) && (!each.SameVersionOnly || each.GameVersion == version)).ToList();
+
+        // The matchmaking engine seating a searching player on a team; the search fills with the last free seat.
+        internal void SeatsReplacement(Session session, string playerId, int team)
+        {
+            lock (_lock)
+            {
+                Joins(session, playerId);
+                session.Seats.First(seat => seat.PlayerId == playerId).Team = team;
+                session.Replacements["seats_filled"] = (int)session.Replacements["seats_filled"] + 1;
+                if (session.Seated.Count() >= session.MatchPlayers)
+                    session.Replacements["status"] = "filled";
+            }
+        }
+
+        private static JToken DescribeReplacements(Session session)
+        {
+            if (session.Replacements == null)
+                return JValue.CreateNull();
+            JObject search = (JObject)session.Replacements.DeepClone();
+            search["seats_open"] = (string)search["status"] == "open" ? session.MatchPlayers - session.Seated.Count() : 0;
+            return search;
+        }
+
+        // The host's game on another device or a test acting for it: what a reading must tell the others.
+        internal void Changes(Session session, Action<Session> change)
+        {
+            lock (_lock)
+                change(session);
         }
 
         // A seat given up: the host's is handed to the longest seated of the others, and a session nobody is left in closes.
@@ -530,12 +738,18 @@ namespace Flock.Tests.PlayMode
             {
                 ["id"] = session.Id,
                 ["game_id"] = "01KVCSANMD9V0CRW85ADE1WJA1",
-                ["match_id"] = null,
+                ["match_id"] = session.MatchId,
+                ["visibility"] = session.Visibility,
+                ["joinable"] = session.Joinable,
+                ["mode"] = session.Mode,
+                ["map"] = session.Map,
+                ["backfill"] = DescribeReplacements(session),
                 ["status"] = session.Status,
                 ["ended_reason"] = session.EndedReason,
                 ["host_player_id"] = session.HostId,
                 ["host_epoch"] = session.HostEpoch,
-                ["join_code"] = session.Code,
+                // A private session's is the host's to share.
+                ["join_code"] = asWritten || session.Visibility == "public" || session.HostId == reader ? session.Code : null,
                 ["max_players"] = session.MaxPlayers,
                 ["connection_info"] = asWritten || seated ? session.Connection.DeepClone() : new JObject(),
                 ["connection_epoch"] = session.ConnectionEpoch,
@@ -554,6 +768,7 @@ namespace Flock.Tests.PlayMode
                 {
                     ["player_id"] = seat.PlayerId,
                     ["status"] = seat.Status,
+                    ["team"] = seat.Team,
                     ["joined_at"] = "2026-10-07T17:35:34.921920",
                     ["left_at"] = null,
                     ["last_seen_at"] = "2026-10-07T17:35:34.921920",

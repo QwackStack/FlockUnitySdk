@@ -64,15 +64,15 @@ namespace Flock.Editor
             }
         }
 
-        /// <summary>Bakes a successful result onto the asset (leaves the prior ID on failure) and returns whether it changed. Pure — caller persists.</summary>
-        internal static bool ApplyResult(FlockConfigAsset asset, ResolveResult result)
+        /// <summary>Bakes a successful result onto the asset (leaves the prior ID on failure) and returns whether the saved ID or the name it is for changed. Pure — caller persists.</summary>
+        internal static bool ApplyResult(FlockConfigAsset asset, ResolveResult result, string gameVersion)
         {
             if (asset == null) throw new ArgumentNullException(nameof(asset));
             if (!result.Success || string.IsNullOrEmpty(result.GameVersionId)) return false;
-            if (string.Equals(asset.gameVersionId, result.GameVersionId, StringComparison.Ordinal)) return false;
 
-            asset.gameVersionId = result.GameVersionId;
-            return true;
+            bool changed = !string.Equals(asset.gameVersionId, result.GameVersionId, StringComparison.Ordinal) || !asset.RemembersWhatItsIdIsFor(gameVersion);
+            asset.SetResolvedGameVersion(gameVersion, result.GameVersionId);
+            return changed;
         }
 
         /// <summary>Editor convenience: resolve → apply → persist → drift-check. Returns the result for UI.</summary>
@@ -80,8 +80,11 @@ namespace Flock.Editor
         {
             if (asset == null) throw new ArgumentNullException(nameof(asset));
 
-            ResolveResult result = await ResolveAsync(asset.apiUrl, asset.apiKey, asset.gameVersion, ct);
-            if (ApplyResult(asset, result))
+            string gameVersion = asset.gameVersion;
+            ResolveResult result = await ResolveAsync(asset.apiUrl, asset.apiKey, gameVersion, ct);
+            if (asset.gameVersion != gameVersion)
+                return ResolveResult.Fail($"Game Version changed to '{asset.gameVersion}' while '{gameVersion}' was being resolved. Click Resolve Game Version again.");
+            if (ApplyResult(asset, result, gameVersion))
             {
                 EditorUtility.SetDirty(asset);
                 AssetDatabase.SaveAssets();

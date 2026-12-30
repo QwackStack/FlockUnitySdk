@@ -14,9 +14,6 @@ namespace Flock.Editor.Codegen
     // player's wallet by the currency-tagged template id baked at sync time.
     internal static class ShopEmitter
     {
-        // 1.94.0 wrote real-money items into an assembly of their own here; a sync removes what it left.
-        internal const string RetiredStoreItemsSubdir = "StoreItems";
-
         internal sealed class ShopItemEntry
         {
             public string Member;
@@ -28,7 +25,7 @@ namespace Flock.Editor.Codegen
 
         public static int Emit(IList<Shop> shops, IList<PlayerTemplateSchema> playerTemplates, string outputDir)
         {
-            GeneratedFiles.ClearFolder(outputDir);
+            Directory.CreateDirectory(outputDir);
 
             List<Shop> ordered = (shops ?? new List<Shop>())
                 .Where(s => s != null && !string.IsNullOrEmpty(s.Id) && !string.IsNullOrEmpty(s.Name))
@@ -73,32 +70,36 @@ namespace Flock.Editor.Codegen
                     foreach (ShopItem item in shop.ShopItems)
                         if (item != null && !item.IsRealMoney && !string.IsNullOrEmpty(item.Currency))
                             currencyNames.Add(item.Currency);
+            // After the shops' own: Unity saves an enum field as its number, so the numbers a game saved must not move.
+            List<string> onlyInTheWallet = WalletCurrencies(playerTemplates).Where(held => !currencyNames.Contains(held)).Distinct().OrderBy(held => held, StringComparer.Ordinal).ToList();
 
             List<KeyValuePair<string, string>> fundByMember = new List<KeyValuePair<string, string>>();
-            foreach (string currencyName in currencyNames)
+            foreach (string currencyName in currencyNames.Concat(onlyInTheWallet))
                 fundByMember.Add(new KeyValuePair<string, string>(
                     CodeGenNamingHelpers.UnDuplicate(SanitizeIdentifier(currencyName), fundMembers), currencyName));
 
             // The wallet is the player template tagged "currency"; bake its id so the generated AddGameFunds
             // resolves the row directly by id (skips the runtime fetch-all-templates tag scan). Empty -> resolve by tag.
-            string currencyTemplateId = "";
-            foreach (PlayerTemplateSchema t in playerTemplates ?? new List<PlayerTemplateSchema>())
-                if (t != null && !string.IsNullOrEmpty(t.Id) && string.Equals(t.Tag, "currency", StringComparison.OrdinalIgnoreCase))
-                {
-                    currencyTemplateId = t.Id;
-                    break;
-                }
+            string currencyTemplateId = playerTemplates?.FirstOrDefault(IsTheWallet)?.Id ?? "";
 
             if (fundByMember.Count > 0 && string.IsNullOrEmpty(currencyTemplateId))
                 Debug.LogWarning("[Flock Codegen] Shop currencies exist but no player template is tagged \"currency\" — generated AddGameFunds(FlockFundId) will throw at runtime. Tag your wallet/currency template \"currency\".");
 
             File.WriteAllText(Path.Combine(outputDir, "FlockShopCatalog.g.cs"), BuildSource(shopByName, itemEntries, fundByMember, currencyTemplateId));
-            string retired = Path.Combine(outputDir, RetiredStoreItemsSubdir);
-            GeneratedFiles.DeleteUnder(retired);
-            GeneratedFiles.DeleteFolderIfEmpty(retired);
             Debug.Log($"[Flock Codegen] Shops: emitted {shopByName.Count} accessor(s), {itemEntries.Count} item id(s), {fundByMember.Count} fund(s).");
             return shopByName.Count;
         }
+
+        // The currencies the wallet itself holds, which is where the server looks a grant up: one no shop sells for can still be granted.
+        private static IEnumerable<string> WalletCurrencies(IList<PlayerTemplateSchema> playerTemplates)
+        {
+            PlayerTemplateSchema wallet = (playerTemplates ?? new List<PlayerTemplateSchema>()).FirstOrDefault(IsTheWallet);
+            TypedSchema held = wallet?.Schema?.FirstOrDefault(f => f != null && f.FieldName == "game_currencies");
+            return (held?.SchemaAsList() ?? new List<TypedSchema>()).Where(f => !string.IsNullOrEmpty(f?.FieldName)).Select(f => f.FieldName);
+        }
+
+        private static bool IsTheWallet(PlayerTemplateSchema template)
+            => template != null && !string.IsNullOrEmpty(template.Id) && string.Equals(template.Tag, "currency", StringComparison.OrdinalIgnoreCase);
 
         // Turns an arbitrary string into a valid C# identifier: non-alphanumeric -> underscore, leading
         // underscore inserted when the string starts with a digit.
@@ -190,9 +191,10 @@ namespace Flock.Editor.Codegen
             sb.AppendLine("            => provider.GetPlayerInventoryAsync(page: page, limit: limit, cancellationToken: cancellationToken);");
             sb.AppendLine();
 
+            // Decided here, not with an #if in the generated file: the game's own scripts never see the package's defines.
+#if !FLOCK_NO_PLAYER && !FLOCK_NO_COMMANDS
             if (funds.Count > 0)
             {
-                sb.AppendLine("#if !FLOCK_NO_PLAYER");
                 if (!string.IsNullOrEmpty(currencyTemplateId))
                 {
                     sb.AppendLine($"        private const string CurrencyTemplateId = \"{CodeGenNamingHelpers.EscapeStringLiteral(currencyTemplateId)}\";");
@@ -215,8 +217,8 @@ namespace Flock.Editor.Codegen
                 sb.AppendLine("                default: throw new ArgumentOutOfRangeException(nameof(fund));");
                 sb.AppendLine("            }");
                 sb.AppendLine("        }");
-                sb.AppendLine("#endif");
             }
+#endif
 
             sb.AppendLine("    }");
             sb.AppendLine("}");

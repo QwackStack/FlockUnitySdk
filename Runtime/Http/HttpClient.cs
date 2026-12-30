@@ -123,10 +123,11 @@ namespace Flock.Http
             CancellationToken cancellationToken = default)
             => SendWithoutReadingAsync(new FlockHttpRequest { Method = "DELETE", Url = url, Headers = headers }, cancellationToken);
 
+        // No wait here needs a frame (off WebGL), so a caller that needs none either hears the answer in a game sent to the background.
         // A body that is there must still be JSON: a captive portal's page is not the server's answer.
         private static async Task SendWithoutReadingAsync(FlockHttpRequest request, CancellationToken cancellationToken)
         {
-            FlockHttpResponse response = await SendAndCheckStatusAsync(request, cancellationToken);
+            FlockHttpResponse response = await SendAndCheckStatusAsync(request, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
 
             if (string.IsNullOrWhiteSpace(response.Body))
                 return;
@@ -166,7 +167,7 @@ namespace Flock.Http
         // code, or from the kind of failure (FlockErrorHints.ForFailure).
         private static async Task<FlockHttpResponse> SendAndCheckStatusAsync(FlockHttpRequest request, CancellationToken cancellationToken)
         {
-            FlockHttpResponse response = await Adapter.SendAsync(request, cancellationToken);
+            FlockHttpResponse response = await Adapter.SendAsync(request, cancellationToken).ConfigureAwait(FlockWaiting.ResumeOnCallersThread);
 
             if (response.Result == FlockHttpResult.Timeout)
                 throw new FlockNetworkException("The server did not answer in time") { Hint = FlockErrorHints.NoAnswerInTime };

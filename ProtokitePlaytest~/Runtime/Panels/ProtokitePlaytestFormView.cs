@@ -240,9 +240,9 @@ namespace Protokite.Playtest
         {
             if (logos == null)
                 return null;
+            List<float> widths = new List<float>();
             VisualElement row = new VisualElement { name = LogoRowName };
             row.style.flexDirection = FlexDirection.Row;
-            row.style.flexWrap = Wrap.Wrap;
             row.style.justifyContent = Justify.Center;
             row.style.alignItems = Align.Center;
             row.style.flexShrink = 0;
@@ -255,11 +255,40 @@ namespace Protokite.Playtest
                 if (image == null)
                     continue;
                 VisualElement logo = Logo(LogoName(row.childCount), image, height);
-                logo.style.marginLeft = 11;
-                logo.style.marginRight = 11;
+                logo.style.marginLeft = LogoMargin;
+                logo.style.marginRight = LogoMargin;
                 row.Add(logo);
+                widths.Add(height * image.width / image.height);
             }
-            return row.childCount > 0 ? row : null;
+            if (row.childCount == 0)
+                return null;
+            // The row's width is known once it is laid out, and changes with the screen's.
+            row.RegisterCallback<GeometryChangedEvent>(_ =>
+            {
+                (float scale, float margin) = FitLogos(widths, row.contentRect.width);
+                for (int i = 0; i < widths.Count; i++)
+                {
+                    row[i].style.width = widths[i] * scale;
+                    row[i].style.height = height * scale;
+                    row[i].style.marginLeft = margin;
+                    row[i].style.marginRight = margin;
+                }
+            });
+            return row;
+        }
+
+        private const float LogoMargin = 11f;
+
+        /// <summary>How much smaller logos of these widths are drawn so all fit one row, and the margin each side of one: kept until the margins would take half the row.</summary>
+        internal static (float Scale, float Margin) FitLogos(IReadOnlyList<float> widths, float rowWidth)
+        {
+            float logos = 0f;
+            foreach (float width in widths)
+                logos += width;
+            if (!(rowWidth > 0f) || logos + 2f * LogoMargin * widths.Count <= rowWidth)
+                return (1f, LogoMargin);
+            float margin = Math.Min(LogoMargin, rowWidth / (4f * widths.Count));
+            return (Math.Min(1f, (rowWidth - 2f * margin * widths.Count) / logos), margin);
         }
 
         // One image at one height in its own shape, which a click passes through.

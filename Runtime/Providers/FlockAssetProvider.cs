@@ -22,7 +22,7 @@ namespace Flock.Providers
         private bool _allAssetsFetched;
         private bool _diskIndexLoaded;
         private Task<List<AssetSchema>> _allAssetsFetchTask;
-        private SemaphoreSlim _downloadSemaphore;
+        private FlockTurns _downloadTurns;
 
         public FlockAssetProvider(FlockClient client) : base(client)
         {
@@ -31,33 +31,35 @@ namespace Flock.Providers
                 client.InitConfig.AssetCacheMaxSizeMB);
             _cache.DeleteLeftOverFiles();
             int cap = client.InitConfig.AssetMaxConcurrentDownloads;
-            _downloadSemaphore = cap > 0 ? new SemaphoreSlim(cap, cap) : null;
+            _downloadTurns = cap > 0 ? new FlockTurns(cap) : null;
         }
 
         public string CacheDirectory => _cache.Directory;
 
-        public Task<List<AssetSchema>> GetAllAsync(CancellationToken cancellationToken = default)
+        public async Task<List<AssetSchema>> GetAllAsync(CancellationToken cancellationToken = default)
         {
             if (_allAssetsFetched)
-                return Task.FromResult(new List<AssetSchema>(_assetsById.Values));
+                return new List<AssetSchema>(_assetsById.Values);
             if (_allAssetsFetchTask != null)
-                return _allAssetsFetchTask;
+                return await WaitForSharedReadAsync(_allAssetsFetchTask, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // The offline branch returns before its first await, so its finally already nulled this field -
             // pinning a completed task here would serve that one result forever.
-            Task<List<AssetSchema>> fetch = FetchAllAssetsAsync(cancellationToken);
+            Task<List<AssetSchema>> fetch = FetchAllAssetsAsync(CancellationToken.None);
             _allAssetsFetchTask = fetch.IsCompleted ? null : fetch;
-            return fetch;
+            return await WaitForSharedReadAsync(fetch, cancellationToken);
         }
 
         private async Task<List<AssetSchema>> FetchAllAssetsAsync(CancellationToken cancellationToken)
         {
             try
             {
-                if (!IsServerReachable()
+                if (ASavedCopyAnswers(_askForTheListAgainAt)
                     && TryLoadDiskIndex())
                     return new List<AssetSchema>(_assetsById.Values);
 
+                int dropsWhenSent = ReadsDropped;
                 try
                 {
                     List<AssetSchema> assets = await ExecuteAsync(async () =>
@@ -69,7 +71,10 @@ namespace Flock.Providers
                         return response.Result;
                     }, "Fetch assets", cancellationToken);
 
+                    if (dropsWhenSent != ReadsDropped)
+                        return assets;
                     _assetsById.Clear();
+                    _fromDisk.Clear();
                     foreach (AssetSchema asset in assets)
                         IndexAsset(asset);
                     _allAssetsFetched = true;
@@ -77,10 +82,12 @@ namespace Flock.Providers
                     PersistIndex();
                     return new List<AssetSchema>(_assetsById.Values);
                 }
-                catch (FlockNetworkException e)
+                catch (FlockException e)
                 {
-                    if (!FlockNetworkException.IsPermanentStatus(e.StatusCode) && TryLoadDiskIndex())
+                    if (ASavedCopyMayStandIn(e) && TryLoadDiskIndex())
                     {
+                        if (dropsWhenSent == ReadsDropped)
+                            _askForTheListAgainAt = _askForRecordsAgainAt = AskAgainAt;
                         Client.Logger.LogWarning("Fetch assets: serving cached snapshot (network unavailable)");
                         return new List<AssetSchema>(_assetsById.Values);
                     }
@@ -96,26 +103,28 @@ namespace Flock.Providers
         public async Task<AssetSchema> GetByIdAsync(string assetId, CancellationToken cancellationToken = default)
         {
             RequireNotEmpty(assetId, "Asset ID");
-            if (_assetsById.TryGetValue(assetId, out AssetSchema indexed))
+            TryLoadDiskIndex();
+            // One known only from disk is asked for again once there is a connection.
+            bool known = _assetsById.TryGetValue(assetId, out AssetSchema indexed);
+            if (known && (!_fromDisk.Contains(assetId) || ASavedCopyAnswers(_askForRecordsAgainAt)))
                 return indexed;
 
-            if (!IsServerReachable()
-                && TryLoadDiskIndex()
-                && _assetsById.TryGetValue(assetId, out AssetSchema offline))
-                return offline;
-
+            int dropsWhenSent = ReadsDropped;
             try
             {
-                AssetSchema asset = await FetchRecordAsync(assetId, cancellationToken);
-                RememberRecord(asset);
+                AssetSchema asset = await FetchRecordAsync(assetId, cancellationToken, known ? 0 : (int?)null);
+                if (dropsWhenSent == ReadsDropped)
+                    RememberRecord(asset);
                 return asset;
             }
-            catch (FlockNetworkException e)
+            catch (FlockException e)
             {
-                if (!FlockNetworkException.IsPermanentStatus(e.StatusCode)
+                if (ASavedCopyMayStandIn(e)
                     && TryLoadDiskIndex()
                     && _assetsById.TryGetValue(assetId, out AssetSchema fallback))
                 {
+                    if (dropsWhenSent == ReadsDropped)
+                        _askForRecordsAgainAt = AskAgainAt;
                     Client.Logger.LogWarning($"Fetch asset {assetId}: serving cached snapshot (network unavailable)");
                     return fallback;
                 }
@@ -127,12 +136,9 @@ namespace Flock.Providers
         {
             RequireNotEmpty(name, "Asset Name");
             // No BE by-name endpoint; fetch all and filter client-side.
-            if (!_allAssetsFetched)
-                await GetAllAsync(cancellationToken);
-
-            foreach (AssetSchema asset in _assetsById.Values)
+            foreach (AssetSchema asset in await GetAllAsync(cancellationToken))
             {
-                if (asset.Name == name)
+                if (asset?.Name == name)
                     return asset;
             }
             throw new FlockException($"No asset named '{name}' in this game version")
@@ -180,7 +186,7 @@ namespace Flock.Providers
             if (string.IsNullOrEmpty(asset.S3DownloadUrl))
                 throw new FlockValidationException($"Asset '{asset.Name ?? asset.Id}' has no download address") { Hint = "Upload the asset's file in the Flock dashboard and publish it again." };
 
-            bool cacheEnabled = Client.InitConfig.EnableAssetCache;
+            bool cacheEnabled = UsesTheCache;
             if (cacheEnabled && _cache.MaxSizeBytes > 0
                 && asset.SizeBytes.HasValue && asset.SizeBytes.Value > _cache.MaxSizeBytes)
             {
@@ -193,6 +199,7 @@ namespace Flock.Providers
             bool cacheHit = cacheEnabled && _cache.TryGetCachedFileUrl(asset.Id, asset.UpdatedAt, out cachedUrl);
             string sourceUrl = cacheHit ? cachedUrl : asset.S3DownloadUrl;
 
+            int dropsWhenSent = ReadsDropped;
             return await Client.RetryHandler.ExecuteAsync(async () =>
             {
                 UnityWebRequest req = BuildRequest<T>(sourceUrl, asset);
@@ -200,7 +207,7 @@ namespace Flock.Providers
                 {
                     await SendAsync(req, $"Download asset '{asset.Name}'", Client.InitConfig.AssetDownloadTimeout, cancellationToken, progress);
 
-                    if (!cacheHit && cacheEnabled)
+                    if (!cacheHit && cacheEnabled && dropsWhenSent == ReadsDropped)
                     {
                         try
                         {
@@ -240,36 +247,36 @@ namespace Flock.Providers
 
         private async Task<T> ThrottledDownloadAsync<T>(AssetSchema asset, CancellationToken cancellationToken) where T : class
         {
-            if (_downloadSemaphore == null)
+            if (_downloadTurns == null)
                 return await DownloadAsync<T>(asset, null, cancellationToken);
 
-            await _downloadSemaphore.WaitAsync(cancellationToken);
+            await _downloadTurns.TakeAsync(cancellationToken);
             try
             {
                 return await DownloadAsync<T>(asset, null, cancellationToken);
             }
             finally
             {
-                _downloadSemaphore.Release();
+                _downloadTurns.Release();
             }
         }
 
         private async Task ThrottledDownloadToCacheAsync(AssetSchema asset, CancellationToken cancellationToken)
         {
-            if (_downloadSemaphore == null)
+            if (_downloadTurns == null)
             {
                 await DownloadToCacheAsync(asset, null, cancellationToken);
                 return;
             }
 
-            await _downloadSemaphore.WaitAsync(cancellationToken);
+            await _downloadTurns.TakeAsync(cancellationToken);
             try
             {
                 await DownloadToCacheAsync(asset, null, cancellationToken);
             }
             finally
             {
-                _downloadSemaphore.Release();
+                _downloadTurns.Release();
             }
         }
 
@@ -282,12 +289,14 @@ namespace Flock.Providers
             if (string.IsNullOrEmpty(stale.Id))
                 return null;
             Client.Logger.LogDebug($"Download link for asset '{stale.Name ?? stale.Id}' was refused; fetching a fresh one and trying once more");
+            int dropsWhenSent = ReadsDropped;
             try
             {
                 AssetSchema fresh = await FetchRecordAsync(stale.Id, cancellationToken);
                 if (fresh == null || string.IsNullOrEmpty(fresh.S3DownloadUrl))
                     return null;
-                RememberRecord(fresh);
+                if (dropsWhenSent == ReadsDropped)
+                    RememberRecord(fresh);
                 return fresh;
             }
             catch (FlockException ex)
@@ -298,7 +307,7 @@ namespace Flock.Providers
         }
 
         // Straight to the network: this is the by-id read and the fresh-link fetch alike, and a kept record would defeat the second.
-        private Task<AssetSchema> FetchRecordAsync(string assetId, CancellationToken cancellationToken)
+        private Task<AssetSchema> FetchRecordAsync(string assetId, CancellationToken cancellationToken, int? maxRetriesOverride = null)
         {
             return ExecuteAsync(async () =>
             {
@@ -307,7 +316,7 @@ namespace Flock.Providers
                     url, Client.GetBaseHeaders(), cancellationToken);
                 ValidateResponse(response);
                 return response.Result;
-            }, $"Fetch asset {assetId}", cancellationToken);
+            }, $"Fetch asset {assetId}", cancellationToken, maxRetriesOverride: maxRetriesOverride);
         }
 
         // Keeps a record fetched on its own, merged over the saved list first so a partial run never shrinks it.
@@ -330,6 +339,8 @@ namespace Flock.Providers
             }
 
             _assetsById.Clear();
+            _fromDisk.Clear();
+            _askForTheListAgainAt = _askForRecordsAgainAt = TimeSpan.Zero;
             _allAssetsFetched = false;
             _diskIndexLoaded = false;
             _allAssetsFetchTask = null;
@@ -341,7 +352,14 @@ namespace Flock.Providers
             if (asset == null || string.IsNullOrEmpty(asset.Id))
                 return;
             _assetsById[asset.Id] = asset;
+            _fromDisk.Remove(asset.Id);
         }
+
+        // The assets no server answer has brought since this launch started.
+        private readonly HashSet<string> _fromDisk = new HashSet<string>();
+        private TimeSpan _askForRecordsAgainAt;
+        // Its own: the records kept from by-id reads may be only some of the list.
+        private TimeSpan _askForTheListAgainAt;
 
         // Merges last-known disk entries under live ones so a partial run never clobbers a fuller index.
         private bool TryLoadDiskIndex()
@@ -355,8 +373,10 @@ namespace Flock.Providers
 
             foreach (AssetSchema asset in assets)
             {
-                if (asset != null && !string.IsNullOrEmpty(asset.Id) && !_assetsById.ContainsKey(asset.Id))
-                    _assetsById[asset.Id] = asset;
+                if (asset == null || string.IsNullOrEmpty(asset.Id) || _assetsById.ContainsKey(asset.Id))
+                    continue;
+                _assetsById[asset.Id] = asset;
+                _fromDisk.Add(asset.Id);
             }
             return _assetsById.Count > 0;
         }
@@ -366,11 +386,16 @@ namespace Flock.Providers
             WriteSnapshot(SnapshotCategory, IndexKey, new List<AssetSchema>(_assetsById.Values));
         }
 
+        // A browser refuses to read a saved file back through its address, so the asset cache is never used there.
+        internal bool RunsInABrowser = Application.platform == RuntimePlatform.WebGLPlayer;
+
+        private bool UsesTheCache => Client.InitConfig.EnableAssetCache && !RunsInABrowser;
+
         // Reports literal on-disk presence; does not consult EnableAssetCache.
         /// <summary>Whether this version of the asset is on disk. Asking does not count as a use, so it does not change what is evicted next.</summary>
         public bool IsCached(string assetId, DateTime updatedAt)
         {
-            if (string.IsNullOrEmpty(assetId)) return false;
+            if (string.IsNullOrEmpty(assetId) || RunsInABrowser) return false;
             return _cache.Contains(assetId, updatedAt);
         }
 
@@ -457,7 +482,7 @@ namespace Flock.Providers
             if (string.IsNullOrEmpty(asset.S3DownloadUrl))
                 throw new FlockValidationException($"Asset '{asset.Name ?? asset.Id}' has no download address") { Hint = "Upload the asset's file in the Flock dashboard and publish it again." };
 
-            bool cacheEnabled = Client.InitConfig.EnableAssetCache;
+            bool cacheEnabled = UsesTheCache;
             if (cacheEnabled && _cache.MaxSizeBytes > 0
                 && asset.SizeBytes.HasValue && asset.SizeBytes.Value > _cache.MaxSizeBytes)
             {
@@ -473,13 +498,14 @@ namespace Flock.Providers
                 return; // already on disk
             }
 
+            int dropsWhenSent = ReadsDropped;
             await Client.RetryHandler.ExecuteAsync<bool>(async () =>
             {
                 UnityWebRequest req = UnityWebRequest.Get(asset.S3DownloadUrl);
                 using (req)
                 {
                     await SendAsync(req, $"Preload asset '{asset.Name}'", Client.InitConfig.AssetDownloadTimeout, cancellationToken, progress);
-                    if (cacheEnabled)
+                    if (cacheEnabled && dropsWhenSent == ReadsDropped)
                     {
                         try
                         {
@@ -562,7 +588,8 @@ namespace Flock.Providers
             if (req.result != UnityWebRequest.Result.Success)
             {
                 // Asset files come from storage, not the Flock server, so its answers get storage's own fixes.
-                int? status = req.responseCode > 0 ? (int)req.responseCode : (int?)null;
+                // A lost connection is no answer, though Unity reports 500 for one in a browser and the status already received elsewhere.
+                int? status = req.responseCode > 0 && req.result != UnityWebRequest.Result.ConnectionError ? (int)req.responseCode : (int?)null;
                 string cause = status.HasValue
                     ? $"The storage that serves the asset refused the download ({req.error})"
                     : $"Could not reach the storage that serves the asset ({req.error})";

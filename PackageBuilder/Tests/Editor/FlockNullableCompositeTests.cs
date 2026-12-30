@@ -47,10 +47,30 @@ namespace Flock.Tests.Editor
             string source = body.ToString();
             Assert.AreEqual(4, emitted, source);
             StringAssert.DoesNotContain("Skipped", source);
-            StringAssert.Contains("public List<int> Scores { get; set; }", source);
+            StringAssert.Contains("public List<long> Scores { get; set; }", source);
             StringAssert.Contains("public Dictionary<string, string> Stats { get; set; }", source);
             StringAssert.Contains("public HeroPet Pet { get; set; }", source);
             Assert.IsTrue(nested.Any(c => c.Contains("public partial class HeroPet") && c.Contains("public string Name { get; set; }")), string.Join("\n", nested));
+        }
+
+        // UpdateAsync sends the whole record, so what the generated class cannot type is kept as it came, never sent back empty.
+        [Test]
+        public void AFieldNoTypeIsKnownFor_IsKeptAndSentBackAsItWas()
+        {
+            List<TypedSchema> schema = new List<TypedSchema>
+            {
+                new TypedSchema { Type = "vector3", FieldName = "home" },
+                new TypedSchema { Type = "object", FieldName = "extra" },
+                new TypedSchema { Type = "list", FieldName = "log" },
+                new TypedSchema { Type = "list", FieldName = "ids", Schema = new TypedSchema { Type = "guid", FieldName = "id" } },
+            };
+            StringBuilder body = new StringBuilder();
+            SchemaPropertyEmitter.EmitProperties(schema, "Hero", "{ get; set; }", body, new List<string>(), new HashSet<string>(), null, "test");
+            StringAssert.Contains("public JToken Home { get; set; }", body.ToString());
+            StringAssert.Contains("public List<JToken> Ids { get; set; }", body.ToString());
+
+            JObject stored = JObject.Parse("{\"home\":{\"x\":1,\"y\":[2,3]},\"extra\":{\"a\":1},\"log\":[1,\"b\"],\"ids\":[{\"p\":1},\"q\"]}");
+            Assert.AreEqual(stored.ToString(), schema.ToDataFieldList(stored).ToFlatObject().ToString());
         }
 
         [Test]

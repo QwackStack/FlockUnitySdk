@@ -140,6 +140,63 @@ namespace Flock.Tests.Editor
         }
 
         [UnityTest]
+        public IEnumerator ALostConnectionIsNotTheStoragesAnswer()
+        {
+            _storage.CutEveryAnswerShort = true;
+            Start(_storage.Url + "fresh");
+            Task<string> download = _h.Client.Asset.DownloadAsync<string>(new AssetSchema { Id = AssetId, S3DownloadUrl = _storage.Url + "fresh" });
+            yield return FlockTestWait.Until(() => download.IsCompleted, "Ended within 20 s", 20);
+
+            FlockNetworkException lost = download.Exception?.GetBaseException() as FlockNetworkException;
+            Assert.IsNotNull(lost, "The lost connection is reported: " + download.Exception);
+            Assert.IsNull(lost.StatusCode, "The answer never arrived whole");
+            StringAssert.Contains("Could not reach the storage", lost.Message);
+            Assert.AreEqual(FlockErrorHints.ForStorageDownload(null), lost.Hint);
+        }
+
+        [UnityTest]
+        public IEnumerator InABrowser_ADownloadIsNotSaved()
+        {
+            Start(_storage.Url + "fresh");
+            AssetSchema asset = new AssetSchema { Id = AssetId, UpdatedAt = new DateTime(2026, 9, 2, 0, 0, 0, DateTimeKind.Utc), S3DownloadUrl = _storage.Url + "fresh" };
+            _h.Client.Asset.RunsInABrowser = true;
+            Task<string> download = _h.Client.Asset.DownloadAsync<string>(asset);
+            yield return FlockTestWait.Until(() => download.IsCompleted, "Ended within 20 s", 20);
+            Assert.AreEqual("the asset", download.Result);
+            _h.Client.Asset.RunsInABrowser = false;
+            Assert.IsFalse(_h.Client.Asset.IsCached(asset), "Nothing was written");
+        }
+
+        [UnityTest]
+        public IEnumerator ADownloadOnItsWayWhenTheCacheIsCleared_IsNotSaved([Values] bool preload)
+        {
+            Start(_storage.Url + "fresh");
+            AssetSchema asset = new AssetSchema { Id = AssetId, UpdatedAt = new DateTime(2026, 9, 2, 0, 0, 0, DateTimeKind.Utc), S3DownloadUrl = _storage.Url + "fresh" };
+            Task download = preload ? _h.Client.Asset.PreloadAsync(asset) : _h.Client.Asset.DownloadAsync<string>(asset);
+            Assert.IsFalse(download.IsCompleted, "Precondition: still on its way");
+            _h.Client.Asset.ClearCache();
+            yield return FlockTestWait.Until(() => download.IsCompleted, "Ended within 20 s", 20);
+            Assert.IsFalse(download.IsFaulted, "Its caller still gets it: " + download.Exception);
+            Assert.IsFalse(_h.Client.Asset.IsCached(asset));
+        }
+
+        [UnityTest]
+        public IEnumerator AFreshRecordOnItsWayWhenTheCacheIsCleared_IsNotKept()
+        {
+            Start(_storage.Url + "fresh");
+            AssetSchema stale = ListedRecord();
+            _h.Transport.GateNext(FlockEndpoints.AssetById(AssetId));
+            Task<string> download = _h.Client.Asset.DownloadAsync<string>(stale);
+            yield return FlockTestWait.Until(() => RecordReads == 1, "The fresh record was asked for", 20);
+            _h.Client.Asset.ClearCache();
+            _h.Transport.ReleaseGate();
+            yield return FlockTestWait.Until(() => download.IsCompleted, "Ended within 20 s", 20);
+            Assert.AreEqual("the asset", download.Result);
+            _h.Run(() => _h.Client.Asset.GetByIdAsync(AssetId));
+            Assert.AreEqual(2, RecordReads, "Asked for again");
+        }
+
+        [UnityTest]
         public IEnumerator APreloadFetchesAnExpiredLinkAgain()
         {
             Start(_storage.Url + "fresh");

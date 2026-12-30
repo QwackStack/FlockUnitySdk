@@ -226,8 +226,7 @@ namespace Protokite.Playtest
 
         /// <summary>Shows this view in place of the one before, with the view itself focused and no button in it.</summary>
         // A focused button would be pressed by a game's own Submit key (Space, in Unity's default input), so a player jumping at the
-        // game would answer unread. With nothing focused, keys reach no element at all, so the view holds focus: a keyboard or pad
-        // player's first move goes to the view's first button.
+        // game would answer unread. With nothing focused, keys reach no element at all, so the view holds focus until a key selects a button.
         internal void Show(VisualElement view)
         {
             RemoveOnTop();
@@ -352,8 +351,44 @@ namespace Protokite.Playtest
             };
         }
 
-        /// <summary>A refused press leaves nothing focused: the press already focused its button, which the game's Submit key would then press.</summary>
-        internal static void RefusePress(EventBase press) => (press.target as Focusable)?.Blur();
+        /// <summary>A refused press gives focus back to the view: the press already focused its button, which the game's Submit key would then press.</summary>
+        internal static void RefusePress(EventBase press)
+        {
+            VisualElement pressed = press.target as VisualElement;
+            Button button = pressed as Button ?? pressed?.GetFirstAncestorOfType<Button>();
+            button?.Blur();
+            button?.parent?.Focus();
+        }
+
+        /// <summary>Makes <paramref name="first"/> what a key selects while the view has nothing selected: an arrow key, a controller's direction or Tab.</summary>
+        internal static void SelectFirst(VisualElement view, Button first)
+        {
+            // Tab goes by these numbers, lowest first, then to everything without one.
+            view.tabIndex = 1;
+            first.tabIndex = 2;
+            view.RegisterCallback<NavigationMoveEvent>(move =>
+            {
+                bool isADirection = move.direction == NavigationMoveEvent.Direction.Left || move.direction == NavigationMoveEvent.Direction.Right
+                    || move.direction == NavigationMoveEvent.Direction.Up || move.direction == NavigationMoveEvent.Direction.Down;
+                if (!isADirection)
+                    return;
+                if (move.target != view)
+                {
+                    // Unity would select the view itself, which surrounds every button, before the button beside this one.
+                    view.focusable = false;
+                    view.schedule.Execute(() => view.focusable = true);
+                    return;
+                }
+                first.Focus();
+                // Or Unity moves on from the button just selected.
+                move.StopPropagation();
+#if UNITY_2023_2_OR_NEWER
+                view.focusController.IgnoreEvent(move);
+#else
+                move.PreventDefault();
+#endif
+            });
+        }
 
         /// <summary>A question's heading and introduction, an optional link under it, its answers, and an optional footnote, as one view.</summary>
         internal static VisualElement QuestionView(string name, string heading, string introduction, IEnumerable<Button> answers, string footnote, Button link = null)

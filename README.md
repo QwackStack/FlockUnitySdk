@@ -35,9 +35,9 @@ The Flock Unity SDK provides access to Flock's game backend services from Unity 
 - Leaderboards — standings, the player's own rank, and an around-me slice, by board name
 - Game commands (server-side operations: update player data, add funds)
 - Player ban lookup
-- Notification inbox (list, unread count, mark read), server-side scheduling of dashboard-authored templates, and push device-token registration
+- Notification inbox (list, unread count, mark read), what a player wants by push and email, server-side scheduling of dashboard-authored templates, and push device-token registration
 - Asset listing and lookup by ID or name
-- Multiplayer — parties, matchmaking and sessions, with players connected over Netcode for GameObjects 1.x, 2.x or 3.x, directly or through Flock's relay, and a new host taking over when the host leaves
+- Multiplayer — parties, matchmaking and sessions, public ones players can browse or quick join included, with players connected over Netcode for GameObjects 1.x, 2.x or 3.x, directly or through Flock's relay, and a new host taking over when the host leaves
 - Analytics (gameplay events, session tracking, transactions, diagnostics — no-op safe when disabled)
 - Automatic retry with exponential backoff
 - Offline-safe init (no network at startup) — plus disk-cached static content that keeps serving without network after one online session
@@ -408,27 +408,20 @@ See the [Error handling guide](Docs~/errors.md) for the exception types, the sta
 
 ## Offline caching
 
-Reads are saved to disk and served when the server is unreachable, after at least one online session — the server is
+Reads are saved to disk and served when the server is unreachable or its answer cannot be read, after at least one online session — the server is
 always tried first, with no expiry times. Switch it with **Enable Offline Cache** (**Flock > Settings**, **Advanced
-Settings** tab, **Offline Cache** card; on by default, and on every platform until you untick it: untick it for a WebGL
-build — see [Platform notes](#platform-notes)); **Offline
-Cache Directory** sets where it is kept (empty means `Application.persistentDataPath/Flock/snapshots`). Each service has
-`ClearCache()`; bans, inventory, and purchases are never cached. See [ARCHITECTURE.md](ARCHITECTURE.md) for what
+Settings** tab, **Offline Cache** card; on by default); **Offline Cache Directory** sets where it is kept (empty means `Application.persistentDataPath/Flock/snapshots`). Each service has
+`ClearCache()`; player data is kept in memory only, so a game started offline cannot read it, and bans, inventory, and purchases are never cached. See [ARCHITECTURE.md](ARCHITECTURE.md) for what
 refreshes when.
 
 ## Platform notes
 
 - **WebGL**: SDK HTTP automatically switches to `UnityWebRequest` on WebGL builds
   (`System.Net.Http.HttpClient` has no WebGL transport), so auth, read APIs, and
-  analytics work online with no caller changes. The asset cache and the offline
-  cache, however, are kept under `Application.persistentDataPath`, which on
-  WebGL is stored in the browser and does not support synchronous file writes
-  (`File.WriteAllBytes` will fail). For a WebGL build, untick **Enable Asset Cache** and **Enable Offline Cache** in
-  **Flock > Settings**, **Advanced Settings** tab. A game that starts the SDK itself (see
-  [Code-Based Configuration](#code-based-configuration)) can instead set `EnableAssetCache = false` and
-  `EnableOfflineCache = false` on the `FlockInitConfig` before `Create`. Everything else works online, just without the
-  disk caches.
-  The SDK's own saved files (queued analytics, session records, the device id) are copied to the browser's storage after each change, so
+  analytics work with no caller changes. Leave **Enable Offline Cache** on: saved reads are kept in the browser's storage and
+  answer while the browser is offline. The asset cache is never used in a browser, whatever **Enable Asset Cache** says: each asset
+  is downloaded when asked for, and should not be counted on between visits.
+  The SDK's own saved files (saved reads, queued analytics, session records, the device id) are copied to the browser's storage after each change, so
   they survive a reload; two tabs of one game share that storage, and the last to save wins (so two tabs opened on a fresh
   install can each make a device id, and the one saved last is kept). A game that sets
   `autoSyncPersistentDataPath` in its WebGL template keeps Unity's own copying.

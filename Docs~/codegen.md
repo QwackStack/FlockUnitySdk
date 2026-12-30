@@ -23,10 +23,14 @@ guides (`GetPlayerProgressAsync`, `FlockShopItemId`, ...), uses a stand-in dashb
 a game config `Gameplay`, a shop `MainShop`, currencies `Gold` and `Gems`, achievements `FirstWin` and `TenWins`. Your
 game's names come from your own dashboard.
 
-Codegen deletes only what it wrote: each sync replaces the generated `.g.cs` files in the `Player/`, `Commands/`,
-`Configs/`, `Shops/` and `Achievements/` subfolders, and **Delete Generated Code** removes every generated file under the
-output folder and the folders that leaves empty. Files of your own there are kept, but don't edit the generated ones: the
-next sync replaces them.
+Codegen changes only what it wrote: each sync writes the generated `.g.cs` files that changed and removes the ones no longer
+made, and **Delete Generated Code** removes every generated file under the output folder and the folders that leaves empty.
+After you change **Generated Code Path**, the next sync also removes what it wrote in the old folder. Files of your own there
+are kept, but don't edit the generated ones: the next sync replaces them. When one of your files has the name of a generated
+one, or the Game Version has no templates, configs or shops, the sync stops and says why, and nothing is changed.
+
+A whole number becomes a `long`, a decimal a `double`, and a field of a type codegen does not know a `JToken` (its raw JSON),
+with a warning.
 
 **For designers:** each sync also writes `FlockContentCatalog.asset` into the output folder — a read-only ScriptableObject you can select in the Project view (or with **Open Catalog**) to browse every shop (items, prices, currency), game config (fields and current values), and player template (fields) in the Inspector, no code or dashboard login needed. It's regenerated on every sync, so it always mirrors the backend. (Editor-only; it's never referenced at runtime and is stripped from player builds. Syncs from the command line skip it.)
 
@@ -65,7 +69,7 @@ public static class ProgressSave
 ```
 
 The first read fetches all of the player's records and keeps them in memory, so later `Get...Async` calls (any template)
-answer from memory. Call `FlockClient.Instance.Player.ClearCache()` after a change made somewhere else, or when another
+answer from memory; a record not found there is asked for again while online. Call `FlockClient.Instance.Player.ClearCache()` after a change made somewhere else, or when another
 player signs in.
 
 `UpdateAsync` checks `PlayerDataId` (set by the matching `Get...Async`), turns the object back into the record's fields
@@ -106,7 +110,7 @@ patches and its overrides. A config with a tag also has `SourceTag`.
 
 Shops are generated into `Flock.Generated.Shops`: a `Get<Shop>ShopAsync()` method per shop (`GetMainShopShopAsync` for a
 shop named `MainShop`), a `FlockShopItemId` enum of every item, wallet or real money, and a `FlockFundId` enum of every
-shop currency, with methods that take them.
+currency your shops sell for or your wallet template holds, with methods that take them.
 
 ```csharp
 using System.Threading.Tasks;
@@ -145,7 +149,7 @@ public static class TypedShop
 }
 ```
 
-- `FlockFundId` has one member per currency code your shops' items are priced in, kept as written: letter case is not
+- `FlockFundId` has one member per currency code your shops' items are priced in or your wallet template holds, kept as written: letter case is not
   changed, any character other than a letter or digit becomes `_`, and a code that starts with a digit gets a leading
   `_` (`GOLD` gives `FlockFundId.GOLD`, `gold-coins` gives `FlockFundId.gold_coins`). `FlockFundId.Gold` above stands for
   a currency whose code is `Gold`. The generated `AddGameFundsAsync(FlockFundId, amount)` finds the player's **wallet**, the record of the
@@ -187,9 +191,7 @@ adding achievements.
 
 ## Keeping the generated code current
 
-The generated player, shop and achievement methods are left out with `#if !FLOCK_NO_PLAYER`; if you strip the player
-provider from an SDK build, add `FLOCK_NO_PLAYER` to your project's scripting defines too, so the generated code and the
-SDK agree.
+In an SDK package built without some providers, a sync leaves out the generated methods that would call them.
 
 Method names come from the template, config and shop names in the dashboard (PascalCase), and property names from each
 field's name, also PascalCased.
@@ -198,7 +200,7 @@ Sync again whenever:
 - You change the fields of a template or config in the dashboard
 - You add or remove templates, configs, shops, items or achievements
 - You change **Game Version** in **Flock > Settings** (the editor warns, and with **Fail build if Game Version
-  unresolved** on, a build stops, while the generated code was made for another Game Version)
+  unresolved** on, a build stops, while the version's ID or the generated code is still another Game Version's)
 
 Type mapping and syncing from the command line (`FlockCodegenCli` Sync/Verify, finding drift) are described in
 [ARCHITECTURE.md](../ARCHITECTURE.md).

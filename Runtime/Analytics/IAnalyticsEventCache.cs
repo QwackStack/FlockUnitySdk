@@ -30,6 +30,9 @@ namespace Flock.Analytics
 
         void Remove(string handle);
 
+        // How many entries were saved before the stamp (FlockEventCacheNames.NextStamp), and when the oldest of them was.
+        int CountSavedBefore(long stamp, out DateTime? oldestUtc);
+
         // Walks every cached entry; for each one where `shouldRewrite` returns true,
         // applies `mutate` and atomically rewrites the file.
         // Used for retag-after-auth flows where user ID was defaulted due to auth failure.
@@ -45,6 +48,10 @@ namespace Flock.Analytics
             Func<IReadOnlyList<T>, CancellationToken, Task> sender,
             CancellationToken cancellationToken,
             bool waitForARunningFlush);
+
+        // The server took these, the entries a sender was given: they leave the disk at once, on whichever thread heard it.
+        // Waiting for the sender to finish would wait for a frame, and a game ended in the background never runs one.
+        void Delivered(IReadOnlyList<T> entries);
 
         void Clear();
     }

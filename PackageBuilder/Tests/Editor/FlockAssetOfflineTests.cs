@@ -5,8 +5,10 @@ using Flock;
 using Flock.Exceptions;
 using Flock.Http;
 using Flock.Models;
+using Flock.Providers;
 using Flock.Tests.Support;
 using NUnit.Framework;
+using UnityEngine.TestTools;
 
 namespace Flock.Tests.Editor
 {
@@ -122,6 +124,92 @@ namespace Flock.Tests.Editor
             }
         }
 
+        [Test]
+        public void GetById_TheServerGivesNoAnswer_TheSavedRecordStandsInForAWhile()
+        {
+            string sharedDir = FetchOnlineThenShutdown("a1", "a2");
+            try
+            {
+                FlockFakeTransport t2 = new FlockFakeTransport().Default(request => FlockFakeTransport.Offline());
+                using (FlockTestClient h2 = FlockTestClient.Create(t2, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h2.SetReachable(true);
+                    Assert.AreEqual("a1", h2.Run(() => h2.Client.Asset.GetByIdAsync("a1")).Id);
+                    Assert.AreEqual("a1", h2.Run(() => h2.Client.Asset.GetByIdAsync("a1")).Id);
+                    Assert.AreEqual("a2", h2.Run(() => h2.Client.Asset.GetByIdAsync("a2")).Id);
+                    Assert.AreEqual(1, t2.Requests.Count, "Asked once, not at every read.");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
+            }
+        }
+
+        [Test]
+        public void GetByName_TheServerGivesNoAnswer_TheSavedListStandsInForAWhile()
+        {
+            string sharedDir = FetchOnlineThenShutdown("a1", "a2");
+            try
+            {
+                FlockFakeTransport t2 = new FlockFakeTransport().Default(request => FlockFakeTransport.Offline());
+                using (FlockTestClient h2 = FlockTestClient.Create(t2, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h2.SetReachable(true);
+                    Assert.AreEqual(2, h2.Run(() => h2.Client.Asset.GetAllAsync()).Count);
+                    Assert.AreEqual(2, h2.Run(() => h2.Client.Asset.GetAllAsync()).Count);
+                    Assert.AreEqual("a1", h2.Run(() => h2.Client.Asset.GetByIdAsync("a1")).Id);
+                    Assert.AreEqual(1, t2.Requests.Count, "Asked once, not at every read.");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
+            }
+        }
+
+        [UnityTest]
+        public System.Collections.IEnumerator GetByName_WhenTheCacheIsClearedMeanwhile_StillFindsTheAsset()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().On(FlockEndpoints.Asset, FlockFakeTransport.Ok("{\"result\":[{\"id\":\"a1\",\"name\":\"sword\"}]}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                transport.GateNext(FlockEndpoints.Asset);
+                System.Threading.Tasks.Task<AssetSchema> reading = h.Client.Asset.GetByNameAsync("sword");
+                h.Client.Asset.ClearCache();
+                transport.ReleaseGate();
+                yield return FlockTestWait.Until(() => reading.IsCompleted, "The read ends");
+                Assert.AreEqual("a1", reading.Result.Id);
+            }
+        }
+
+        [Test]
+        public void GetById_OfflineThenReconnect_AsksTheServerOnce()
+        {
+            string sharedDir = FetchOnlineThenShutdown("a1", "a2");
+            try
+            {
+                FlockFakeTransport t2 = new FlockFakeTransport().On(FlockEndpoints.AssetById("a1"), FlockFakeTransport.Ok("{\"result\":{\"id\":\"a1\",\"name\":\"new\"}}"));
+                using (FlockTestClient h2 = FlockTestClient.Create(t2, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h2.SetReachable(false);
+                    Assert.IsNull(h2.Run(() => h2.Client.Asset.GetByIdAsync("a1")).Name, "Precondition: the saved record");
+                    h2.SetReachable(true);
+                    Assert.AreEqual("new", h2.Run(() => h2.Client.Asset.GetByIdAsync("a1")).Name);
+                    Assert.AreEqual("new", h2.Run(() => h2.Client.Asset.GetByIdAsync("a1")).Name);
+                    Assert.AreEqual(1, t2.CountTo(FlockEndpoints.AssetById("a1")), "The server's answer is kept.");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
+            }
+        }
+
         // ---- A by-id read with the network down is served from the disk index, read from the client's own reachability ----
         [Test]
         public void GetById_Offline_ServedFromTheDiskIndexWithoutTheCatalog()
@@ -157,6 +245,21 @@ namespace Flock.Tests.Editor
                 transport.GoOffline(); // transport-level failure, no disk index yet
 
                 Assert.Catch<FlockNetworkException>(() => h.Run(() => h.Client.Asset.GetAllAsync()));
+            }
+        }
+
+        [Test]
+        public void InABrowser_TheAssetCacheIsNeverUsed()
+        {
+            using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport()))
+            {
+                DateTime updatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                AssetSchema asset = new AssetSchema { Id = "a", UpdatedAt = updatedAt };
+                new FlockAssetCache(h.Client.InitConfig.AssetCacheDirectory, 0).Write("a", updatedAt, new byte[] { 1 });
+                Assert.IsTrue(h.Client.Asset.IsCached(asset), "Control: on disk, and used on every other platform.");
+                h.Client.Asset.RunsInABrowser = true;
+                Assert.IsFalse(h.Client.Asset.IsCached(asset));
+                Assert.AreEqual(1, h.Client.Asset.GetUncached(new[] { asset }).Count);
             }
         }
     }

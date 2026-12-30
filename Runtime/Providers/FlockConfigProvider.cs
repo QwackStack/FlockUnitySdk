@@ -36,8 +36,6 @@ namespace Flock.Providers
         // When a config's player read, which got no answer, may be sent again; until then the saved copy, else the game's read, answers at once.
         private readonly Dictionary<string, DateTime> _playerReadsPausedUntil = new Dictionary<string, DateTime>();
         private int _playerConfigsSignIn;
-        // Counts ClearCache calls, so a player's read on its way when one ran keeps nothing.
-        private int _clears;
         // The sign-in last warned that the server got no Game Version, so the warning comes once a sign-in.
         private int _warnedOfNoGameVersionSignIn = -1;
 
@@ -72,40 +70,40 @@ namespace Flock.Providers
             _playerConfigsById.Clear();
             _savedPlayerConfigsById.Clear();
             _playerReadsPausedUntil.Clear();
-            _clears++;
             DeleteSnapshotCategory(SnapshotCategory);
         }
 
-        internal Task<List<GamePatchSchema>> GetAllAsync(CancellationToken cancellationToken = default)
+        internal async Task<List<GamePatchSchema>> GetAllAsync(CancellationToken cancellationToken = default)
         {
             if (_allPatchesFetched)
-                return Task.FromResult(new List<GamePatchSchema>(_patchesById.Values));
+                return new List<GamePatchSchema>(_patchesById.Values);
             if (_allPatchesFetchTask != null)
-                return _allPatchesFetchTask;
+                return await WaitForSharedReadAsync(_allPatchesFetchTask, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Never pin a task that already finished — see the same guard in FlockAssetProvider.GetAllAsync.
-            Task<List<GamePatchSchema>> fetch = FetchAllPatchesAsync(cancellationToken);
+            Task<List<GamePatchSchema>> fetch = FetchAllPatchesAsync(CancellationToken.None);
             _allPatchesFetchTask = fetch.IsCompleted ? null : fetch;
-            return fetch;
+            return await WaitForSharedReadAsync(fetch, cancellationToken);
         }
 
         private async Task<List<GamePatchSchema>> FetchAllPatchesAsync(CancellationToken cancellationToken)
         {
             try
             {
-                List<GamePatchSchema> patches = await FetchWithSnapshotAsync(
+                return await FetchToKeepAsync(
                     SnapshotCategory, "game_patch_all", async () =>
                     {
                         GenericResponse<List<GamePatchSchema>> response = await FlockHttpClient.GetAsync<GenericResponse<List<GamePatchSchema>>>(
                             $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GamePatch}", Client.GetBaseHeaders(), cancellationToken);
                         ValidateResponse(response);
                         return response.Result;
-                    }, "Fetch game configs", cancellationToken);
-
-                foreach (GamePatchSchema p in patches)
-                    IndexPatch(p);
-                _allPatchesFetched = true;
-                return patches;
+                    }, "Fetch game configs", patches =>
+                    {
+                        foreach (GamePatchSchema p in patches)
+                            IndexPatch(p);
+                        _allPatchesFetched = true;
+                    }, cancellationToken);
             }
             finally
             {
@@ -124,16 +122,13 @@ namespace Flock.Providers
             RequireNotEmpty(configId, "Config ID");
             if (_patchesById.TryGetValue(configId, out GamePatchSchema cached)) return cached;
 
-            GamePatchSchema patch = await FetchWithSnapshotAsync(SnapshotCategory, $"game_patch_{configId}", async () =>
+            return await FetchToKeepAsync(SnapshotCategory, $"game_patch_{configId}", async () =>
                 {
                     GenericResponse<GamePatchSchema> response = await FlockHttpClient.GetAsync<GenericResponse<GamePatchSchema>>(
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GamePatchById(configId)}", Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, $"Fetch config {configId}", cancellationToken);
-
-            IndexPatch(patch);
-            return patch;
+                }, $"Fetch config {configId}", IndexPatch, cancellationToken, patch => patch.Id == configId);
         }
 
         internal async Task<T> GetByIdAsync<T>(string configId, CancellationToken cancellationToken = default)
@@ -147,23 +142,23 @@ namespace Flock.Providers
             RequireNotEmpty(schemaId, "Schema ID");
             if (_patchIdsBySchema.TryGetValue(schemaId, out List<string> cachedIds)) return ResolvePatches(cachedIds);
 
-            List<GamePatchSchema> patches = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"game_patch_schema_{schemaId}", async () =>
                 {
                     string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GamePatchByConfig(schemaId)}";
                     GenericResponse<List<GamePatchSchema>> response = await FlockHttpClient.GetAsync<GenericResponse<List<GamePatchSchema>>>(url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, $"Fetch configs for schema {schemaId}", cancellationToken);
-
-            List<string> ids = new List<string>(patches.Count);
-            foreach (GamePatchSchema p in patches)
-            {
-                IndexPatch(p);
-                if (!string.IsNullOrEmpty(p.Id)) ids.Add(p.Id);
-            }
-            _patchIdsBySchema[schemaId] = ids;
-            return patches;
+                }, $"Fetch configs for schema {schemaId}", patches =>
+                {
+                    List<string> ids = new List<string>(patches.Count);
+                    foreach (GamePatchSchema p in patches)
+                    {
+                        IndexPatch(p);
+                        if (!string.IsNullOrEmpty(p?.Id)) ids.Add(p.Id);
+                    }
+                    _patchIdsBySchema[schemaId] = ids;
+                }, cancellationToken);
         }
 
         internal async Task<List<T>> GetBySchemaAsync<T>(string schemaId, CancellationToken cancellationToken = default)
@@ -195,19 +190,15 @@ namespace Flock.Providers
             RequireNotEmpty(configId, "Config ID");
             if (_gameConfigsById.TryGetValue(configId, out GameConfigSchema cached)) return cached;
 
-            GameConfigSchema config = await FetchWithSnapshotAsync(
+            // Kept by the requested id (not config.Id) so a hit is guaranteed on the next call with this same configId.
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"game_config_{configId}", async () =>
                 {
                     GenericResponse<GameConfigSchema> response = await FlockHttpClient.GetAsync<GenericResponse<GameConfigSchema>>(
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfigById(configId)}", Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, $"Fetch config {configId}", cancellationToken);
-
-            // Keyed by the requested id (not config.Id) so a hit is guaranteed on the next call with this same configId.
-            if (config != null)
-                _gameConfigsById[configId] = config;
-            return config;
+                }, $"Fetch config {configId}", config => _gameConfigsById[configId] = config, cancellationToken, config => config.Id == configId);
         }
 
         // The config as the signed-in player reads it, held for that sign-in and on disk for that player; null with nobody signed in
@@ -229,7 +220,7 @@ namespace Flock.Providers
                 if (!IsServerReachable() || (_playerReadsPausedUntil.TryGetValue(configId, out DateTime pausedUntil) && DateTime.UtcNow < pausedUntil))
                     return saved;
 
-                int clears = _clears;
+                int clears = ReadsDropped;
                 GameConfigSchema answer;
                 try
                 {
@@ -244,9 +235,9 @@ namespace Flock.Providers
                 {
                     continue;
                 }
-                catch (FlockException failed) when (failed is FlockNetworkException && !FlockNetworkException.IsPermanentStatus(failed.StatusCode))
+                catch (FlockException failed) when (ASavedCopyMayStandIn(failed))
                 {
-                    if (clears == _clears)
+                    if (clears == ReadsDropped)
                         _playerReadsPausedUntil[configId] = DateTime.UtcNow + PlayerReadPauseAfterNoAnswer;
                     Client.Logger.LogDebug($"Config {configId}: the player's read got no answer, so {(saved != null ? "the player's saved copy" : "the game's read")} answers for now ({failed.StatusCode?.ToString() ?? "no answer"})");
                     return saved;
@@ -254,7 +245,7 @@ namespace Flock.Providers
                 // A refusal, or a failure that will not change during this sign-in: the game's read answers for the rest of it.
                 catch (FlockException refused)
                 {
-                    if (clears == _clears)
+                    if (clears == ReadsDropped)
                         LeaveToTheGamesRead(signIn.Value, configId, key, IsNotForThePlayersRead(refused));
                     if (refused.ErrorCode == FlockErrorCode.GameConfigPlayerNoGameVersion && _warnedOfNoGameVersionSignIn != signIn.Value)
                     {
@@ -271,7 +262,7 @@ namespace Flock.Providers
                     continue;
                 // Another config's values (a rename during the launch, another version's config of that name) are not this one's.
                 bool forThisConfig = answer != null && answer.Id == configId;
-                if (clears == _clears)
+                if (clears == ReadsDropped)
                 {
                     if (forThisConfig)
                     {
@@ -364,6 +355,18 @@ namespace Flock.Providers
             _gameConfigsById[config.Id] = config;
         }
 
+        // Keeps the configs and answers their ids, in order.
+        private List<string> IndexConfigs(List<GameConfigSchema> configs)
+        {
+            List<string> ids = new List<string>(configs.Count);
+            foreach (GameConfigSchema c in configs)
+            {
+                IndexConfig(c);
+                if (!string.IsNullOrEmpty(c?.Id)) ids.Add(c.Id);
+            }
+            return ids;
+        }
+
         private List<GameConfigSchema> ResolveConfigs(List<string> ids)
         {
             List<GameConfigSchema> result = new List<GameConfigSchema>(ids.Count);
@@ -377,7 +380,7 @@ namespace Flock.Providers
         {
             if (_configIdsByTag.TryGetValue(tag, out List<string> cachedIds)) return ResolveConfigs(cachedIds);
 
-            List<GameConfigSchema> configs = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"game_config_tag_{tag}", async () =>
                 {
                     string url = tag != SchemaTag.empty ? $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfig}?tag={tag}" : $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfig}";
@@ -385,16 +388,7 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, "Fetch game configs", cancellationToken);
-
-            List<string> ids = new List<string>(configs.Count);
-            foreach (GameConfigSchema c in configs)
-            {
-                IndexConfig(c);
-                if (!string.IsNullOrEmpty(c.Id)) ids.Add(c.Id);
-            }
-            _configIdsByTag[tag] = ids;
-            return configs;
+                }, "Fetch game configs", configs => _configIdsByTag[tag] = IndexConfigs(configs), cancellationToken);
         }
 
         internal async Task<List<T>> GetGameConfigsAsync<T>(SchemaTag tag, CancellationToken cancellationToken = default)
@@ -407,7 +401,7 @@ namespace Flock.Providers
         {
             if (_configIdsByVersionTag.TryGetValue(tag, out List<string> cachedIds)) return ResolveConfigs(cachedIds);
 
-            List<GameConfigSchema> configs = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"game_config_version_tag_{tag}", async () =>
                 {
                     string url = tag != SchemaTag.empty ? $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfigVersion}?tag={tag}" : $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfigVersion}";
@@ -415,16 +409,7 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, "Fetch game configs by version", cancellationToken);
-
-            List<string> ids = new List<string>(configs.Count);
-            foreach (GameConfigSchema c in configs)
-            {
-                IndexConfig(c);
-                if (!string.IsNullOrEmpty(c.Id)) ids.Add(c.Id);
-            }
-            _configIdsByVersionTag[tag] = ids;
-            return configs;
+                }, "Fetch game configs by version", configs => _configIdsByVersionTag[tag] = IndexConfigs(configs), cancellationToken);
         }
 
         internal async Task<List<T>> GetGameConfigsByVersionAsync<T>(SchemaTag tag, CancellationToken cancellationToken = default)
@@ -439,7 +424,7 @@ namespace Flock.Providers
             if (_configIdByName.TryGetValue(name, out string cachedId) && _gameConfigsById.TryGetValue(cachedId, out GameConfigSchema cached))
                 return cached;
 
-            GameConfigSchema config = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory, $"game_config_name_{name}", async () =>
                 {
                     string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfigByName(name)}";
@@ -447,12 +432,12 @@ namespace Flock.Providers
                         url, Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
                     return response.Result;
-                }, $"Fetch game config by name {name}", cancellationToken);
-
-            IndexConfig(config);
-            if (config != null && !string.IsNullOrEmpty(config.Id))
-                _configIdByName[name] = config.Id;
-            return config;
+                }, $"Fetch game config by name {name}", config =>
+                {
+                    IndexConfig(config);
+                    if (!string.IsNullOrEmpty(config.Id))
+                        _configIdByName[name] = config.Id;
+                }, cancellationToken);
         }
 
         // A player's features are kept in memory for the run (_playerFeaturesByPlayer): the first read of a player fetches,
@@ -464,6 +449,7 @@ namespace Flock.Providers
             if (_playerFeaturesByPlayer.TryGetValue(playerId, out GameConfigSchema cachedFeatures))
                 return cachedFeatures;
 
+            int dropsWhenSent = ReadsDropped;
             GameConfigSchema features = await ExecuteAsync(async () =>
             {
                 string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.GameConfigPlayerFeatures(playerId)}";
@@ -473,7 +459,8 @@ namespace Flock.Providers
                 return response.Result;
             }, $"Fetch feature config for player {playerId}", cancellationToken);
 
-            _playerFeaturesByPlayer[playerId] = features;
+            if (dropsWhenSent == ReadsDropped)
+                _playerFeaturesByPlayer[playerId] = features;
             return features;
         }
 

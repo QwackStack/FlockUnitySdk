@@ -647,6 +647,65 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator APlayerTheHostRemoved_EndsAsKicked_WhateverHappenedToTheSessionSince([Values] bool sessionEndedSince, [Values] bool readRefused)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            List<string> ended = new List<string>();
+            joined.Result.Ended += ended.Add;
+            _server.Kicks(onServer, A);
+            if (sessionEndedSince)
+                _server.Ends(onServer);
+            if (readRefused)
+            {
+                _server.AnswerNext(FakeSessionServer.JoinToken, FakeSessionServer.Refused(403, "multiplayer.kicked"));
+                _server.AnswerNext(FakeSessionServer.Read, FakeSessionServer.Refused(404, "multiplayer.session_not_found"));
+            }
+
+            Task<FlockMultiplayerSessionJoinToken> asked = joined.Result.RequestJoinTokenAsync();
+            yield return Done(asked, "the call found the seat gone");
+            yield return FlockTestWait.Until(() => ended.Count == 1, "the end was told");
+            CollectionAssert.AreEqual(new[] { FlockMultiplayerSessionEndReason.Kicked }, ended);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator AHeartbeatThatFindsThePlayerRemoved_EndsTheSessionAsKicked_AndTheyCannotJoinAgain()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            _server.HeartbeatSeconds = 1;
+            FakeSessionServer.Session onServer = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            int warnings = _h.Logger.Warnings.Count;
+            _server.Kicks(onServer, A);
+            yield return FlockTestWait.Until(() => joined.Result.HasEnded, "The next heartbeat found the seat gone");
+            Assert.AreEqual(FlockMultiplayerSessionEndReason.Kicked, joined.Result.EndReason);
+            Assert.AreEqual(warnings, _h.Logger.Warnings.Count, string.Join(" | ", _h.Logger.Warnings));
+
+            Task<FlockMultiplayerSession> again = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(again, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerKicked, Failure<FlockException>(again).ErrorCode);
+        }
+
+        [UnityTest]
+        public IEnumerator APlayerDroppedBeforeTheSessionEnded_EndsAsDropped()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(onServer.Code);
+            yield return Done(joined, "joined");
+            _server.Drops(onServer, A);
+            _server.Ends(onServer);
+
+            Task<FlockMultiplayerSessionJoinToken> asked = joined.Result.RequestJoinTokenAsync();
+            yield return Done(asked, "the call found the seat gone");
+            Assert.AreEqual(FlockMultiplayerSessionEndReason.Dropped, joined.Result.EndReason);
+        }
+
+        [UnityTest]
         public IEnumerator ACallWhoseSessionCannotBeReadAgain_EndsAsDropped()
         {
             FlockMultiplayerProvider multiplayer = SignedInAs(A);
@@ -743,28 +802,6 @@ namespace Flock.Tests.PlayMode
 
             CollectionAssert.AreEqual(new[] { FlockMultiplayerSessionEndReason.SignedOut }, ended, "Ended once, with the reason it already read as");
             Assert.AreEqual(FlockMultiplayerSessionEndReason.SignedOut, held[0].EndReason);
-        }
-
-        [UnityTest]
-        public IEnumerator TwoPublishesAnsweredOutOfOrder_KeepTheNewerConnection()
-        {
-            FlockMultiplayerProvider multiplayer = SignedInAs(A);
-            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
-            yield return HostWithB(multiplayer, held);
-            FakeSessionServer.Held first = _server.HoldNext(FakeSessionServer.Publish);
-            Task relay = held[0].PublishConnectionAsync("relay");
-            yield return FlockTestWait.Until(() => first.Arrived, "The first publish is on its way");
-            Task direct = held[0].PublishConnectionAsync("direct");
-            yield return Done(direct, "the second publish landed first");
-            Assert.AreEqual("direct", held[0].Connection.Mode, "Precondition: the second publish was taken");
-            int changes = 0;
-            held[0].ConnectionChanged += () => changes++;
-
-            first.Release();
-            yield return Done(relay, "the first publish landed last");
-            Assert.IsFalse(relay.IsFaulted);
-            Assert.AreEqual("direct", held[0].Connection.Mode, "An older answer changes nothing");
-            Assert.AreEqual(0, changes);
         }
 
         [UnityTest]
@@ -1321,6 +1358,937 @@ namespace Flock.Tests.PlayMode
             Task<FlockMultiplayerSession> read = multiplayer.GetSessionAsync(session.Id);
             yield return Done(read, "read again");
             Assert.AreEqual(1, connectionChanges, "Nothing more while nothing changed");
+        }
+
+        // ---- settings, browsing, quick join, removals, a new code ----
+
+        private Task<FlockMultiplayerSession> Seated(FlockMultiplayerProvider multiplayer, FakeSessionServer.Session onServer) => multiplayer.JoinSessionAsync(onServer.Code);
+
+        [UnityTest]
+        public IEnumerator HostSession_WithSettings_SendsWhatWasSet_AndTheSessionSaysIt()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings
+            {
+                Public = true, OpenToNewPlayers = false, Mode = " duel ", Map = "dunes", MaxPlayers = 4, SameVersionOnly = true,
+                Data = new Dictionary<string, object> { { "round", 1 } },
+            });
+            yield return Done(hosted, "the session was hosted");
+
+            JObject sent = JObject.Parse(_server.RequestsTo(FakeSessionServer.Host).Single().JsonBody);
+            Assert.IsTrue(JToken.DeepEquals(JObject.Parse("{\"visibility\":\"public\",\"joinable\":false,\"mode\":\"duel\",\"map\":\"dunes\",\"max_players\":4,\"data\":{\"round\":1}}"), sent), sent.ToString());
+            FlockMultiplayerSession session = hosted.Result;
+            Assert.IsTrue(session.Public);
+            Assert.IsFalse(session.OpenToNewPlayers);
+            Assert.AreEqual("duel", session.Mode);
+            Assert.AreEqual("dunes", session.Map);
+            Assert.AreEqual(4, session.MaxPlayers);
+
+            Task<FlockMultiplayerSession> plain = multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings { SameVersionOnly = false });
+            yield return Done(plain, "hosted with the defaults");
+            Assert.AreEqual("{\"same_version_only\":false}", _server.RequestsTo(FakeSessionServer.Host)[1].JsonBody);
+            Assert.IsFalse(plain.Result.Public);
+            Assert.IsTrue(plain.Result.OpenToNewPlayers);
+            Assert.IsNull(plain.Result.Mode);
+        }
+
+        [UnityTest]
+        public IEnumerator SettingsNoSessionCanHave_AreRefused_BeforeAnythingIsSent()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            FlockMultiplayerSession session = hosted.Result;
+            int before = _server.TotalRequests;
+            Func<Task>[] refused =
+            {
+                () => multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings { MaxPlayers = 1 }),
+                () => multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings { MaxPlayers = 17 }),
+                () => multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings { Mode = new string('m', 33) }),
+                () => multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings { Map = new string('m', 65) }),
+                () => multiplayer.QuickJoinAsync(new FlockMultiplayerSessionSettings { Public = false }),
+                () => multiplayer.QuickJoinAsync(new FlockMultiplayerSessionSettings { OpenToNewPlayers = false }),
+                () => multiplayer.BrowseSessionsAsync(page: 0),
+                () => multiplayer.BrowseSessionsAsync(limit: 0),
+                () => multiplayer.BrowseSessionsAsync(limit: 51),
+                () => multiplayer.BrowseSessionsAsync(mode: new string('m', 33)),
+                () => multiplayer.JoinSessionByIdAsync(""),
+                () => session.UpdateAsync(default),
+                () => session.UpdateAsync(new FlockMultiplayerSessionSettings { SameVersionOnly = false, Mode = "duel" }),
+                () => session.KickAsync(""),
+            };
+            for (int i = 0; i < refused.Length; i++)
+            {
+                FlockValidationException told = null;
+                Task call = null;
+                try { call = refused[i](); }
+                catch (FlockValidationException thrown) { told = thrown; }
+                if (call != null)
+                {
+                    yield return Done(call, "refused");
+                    told = Failure<FlockValidationException>(call);
+                }
+                Assert.IsFalse(string.IsNullOrEmpty(told.Hint), "Refusal " + i + " says how to fix it");
+            }
+            Assert.AreEqual(before, _server.TotalRequests, "Nothing was sent");
+        }
+
+        [UnityTest]
+        public IEnumerator Update_ChangesWhatWasSet_AndClearsAnEmptyLabel()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync(new FlockMultiplayerSessionSettings { Mode = "duel", Map = "dunes" });
+            yield return Done(hosted, "hosted");
+            FlockMultiplayerSession session = hosted.Result;
+            int changes = 0;
+            session.SettingsChanged += () => changes++;
+
+            Task updated = session.UpdateAsync(new FlockMultiplayerSessionSettings { Mode = "", OpenToNewPlayers = false });
+            yield return Done(updated, "updated");
+
+            Assert.AreEqual("{\"joinable\":false,\"mode\":\"\"}", _server.RequestsTo(FakeSessionServer.Update).Single().JsonBody);
+            Assert.IsNull(session.Mode);
+            Assert.AreEqual("dunes", session.Map, "What was not given stays");
+            Assert.IsFalse(session.OpenToNewPlayers);
+            Assert.AreEqual(1, changes);
+
+            Task again = session.UpdateAsync(new FlockMultiplayerSessionSettings { OpenToNewPlayers = false });
+            yield return Done(again, "updated to the same");
+            Assert.AreEqual(1, changes, "Nothing changed, nothing raised");
+        }
+
+        [UnityTest]
+        public IEnumerator EachSettingTheHostChanges_IsHeardByAPlayer([Values("public", "open", "mode", "map", "size", "data", "code", "nothing")] string changed)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(B);
+            FakeSessionServer.Session onServer = _server.HostedBy(A);
+            _server.Changes(onServer, each => { each.Visibility = "public"; each.Data = new JObject { ["round"] = 1, ["map"] = new JObject { ["size"] = 2 } }; });
+            Task<FlockMultiplayerSession> joined = Seated(multiplayer, onServer);
+            yield return Done(joined, "joined");
+            FlockMultiplayerSession session = joined.Result;
+            int heard = 0;
+            session.SettingsChanged += () => heard++;
+            _server.Changes(onServer, each =>
+            {
+                switch (changed)
+                {
+                    case "public": each.Visibility = "private"; break;
+                    case "open": each.Joinable = false; break;
+                    case "mode": each.Mode = "duel"; break;
+                    case "map": each.Map = "dunes"; break;
+                    case "size": each.MaxPlayers = 5; break;
+                    case "data": each.Data = new JObject { ["round"] = 1, ["map"] = new JObject { ["size"] = 3 } }; break;
+                    case "code": each.Code = "NEWONE"; break;
+                }
+            });
+            Task<FlockMultiplayerSession> read = multiplayer.GetSessionAsync(session.Id);
+            yield return Done(read, "read");
+            Assert.AreEqual(changed == "nothing" ? 0 : 1, heard, changed);
+        }
+
+        [UnityTest]
+        public IEnumerator Browse_ListsPublicOpenSessions_NewestFirst_ByLabel_APageAtATime()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session first = _server.HostedBy(B, 4);
+            FakeSessionServer.Session second = _server.HostedBy(C);
+            _server.HostedBy("player-d");
+            _server.Changes(first, each => { each.Visibility = "public"; each.Mode = "2 v 2"; each.Data = new JObject { ["name"] = "B's"}; });
+            _server.Changes(second, each => each.Visibility = "public");
+
+            Task<FlockMultiplayerSessionListPage> listed = multiplayer.BrowseSessionsAsync(limit: 1);
+            yield return Done(listed, "listed");
+            Assert.AreEqual(second.Id, listed.Result.Items.Single().Id, "The private one is not listed");
+            Assert.AreEqual(2, listed.Result.Total);
+            Assert.IsTrue(listed.Result.HasMore);
+
+            Task<FlockMultiplayerSessionListPage> labelled = multiplayer.BrowseSessionsAsync(mode: "2 v 2");
+            yield return Done(labelled, "listed by mode");
+            FlockMultiplayerSessionListing only = labelled.Result.Items.Single();
+            Assert.AreEqual(first.Id, only.Id);
+            Assert.AreEqual(B, only.HostPlayerId);
+            Assert.AreEqual(4, only.MaxPlayers);
+            Assert.AreEqual(1, only.PlayersSeated);
+            Assert.AreEqual(3, only.FreeSeats);
+            Assert.IsTrue(only.TryGetData("name", out string name));
+            Assert.AreEqual("B's", name);
+            Assert.IsFalse(labelled.Result.HasMore);
+
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionByIdAsync(only.Id);
+            yield return Done(joined, "joined by its id");
+            CollectionAssert.AreEqual(new[] { B, A }, Ids(joined.Result));
+            Assert.AreSame(joined.Result, multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator QuickJoin_TakesASeat_OrHostsAPublicSession_AndIsNeverSentTwice()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, retries: 2);
+            Task<FlockMultiplayerSession> hosted = multiplayer.QuickJoinAsync(new FlockMultiplayerSessionSettings { Mode = "duel" });
+            yield return Done(hosted, "nobody hosts one, so this game does");
+            Assert.IsTrue(hosted.Result.IsHost);
+            Assert.IsTrue(hosted.Result.Public);
+            Assert.AreEqual("{\"mode\":\"duel\"}", _server.RequestsTo(FakeSessionServer.QuickJoin)[0].JsonBody);
+
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            _server.Joins(others, C);
+            _server.Changes(others, each => each.Visibility = "public");
+            Task<FlockMultiplayerSession> joined = multiplayer.QuickJoinAsync();
+            yield return Done(joined, "seated with B");
+            Assert.IsFalse(joined.Result.IsHost);
+            Assert.AreEqual(others.Id, joined.Result.Id);
+            Assert.IsTrue(hosted.Result.HasEnded, "One seat at a time");
+
+            int before = _server.Count(FakeSessionServer.QuickJoin);
+            _server.AnswerNext(FakeSessionServer.QuickJoin, FakeSessionServer.Refused(503, "request.unavailable"));
+            Task<FlockMultiplayerSession> lost = multiplayer.QuickJoinAsync();
+            yield return Done(lost, "failed");
+            Assert.IsTrue(lost.IsFaulted);
+            Assert.AreEqual(before + 1, _server.Count(FakeSessionServer.QuickJoin), "The first may have seated the player");
+        }
+
+        [UnityTest]
+        public IEnumerator Kick_RemovesThePlayer_AndIsNeverSentTwice()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, retries: 2);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            yield return HostWithB(multiplayer, held);
+            FlockMultiplayerSession session = held[0];
+            int playersChanged = 0;
+            session.PlayersChanged += () => playersChanged++;
+
+            _server.AnswerNext(FakeSessionServer.Kick, FakeSessionServer.Refused(503, "request.unavailable"));
+            Task lost = session.KickAsync(B);
+            yield return Done(lost, "failed");
+            Assert.IsTrue(lost.IsFaulted);
+            Assert.AreEqual(1, _server.Count(FakeSessionServer.Kick));
+
+            Task removed = session.KickAsync(B);
+            yield return Done(removed, "removed");
+            Assert.IsFalse(removed.IsFaulted, removed.Exception?.ToString());
+            CollectionAssert.AreEqual(new[] { A }, Ids(session));
+            Assert.AreEqual(1, playersChanged);
+
+            Task himself = session.KickAsync(A);
+            yield return Done(himself, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerCannotKickHost, Failure<FlockException>(himself).ErrorCode);
+        }
+
+        [UnityTest]
+        public IEnumerator NewJoinCode_ReplacesTheOldOne()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            string old = hosted.Result.JoinCode;
+            int changes = 0;
+            hosted.Result.SettingsChanged += () => changes++;
+            Task renewed = hosted.Result.NewJoinCodeAsync();
+            yield return Done(renewed, "a new code");
+            Assert.AreNotEqual(old, hosted.Result.JoinCode);
+            Assert.AreEqual(_server.ById(hosted.Result.Id).Code, hosted.Result.JoinCode);
+            Assert.AreEqual(1, changes);
+        }
+
+        [UnityTest]
+        public IEnumerator ReplacementPlayers_FillAMatchsFreeSeats_OnTheTeamWithRoom()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild);
+            _server.Changes(onServer, match =>
+            {
+                match.Seats[0].Team = 1;
+                match.Seats[1].Team = 2;
+            });
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return Done(mine, "read");
+            FlockMultiplayerSession session = mine.Result;
+            CollectionAssert.AreEqual(new[] { 1, 2 }, session.Players.Select(player => player.Team).ToList());
+            Assert.IsNull(session.ReplacementSearch);
+            int changes = 0;
+            session.ReplacementSearchChanged += () => changes++;
+
+            Task full = session.FindReplacementPlayersAsync();
+            yield return Done(full, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerNoOpenSeats, Failure<FlockException>(full).ErrorCode);
+            Assert.IsNull(session.ReplacementSearch);
+
+            _server.Leaves(onServer, B);
+            Task started = session.FindReplacementPlayersAsync(90);
+            yield return Done(started, "searching");
+            Assert.IsFalse(started.IsFaulted, started.Exception?.ToString());
+            Assert.AreEqual(90, (int)JObject.Parse(_server.RequestsTo(FakeSessionServer.FindReplacements).Last().JsonBody)["time_limit_seconds"]);
+            Assert.AreEqual(FlockReplacementSearchStatus.Open, session.ReplacementSearch.Status);
+            Assert.AreEqual(1, session.ReplacementSearch.SeatsOpen);
+            Assert.AreEqual(new DateTime(2026, 10, 7, 17, 40, 34, DateTimeKind.Utc), session.ReplacementSearch.ExpiresAt.AddTicks(-(session.ReplacementSearch.ExpiresAt.Ticks % TimeSpan.TicksPerSecond)));
+            Assert.AreEqual(1, changes);
+
+            Task<FlockMultiplayerSession> same = multiplayer.GetMySessionAsync();
+            yield return Done(same, "read again");
+            Assert.AreEqual(1, changes, "Nothing changed since");
+
+            _server.SeatsReplacement(onServer, C, 2);
+            Task<FlockMultiplayerSession> after = multiplayer.GetMySessionAsync();
+            yield return Done(after, "read again");
+            Assert.AreEqual(FlockReplacementSearchStatus.Filled, session.ReplacementSearch.Status);
+            Assert.AreEqual(1, session.ReplacementSearch.SeatsFilled);
+            Assert.AreEqual(2, session.Players.Single(player => player.PlayerId == C).Team);
+            Assert.AreEqual(2, changes);
+        }
+
+        [UnityTest]
+        public IEnumerator StoppingASearchForReplacements_ThatIsAlreadyOver_CountsAsStopped()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session onServer = _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild);
+            _server.Leaves(onServer, B);
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return Done(mine, "read");
+            FlockMultiplayerSession session = mine.Result;
+            Task started = session.FindReplacementPlayersAsync();
+            yield return Done(started, "searching");
+            Assert.IsNull(JObject.Parse(_server.RequestsTo(FakeSessionServer.FindReplacements).Single().JsonBody)["time_limit_seconds"], "The queue's own search time");
+
+            _server.Changes(onServer, match => match.Replacements["status"] = "expired");
+            Task stopped = session.StopFindingReplacementPlayersAsync();
+            yield return Done(stopped, "stopped");
+            Assert.IsFalse(stopped.IsFaulted, stopped.Exception?.ToString());
+            Assert.AreEqual(FlockReplacementSearchStatus.Expired, session.ReplacementSearch.Status, "Read once to say what became of it");
+            Assert.IsFalse(session.HasEnded);
+
+            Task again = session.FindReplacementPlayersAsync();
+            yield return Done(again, "searching again");
+            Task stop = session.StopFindingReplacementPlayersAsync();
+            yield return Done(stop, "stopped");
+            Assert.AreEqual(FlockReplacementSearchStatus.Cancelled, session.ReplacementSearch.Status);
+        }
+
+        [UnityTest]
+        public IEnumerator ReplacementPlayers_AreRefusedForAHostedSession_AndForATimeLimitTheServerDoesNotTake()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            foreach (int seconds in new[] { -1, 14, 3601 })
+            {
+                FlockValidationException refused = Assert.Throws<FlockValidationException>(() => hosted.Result.FindReplacementPlayersAsync(seconds));
+                Assert.IsNotEmpty(refused.Hint);
+            }
+            Assert.AreEqual(0, _server.Count(FakeSessionServer.FindReplacements));
+            Task notMatched = hosted.Result.FindReplacementPlayersAsync(15);
+            yield return Done(notMatched, "refused");
+            Assert.AreEqual(FlockErrorCode.MultiplayerBackfillUnavailable, Failure<FlockException>(notMatched).ErrorCode);
+        }
+
+        [UnityTest]
+        public IEnumerator ASessionCallGivenUp_LeavesNoSessionBehind_AndTheNextOneWaitsForThat([Values("host", "join", "join by id", "quick join")] string call)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            others.Visibility = "public";
+            string route = call == "host" ? FakeSessionServer.Host : call == "join" ? FakeSessionServer.Join : call == "join by id" ? FakeSessionServer.JoinById : FakeSessionServer.QuickJoin;
+            FakeSessionServer.Held slow = _server.HoldNext(route);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> asked = call == "host" ? multiplayer.HostSessionAsync(4, cancellationToken: giveUp.Token)
+                : call == "join" ? multiplayer.JoinSessionAsync(others.Code, giveUp.Token)
+                : call == "join by id" ? multiplayer.JoinSessionByIdAsync(others.Id, giveUp.Token)
+                : multiplayer.QuickJoinAsync(cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "done on the server");
+            FakeSessionServer.Session seatedIn = _server.SeatOf(A);
+            Assert.IsNotNull(seatedIn, "Control: the server seated the player");
+            giveUp.Cancel();
+            yield return Done(asked, "ended at once");
+            Assert.IsTrue(asked.IsCanceled);
+
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return RealSeconds(0.1f);
+            Assert.IsFalse(mine.IsCompleted, "The seat given up is on its way out, so nothing is read yet");
+            slow.Release();
+            yield return Done(mine, "read once it is out");
+            Assert.IsNull(mine.Result);
+            Assert.IsNull(_server.SeatOf(A));
+            Assert.IsNull(multiplayer.Sessions.Held);
+            Assert.AreEqual(call == "host", !seatedIn.Live, "One this game hosted ends for everyone in it");
+        }
+
+        [UnityTest]
+        public IEnumerator ASessionReadWhileTheOneGivenUpIsLeft_EndsAsLeft()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> joining = multiplayer.JoinSessionAsync(others.Code, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "seated on the server");
+            FakeSessionServer.Held reading = _server.HoldNext(FakeSessionServer.Current);
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return FlockTestWait.Until(() => reading.Arrived, "read before it was given up");
+            FakeSessionServer.Held leaving = _server.HoldNext(FakeSessionServer.Leave);
+            giveUp.Cancel();
+            yield return Done(joining, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "being left");
+            reading.Release();
+            yield return Done(mine, "read");
+            Assert.IsNotNull(mine.Result, "Precondition: the reading brought the session");
+            leaving.Release();
+            yield return FlockTestWait.Until(() => mine.Result.HasEnded, "ended once it is left");
+            Assert.AreEqual(FlockMultiplayerSessionEndReason.Left, mine.Result.EndReason);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        // Hosting moved the seat, the host call was given up, and its end settled the one read that would have said so.
+        [UnityTest]
+        public IEnumerator ASessionWhoseRefusedHeartbeatIsReadTooLate_StillEnds()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            _server.HeartbeatSeconds = 1;
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(joined, "joined");
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Host);
+            FakeSessionServer.Held reading = _server.HoldNext(FakeSessionServer.Read);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> hosting = multiplayer.HostSessionAsync(4, cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived && reading.Arrived, "the heartbeat was refused, and is being read about");
+            giveUp.Cancel();
+            yield return Done(hosting, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => _server.SeatOf(A) == null, "out of both on the server");
+            yield return RealSeconds(0.2f);
+            reading.Release();
+            yield return FlockTestWait.Until(() => joined.Result.HasEnded, "ended");
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator AJoinGivenUp_OfTheSessionHeld_KeepsIt()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session session = _server.HostedBy(B);
+            yield return Done(multiplayer.JoinSessionAsync(session.Code), "joined");
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task again = multiplayer.JoinSessionAsync(session.Code, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "asked again");
+            giveUp.Cancel();
+            yield return Done(again, "ended at once");
+            slow.Release();
+            yield return RealSeconds(0.2f);
+            Assert.IsTrue(again.IsCanceled);
+            Assert.AreSame(session, _server.SeatOf(A));
+            Assert.IsNotNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator TwoChangesAnsweredOutOfOrder_LeaveTheNewest([Values] bool theReadAfterwardsFails)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Update);
+            Task first = hosted.Result.UpdateAsync(new FlockMultiplayerSessionSettings { Mode = "duel" });
+            yield return FlockTestWait.Until(() => slow.Arrived, "the first change is made, its answer is not here");
+            yield return Done(hosted.Result.NewJoinCodeAsync(), "the second change");
+            if (theReadAfterwardsFails)
+                _server.AnswerNext(FakeSessionServer.Read, FakeSessionServer.Refused(400, "no.such_code"));
+            slow.Release();
+            yield return Done(first, "the first change");
+            Assert.IsFalse(first.IsFaulted, first.Exception?.ToString());
+            Assert.AreEqual(_server.SeatOf(A).Code, hosted.Result.JoinCode);
+        }
+
+        [UnityTest]
+        public IEnumerator ALeaveThatFindsThePlayerOutAlready_SettlesReadingsSentBefore()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session session = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(session.Code);
+            yield return Done(joined, "joined");
+            FakeSessionServer.Held late = _server.HoldNext(FakeSessionServer.Current);
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return FlockTestWait.Until(() => late.Arrived, "a reading is on its way");
+            _server.Leaves(session, A);
+            _server.AnswerNext(FakeSessionServer.Leave, FakeSessionServer.Refused(403, "multiplayer.not_a_participant"));
+            yield return Done(joined.Result.LeaveAsync(), "left");
+            late.Release();
+            yield return Done(mine, "read again");
+            Assert.IsNull(mine.Result);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        private static readonly FlockHttpResponse LostAnswer = new FlockHttpResponse { Result = FlockHttpResult.Timeout, Body = "The request timed out" };
+
+        private static string RouteOf(string call)
+            => call == "host" ? FakeSessionServer.Host : call == "join" ? FakeSessionServer.Join : call == "join by id" ? FakeSessionServer.JoinById : FakeSessionServer.QuickJoin;
+
+        private static Task<FlockMultiplayerSession> Seat(FlockMultiplayerProvider multiplayer, string call, FakeSessionServer.Session others, System.Threading.CancellationToken cancellationToken)
+            => call == "host" ? multiplayer.HostSessionAsync(4, cancellationToken: cancellationToken)
+                : call == "join" ? multiplayer.JoinSessionAsync(others.Code, cancellationToken)
+                : call == "join by id" ? multiplayer.JoinSessionByIdAsync(others.Id, cancellationToken)
+                : multiplayer.QuickJoinAsync(cancellationToken: cancellationToken);
+
+        [UnityTest]
+        public IEnumerator AJoinGivenUp_LeavesTheSeatAnotherJoinOnItsWayWon()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            FakeSessionServer.Held first = _server.HoldNext(FakeSessionServer.Join);
+            FakeSessionServer.Held second = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> givenUp = multiplayer.JoinSessionAsync(others.Code, giveUp.Token);
+            Task<FlockMultiplayerSession> kept = multiplayer.JoinSessionAsync(others.Code);
+            yield return FlockTestWait.Until(() => first.Arrived && second.Arrived, "both on their way");
+            giveUp.Cancel();
+            yield return Done(givenUp, "given up");
+            first.Release();
+            yield return RealSeconds(0.2f);
+            second.Release();
+            yield return Done(kept, "joined");
+            yield return RealSeconds(0.2f);
+            Assert.AreSame(others, _server.SeatOf(A), "The player keeps the seat the other join asked for");
+            Assert.AreSame(kept.Result, multiplayer.Sessions.Held);
+            Assert.IsFalse(kept.Result.HasEnded);
+        }
+
+        [UnityTest]
+        public IEnumerator TwoCallsGivenUp_AreBothUndoneBeforeTheNextRead()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            FakeSessionServer.Held first = _server.HoldNext(FakeSessionServer.Join);
+            FakeSessionServer.Held second = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUpFirst = new System.Threading.CancellationTokenSource();
+            System.Threading.CancellationTokenSource giveUpSecond = new System.Threading.CancellationTokenSource();
+            Task joining = multiplayer.JoinSessionAsync(others.Code, giveUpFirst.Token);
+            Task again = multiplayer.JoinSessionAsync(others.Code, giveUpSecond.Token);
+            yield return FlockTestWait.Until(() => first.Arrived && second.Arrived, "both on their way");
+            giveUpFirst.Cancel();
+            yield return Done(joining, "the first given up");
+            giveUpSecond.Cancel();
+            yield return Done(again, "the second given up");
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            second.Release();
+            yield return RealSeconds(0.2f);
+            Assert.IsFalse(mine.IsCompleted, "The first is still on its way");
+            first.Release();
+            yield return Done(mine, "read once both are out");
+            Assert.IsNull(mine.Result);
+            Assert.IsNull(_server.SeatOf(A));
+        }
+
+        [UnityTest]
+        public IEnumerator ACallGivenUpWhoseAnswerIsLost_IsUndoneAllTheSame([Values("host", "join", "join by id", "quick join")] string call)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            if (call != "join")
+                others.Visibility = "public";
+            FakeSessionServer.Held slow = _server.HoldNext(RouteOf(call));
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> asked = Seat(multiplayer, call, others, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "done on the server");
+            Assert.IsNotNull(_server.SeatOf(A), "Control: the server seated the player");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Computed = LostAnswer;
+            slow.Release();
+            yield return FlockTestWait.Until(() => _server.SeatOf(A) == null, "the seat is given up");
+            Assert.IsTrue(others.Live);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        // The player is seated where another game, or their party's leader, put them: this game does not hold it.
+        [UnityTest]
+        public IEnumerator ALostAnswer_LeavesASessionThatCallCouldNotHaveBrought([Values("host", "join", "join by id", "quick join", "host again", "host in a match")] string call)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            bool hosts = call.StartsWith("host");
+            FakeSessionServer.Session seatedIn = call == "host in a match" ? _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild) : call == "host again" ? _server.HostedBy(A) : _server.HostedBy(B);
+            if (call != "host in a match")
+                _server.Joins(seatedIn, call == "host again" ? B : A);
+            // Its code can be read, so a join by another code is told apart.
+            seatedIn.Visibility = call == "join" ? "public" : "private";
+            FakeSessionServer.Session others = _server.HostedBy(C);
+            string route = hosts ? FakeSessionServer.Host : RouteOf(call);
+            _server.AnswerNext(route, LostAnswer);
+            FakeSessionServer.Held slow = _server.HoldNext(route);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = Seat(multiplayer, hosts ? "host" : call, others, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "sent, and never reached the server");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => _server.Count(FakeSessionServer.Current) > 0, "the server is asked where the player is");
+            yield return RealSeconds(0.2f);
+            Assert.IsTrue(seatedIn.Live && seatedIn.Seated.Contains(B), "Never ended for the others in it");
+            if (call != "host again")
+                Assert.IsTrue(seatedIn.Seated.Contains(A));
+        }
+
+        [UnityTest]
+        public IEnumerator AJoinGivenUpWhoseAnswerIsLost_AndItsRetryRefused_IsUndone()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, retries: 1);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.JoinSessionAsync(others.Code, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "seated on the server");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            _server.AnswerNext(FakeSessionServer.Join, FakeSessionServer.Refused(400, "no.such_code"));
+            slow.Computed = LostAnswer;
+            slow.Release();
+            yield return FlockTestWait.Until(() => _server.Count(FakeSessionServer.Join) == 2, "sent again");
+            yield return FlockTestWait.Until(() => _server.SeatOf(A) == null, "the seat is given up");
+            Assert.IsTrue(others.Live);
+        }
+
+        [UnityTest]
+        public IEnumerator AJoinRefusedAfterItWasGivenUp_ReadsAndLeavesNothing()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.JoinSessionAsync("NOCODE", giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "sent");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return RealSeconds(0.2f);
+            Assert.AreEqual(0, _server.Count(FakeSessionServer.Current) + _server.Count(FakeSessionServer.Leave));
+        }
+
+        [UnityTest]
+        public IEnumerator AHostGivenUp_IsEndedAgain_WhenTheFirstEndFails([Values] bool theAnswerIsLost)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, retries: 1);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Host);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.HostSessionAsync(4, cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "hosted on the server");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            _server.AnswerNext(FakeSessionServer.End, theAnswerIsLost ? LostAnswer : FakeSessionServer.Refused(500, "server.error"));
+            slow.Release();
+            yield return FlockTestWait.Until(() => _server.SeatOf(A) == null, "over on the server");
+        }
+
+        [UnityTest]
+        public IEnumerator AJoinGivenUp_LeftAfterThePlayerChanged_LeavesTheNextPlayersSession()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(C);
+            _server.Joins(others, B);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Join);
+            FakeSessionServer.Held leaving = _server.HoldNext(FakeSessionServer.Leave);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.JoinSessionAsync(others.Code, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "seated on the server");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "being left");
+            _h.LoginAs(B);
+            Task<FlockMultiplayerSession> next = multiplayer.GetSessionAsync(others.Id);
+            yield return Done(next, "the next player's own, the same session");
+            Assert.AreSame(next.Result, multiplayer.Sessions.Held, "Precondition: held");
+            leaving.Release();
+            yield return RealSeconds(0.2f);
+            Assert.IsFalse(next.Result.HasEnded);
+            Assert.AreSame(next.Result, multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator AHandlerThatSignsOut_HearsNoMoreOfThatReading([Values] bool signsOut)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            yield return HostWithB(multiplayer, held);
+            List<string> heard = new List<string>();
+            held[0].PlayersChanged += () =>
+            {
+                heard.Add("players");
+                if (signsOut)
+                    _h.Client.Authentication.Logout();
+            };
+            held[0].HostChanged += () => heard.Add("host");
+            FakeSessionServer.Session onServer = _server.ById(held[0].Id);
+            _server.Joins(onServer, C);
+            _server.MakesHost(onServer, B);
+            yield return Done(multiplayer.GetSessionAsync(held[0].Id), "read");
+            CollectionAssert.AreEqual(signsOut ? new[] { "players" } : new[] { "players", "host" }, heard);
+        }
+
+        [UnityTest]
+        public IEnumerator AnOlderHostAnsweredAfterANewerJoin_LeavesTheNewerSessionHeld([Values("read", "read fails", "given up while read")] string way)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Host);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> older = multiplayer.HostSessionAsync(4, cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "hosted on the server");
+            Task<FlockMultiplayerSession> newer = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(newer, "joined");
+            FakeSessionServer.Held reading = null;
+            if (way == "read fails")
+                _server.AnswerNext(FakeSessionServer.Current, FakeSessionServer.Refused(400, "no.such_code"));
+            else if (way == "given up while read")
+                reading = _server.HoldNext(FakeSessionServer.Current);
+            slow.Release();
+            if (reading != null)
+            {
+                yield return FlockTestWait.Until(() => reading.Arrived || older.IsCompleted, "read again");
+                Assert.IsTrue(reading.Arrived, "Where the player is seated is read again");
+                giveUp.Cancel();
+                yield return RealSeconds(0.1f);
+                reading.Release();
+            }
+            yield return Done(older, "answered");
+            yield return RealSeconds(0.2f);
+            Assert.AreSame(others, _server.SeatOf(A));
+            Assert.AreSame(newer.Result, multiplayer.Sessions.Held);
+            Assert.IsFalse(newer.Result.HasEnded);
+            if (way == "read")
+                Assert.AreSame(newer.Result, older.Result, "Answered with where the player is");
+            else
+                Assert.AreEqual(way == "given up while read", older.IsCanceled);
+        }
+
+        [UnityTest]
+        public IEnumerator ASessionJoinedAgainWhileALeaveIsUnderWay_StaysJoined([Values("the read works", "the read fails", "the leave was refused")] string way)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(joined, "joined");
+            FakeSessionServer.Held leaving = _server.HoldNext(FakeSessionServer.Leave);
+            Task left = joined.Result.LeaveAsync();
+            yield return FlockTestWait.Until(() => leaving.Arrived && _server.SeatOf(A) == null, "left on the server");
+            Task<FlockMultiplayerSession> again = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(again, "joined again, without waiting for the leave");
+            if (way == "the read fails")
+                _server.AnswerNext(FakeSessionServer.Current, FakeSessionServer.Refused(400, "no.such_code"));
+            else if (way == "the leave was refused")
+                leaving.Computed = FakeSessionServer.Refused(404, "multiplayer.not_a_participant");
+            leaving.Release();
+            yield return Done(left, "the leave answered");
+            Assert.IsFalse(left.IsFaulted, left.Exception?.ToString());
+            Assert.AreSame(others, _server.SeatOf(A), "Control: seated on the server");
+            Assert.IsNotNull(multiplayer.Sessions.Held);
+            Assert.AreSame(again.Result, multiplayer.Sessions.Held);
+            Assert.IsFalse(again.Result.HasEnded);
+        }
+
+        // The server may handle the join first, and the leave then takes the seat it gave.
+        [UnityTest]
+        public IEnumerator ASessionJoinedAgainBeforeTheServerHandledTheLeave_EndsAsLeft()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(joined, "joined");
+            FakeSessionServer.Held leaving = _server.HoldNext(FakeSessionServer.Leave);
+            Task left = joined.Result.LeaveAsync();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "on its way");
+            yield return Done(multiplayer.JoinSessionAsync(others.Code), "joined again");
+            _server.Leaves(others, A);
+            leaving.Release();
+            yield return Done(left, "the leave answered");
+            Assert.IsTrue(joined.Result.HasEnded);
+            Assert.AreEqual(FlockMultiplayerSessionEndReason.Left, joined.Result.EndReason);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator HostingWhileALeaveIsUnderWay_IsNotHeldUpByIt()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            Task<FlockMultiplayerSession> joined = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(joined, "joined");
+            FakeSessionServer.Held leaving = _server.HoldNext(FakeSessionServer.Leave);
+            Task left = joined.Result.LeaveAsync();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "on its way");
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted while the leave is still on its way");
+            leaving.Release();
+            yield return Done(left, "the leave answered");
+            Assert.AreSame(hosted.Result, multiplayer.Sessions.Held);
+            Assert.IsFalse(hosted.Result.HasEnded);
+        }
+
+        [UnityTest]
+        public IEnumerator ACallGivenUpFromAnEndedHandler_LeavesTheSessionItBrought()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session others = _server.HostedBy(B);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Host);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockMultiplayerSession> older = multiplayer.HostSessionAsync(4, cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "hosted on the server");
+            FakeSessionServer.Session mine = _server.SeatOf(A);
+            _server.Joins(mine, C);
+            Task<FlockMultiplayerSession> newer = multiplayer.JoinSessionAsync(others.Code);
+            yield return Done(newer, "joined");
+            // The server handled the join first.
+            _server.Joins(mine, A);
+            _server.MakesHost(mine, A);
+            newer.Result.Ended += _ => giveUp.Cancel();
+            slow.Release();
+            yield return Done(older, "answered");
+            Assert.IsTrue(older.IsCanceled);
+            yield return FlockTestWait.Until(() => _server.SeatOf(A) == null, "the seat is given up");
+            yield return RealSeconds(0.2f);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        // Its heartbeats are 20 seconds apart, so only the undo can have asked.
+        [UnityTest]
+        public IEnumerator AJoinGivenUpThatTookTheSeatOfTheSessionHeld_IsNoticedAtOnce()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Session first = _server.HostedBy(B);
+            FakeSessionServer.Session second = _server.HostedBy(C);
+            Task<FlockMultiplayerSession> held = multiplayer.JoinSessionAsync(first.Code);
+            yield return Done(held, "joined");
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.JoinSessionAsync(second.Code, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "the server moved the player");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => held.Result.HasEnded, "the game hears that it is out of the first");
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator TheNextPlayer_WaitsForNoCallOfTheLastOnes_GivenUpAfterTheyChanged()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeSessionServer.Held slow = _server.HoldNext(FakeSessionServer.Host);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.HostSessionAsync(4, cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "on its way");
+            _h.LoginAs(B);
+            yield return Done(multiplayer.GetMySessionAsync(), "the next player's first call");
+            giveUp.Cancel();
+            yield return Done(asked, "the last one's given up");
+            Task<FlockMultiplayerSession> next = multiplayer.HostSessionAsync();
+            yield return RealSeconds(0.3f);
+            Assert.IsTrue(next.IsCompleted, "Not held up");
+            slow.Release();
+            yield return RealSeconds(0.2f);
+            Assert.AreSame(next.Result, multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator StoppingAReplacementSearch_StopsAStartStillWaitingToBeSentAgain([Values] bool stops)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, retries: 1, retryWaitMilliseconds: 600);
+            FakeSessionServer.Session match = _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild);
+            _server.Leaves(match, B);
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return Done(mine, "read");
+            _server.AnswerNext(FakeSessionServer.FindReplacements, LostAnswer);
+            Task finding = mine.Result.FindReplacementPlayersAsync();
+            yield return FlockTestWait.Until(() => _server.Count(FakeSessionServer.FindReplacements) == 1, "the first start is lost");
+            yield return RealSeconds(0.1f);
+            if (stops)
+            {
+                Task stopped = mine.Result.StopFindingReplacementPlayersAsync();
+                yield return Done(stopped, "stopped");
+                Assert.IsFalse(stopped.IsFaulted, stopped.Exception?.ToString());
+            }
+            yield return RealSeconds(1f);
+            Assert.AreEqual(stops ? 1 : 2, _server.Count(FakeSessionServer.FindReplacements));
+            Assert.AreEqual(stops, match.Replacements == null, "No search is open once it was stopped");
+            Assert.AreEqual(stops, finding.IsCanceled);
+            if (!stops)
+                yield break;
+            Task again = mine.Result.FindReplacementPlayersAsync();
+            yield return Done(again, "started again after the stop");
+            Assert.AreEqual("open", (string)match.Replacements["status"]);
+        }
+
+        // Two on their way together can reach the server in either order, which would keep the older one.
+        [UnityTest]
+        public IEnumerator Updates_AreSentOneAtATime_InTheOrderTheyWereMade([Values] bool publishes, [Values] bool theFirstFails)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> hosted = multiplayer.HostSessionAsync();
+            yield return Done(hosted, "hosted");
+            string route = publishes ? FakeSessionServer.Publish : FakeSessionServer.Update;
+            if (theFirstFails)
+                _server.AnswerNext(route, FakeSessionServer.Refused(400, "no.such_code"));
+            Dictionary<string, object> values = new Dictionary<string, object> { ["name"] = "first" };
+            Task Send(System.Threading.CancellationToken cancellationToken) => publishes ? hosted.Result.PublishConnectionAsync("steam", values, cancellationToken)
+                : hosted.Result.UpdateAsync(new FlockMultiplayerSessionSettings { Data = values }, cancellationToken);
+            FakeSessionServer.Held slow = _server.HoldNext(route);
+            Task first = Send(default);
+            values["name"] = "second";
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task second = Send(giveUp.Token);
+            values["name"] = "third";
+            Task third = Send(default);
+            values["name"] = "changed after the calls";
+            giveUp.Cancel();
+            yield return RealSeconds(0.3f);
+            Assert.AreEqual(1, _server.Count(route), "The next waits for the first one's answer");
+            slow.Release();
+            yield return Done(third, "the last");
+            yield return Done(first, "the first");
+            Assert.AreEqual(theFirstFails, first.IsFaulted);
+            Assert.IsTrue(second.IsCanceled);
+            Assert.IsFalse(third.IsFaulted, third.Exception?.ToString());
+            string[] sent = _server.RequestsTo(route).Select(request => (string)JObject.Parse(request.JsonBody).SelectToken("$..name")).ToArray();
+            CollectionAssert.AreEqual(new[] { "first", "third" }, sent, "One given up while it waited is never sent");
+        }
+
+        [UnityTest]
+        public IEnumerator StoppingAReplacementSearch_StopsEveryStartStillWaitingToBeSentAgain()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A, retries: 1, retryWaitMilliseconds: 600);
+            FakeSessionServer.Session match = _server.SeatedByMatch(new[] { A, B }, FakeSessionServer.GameBuild);
+            _server.Leaves(match, B);
+            Task<FlockMultiplayerSession> mine = multiplayer.GetMySessionAsync();
+            yield return Done(mine, "read");
+            _server.AnswerNext(FakeSessionServer.FindReplacements, LostAnswer);
+            _server.AnswerNext(FakeSessionServer.FindReplacements, LostAnswer);
+            Task first = mine.Result.FindReplacementPlayersAsync();
+            Task second = mine.Result.FindReplacementPlayersAsync();
+            yield return FlockTestWait.Until(() => _server.Count(FakeSessionServer.FindReplacements) == 2, "both starts are lost");
+            yield return RealSeconds(0.1f);
+            yield return Done(mine.Result.StopFindingReplacementPlayersAsync(), "stopped");
+            yield return RealSeconds(1f);
+            Assert.AreEqual(2, _server.Count(FakeSessionServer.FindReplacements));
+            Assert.IsNull(match.Replacements, "No search is open once it was stopped");
+            Assert.IsTrue(first.IsCanceled && second.IsCanceled);
+        }
+
+        [UnityTest]
+        public IEnumerator ASlowUpdateOfAnOldSession_HoldsUpNoneOfANewOne([Values] bool publishes)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockMultiplayerSession> old = multiplayer.HostSessionAsync();
+            yield return Done(old, "hosted");
+            string route = publishes ? FakeSessionServer.Publish : FakeSessionServer.Update;
+            Task Send(FlockMultiplayerSession session) => publishes ? session.PublishConnectionAsync("steam") : session.UpdateAsync(new FlockMultiplayerSessionSettings { Mode = "duel" });
+            FakeSessionServer.Held slow = _server.HoldNext(route);
+            Task late = Send(old.Result);
+            yield return FlockTestWait.Until(() => slow.Arrived, "on its way");
+            yield return Done(old.Result.EndAsync(), "ended");
+            Task<FlockMultiplayerSession> next = multiplayer.HostSessionAsync();
+            yield return Done(next, "hosted again");
+            Task update = Send(next.Result);
+            yield return RealSeconds(0.3f);
+            Assert.IsTrue(update.IsCompleted, "Not held up");
+            Assert.IsFalse(update.IsFaulted, update.Exception?.ToString());
+            slow.Release();
+            yield return Done(late, "the old one's answer");
         }
     }
 }

@@ -26,6 +26,9 @@ namespace Flock.Providers
         // Backstop against a write the failure classifier misreads as transient. High enough that a real
         // multi-day outage keeps the player's writes; low enough that a stuck one eventually clears itself.
         private const int MaxReplayAttempts = 50;
+        // The queue is saved whole with each write, so it is bounded; past this the oldest write goes.
+        internal const int MostPendingWrites = 1000;
+        internal int MostKept { get; set; } = MostPendingWrites;
 
         public FlockCommandProvider(FlockClient client) : base(client) { }
         private Queue<PendingDataWrite> _pendingWrites = new Queue<PendingDataWrite>();
@@ -37,6 +40,9 @@ namespace Flock.Providers
         private bool _flushTriggersHooked;
         private bool _wasReachable = true;
         private bool _flushInFlight;
+        private bool _toldTheQueueIsFull;
+        // Rows whose cached value came from a write dropped since. Kept while offline, where nothing could be read in its place.
+        private readonly HashSet<string> _rowsOfDroppedWrites = new HashSet<string>();
         // Those of the player who wrote last; another player gets their own, so their writes never wait for the last one's.
         private LiveWrites _liveWrites;
 
@@ -113,11 +119,11 @@ namespace Flock.Providers
                             OverlayQueuedWrites(new PlayerData[] { result });
 #endif
                         ApplyToPlayerCache(result);
+                        EvictRowsOfDroppedWrites();
                     }
                     else
                     {
-                        // A refusal of the game's API key or version says nothing about the write, so however long either is wrong the write is kept.
-                        if (!failure.IsAboutTheGameVersion && !(failure is FlockAuthException refused && refused.IsAboutTheGamesApiKey))
+                        if (!SaysNothingAboutTheWrite(failure))
                             write.Attempts++;
 
                         // transient/401 -> keep queued; permanent 4xx will never succeed -> drop so it cant block the queue.
@@ -294,9 +300,8 @@ namespace Flock.Providers
             if (wallet == null || string.IsNullOrEmpty(wallet.Id))
                 throw new FlockValidationException("The signed-in player has no wallet record for that currency template")
                 {
-                    Hint = "Check the currency template id is the id of the Game Version's currency template in the Flock dashboard. The server makes "
-                        + "a player's wallet when the player registers, so a player who registered before that template existed, or under another "
-                        + "Game Version, has none."
+                    Hint = "Check the currency template id is the id of the Game Version's currency template in the Flock dashboard. If it is: "
+                        + FlockErrorHints.PlayerHasNoWallet
                 };
             
             if (!IsServerReachable())
@@ -306,19 +311,28 @@ namespace Flock.Providers
                 };
 
             // Money grant is non-idempotent: an ambiguous failure may mean it already committed, so surface it rather than re-send (double-credit).
-            PlayerData result = await ExecuteAsync(async () =>
+            PlayerData result;
+            try
             {
-                AddGameFundsInput request = new AddGameFundsInput
+                result = await ExecuteAsync(async () =>
                 {
-                    PlayerDataId = wallet.Id,
-                    Currency = currency,
-                    Amount = amount
-                };
+                    AddGameFundsInput request = new AddGameFundsInput
+                    {
+                        PlayerDataId = wallet.Id,
+                        Currency = currency,
+                        Amount = amount
+                    };
 
-                return await FlockHttpClient.PostAsync<PlayerData>(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.CommandAddGameFunds}",
-                    request, Client.GetBaseHeaders(), cancellationToken);
-            }, "Add game funds", cancellationToken, idempotent: false, actsForSignIn: signIn, spendsOrGrants: true);
+                    return await FlockHttpClient.PostAsync<PlayerData>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.CommandAddGameFunds}",
+                        request, Client.GetBaseHeaders(), cancellationToken);
+                }, "Add game funds", cancellationToken, idempotent: false, actsForSignIn: signIn, spendsOrGrants: true);
+            }
+            catch (FlockException unknown) when (unknown.OutcomeUnknown)
+            {
+                unknown.Hint = "The funds may have been added: no answer said whether they were. Read the player's wallet before adding them again; another call adds them a second time.";
+                throw;
+            }
 
             return ApplyToPlayerCache(result);
         }
@@ -409,9 +423,6 @@ namespace Flock.Providers
                 WaitingWrite waiting = new WaitingWrite { SignIn = signIn, CancellationToken = cancellationToken, Keep = keep };
                 writes.Waiting.Add(waiting);
                 await FlockWaiting.FinishedBeforeGivenUpAsync(waiting.Woken.Task, cancellationToken);
-                // Without a token that can be cancelled, the line above does not wait.
-                if (!cancellationToken.IsCancellationRequested)
-                    await waiting.Woken.Task;
                 // Off the stack of the write that ended: many ending at once, at a sign-out or by one cancel, would each end inside the last one.
                 await Task.Yield();
                 writes.Waiting.Remove(waiting);
@@ -490,16 +501,19 @@ namespace Flock.Providers
 
         private PlayerData KeepAndFlush(Func<PlayerData> keep)
         {
+            // Kept for no one, it would be answered as done and never sent.
+            if (string.IsNullOrEmpty(Client.CurrentPlayerId))
+                throw Client.NoPlayerSignedIn();
             PlayerData queued = keep();
             if (IsServerReachable())
                 TriggerFlush();
             return queued;
         }
 
-        // Puts the signed-in player's writes waiting their turn into the queue, oldest first, so that none is lost if the game closes before then.
+        // Puts the signed-in player's writes waiting their turn into the queue, oldest first, so that none is lost if the game closes before then. With nobody signed in each is refused at its turn.
         private void KeepWaitingWrites()
         {
-            if (_liveWrites == null || _liveWrites.PlayerId != Client.CurrentPlayerId)
+            if (_liveWrites == null || string.IsNullOrEmpty(Client.CurrentPlayerId) || _liveWrites.PlayerId != Client.CurrentPlayerId)
                 return;
             foreach (WaitingWrite write in _liveWrites.Waiting.ToArray())
             {
@@ -522,6 +536,7 @@ namespace Flock.Providers
                 Context = context,
                 Overlay = overlay
             });
+            DropTheOldestPastTheLimit();
             // The overlay is already applied, so claiming "queued" when it never reached disk leaves a read
             // returning a value the server will never hold.
             if (!PersistQueue())
@@ -532,6 +547,29 @@ namespace Flock.Providers
                 Client.Logger.LogInfo($"{context}: queued behind {waitingBefore} earlier write(s) still being sent, so it cannot overtake them");
 
             return data;
+        }
+
+        // The one a flush is sending may be on the server already and its answer takes it off the queue, so the next oldest goes instead.
+        private void DropTheOldestPastTheLimit()
+        {
+            if (_pendingWrites.Count <= MostKept)
+                return;
+            PendingDataWrite[] writes = _pendingWrites.ToArray();
+            int beingSent = _flushInFlight ? 1 : 0;
+            int dropped = writes.Length - MostKept;
+            // The same queue object: a flush under way holds on to it.
+            _pendingWrites.Clear();
+            for (int i = 0; i < writes.Length; i++)
+            {
+                if (i < beingSent || i >= beingSent + dropped)
+                    _pendingWrites.Enqueue(writes[i]);
+                else
+                    _rowsOfDroppedWrites.Add(ExtractPlayerDataId(writes[i].PayloadJson));
+            }
+            if (_toldTheQueueIsFull)
+                return;
+            _toldTheQueueIsFull = true;
+            Client.Logger.LogWarning($"{MostKept} of the player's saves wait to be sent, the most the queue holds, so the oldest is dropped for each new one until some are sent. Saving less often while offline keeps them all.");
         }
 
         // overlays a queued change onto the cached row in place so reads-after-write see it; null if not cached, reconciled on flush.
@@ -598,7 +636,15 @@ namespace Flock.Providers
             }
         }
 
-        // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 (re-login) and another game's version (a corrected build) are recoverable -> keep queued.
+        // Refused before the server read the write: a wrong API key, Game Version or API URL (a 404 or 405 no route answered), or too many calls
+        // for now or for the studio's plan. However long that lasts, the write is kept.
+        private static bool SaysNothingAboutTheWrite(FlockException ex)
+            => ex.IsAboutTheGameVersion
+                || (ex is FlockAuthException refused && refused.IsAboutTheGamesApiKey)
+                || ex.IsAboutTheAddress
+                || ex.StatusCode == 429;
+
+        // 4xx except 408/429 is an authoritative failure that wont succeed on retry -> drop; 401 (re-login) and what says nothing about the write are recoverable -> keep queued.
         private static bool IsPermanentFailure(FlockException ex)
         {
             // Not permanent: a captive portal means the server never saw the write, and we cannot tell that
@@ -610,16 +656,25 @@ namespace Flock.Providers
             if (ex is FlockAuthException)
                 return ex.StatusCode == 403 && !string.IsNullOrEmpty(ex.Code);
 
-            return FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !ex.IsAboutTheGameVersion;
+            return FlockNetworkException.IsPermanentStatus(ex.StatusCode) && !SaysNothingAboutTheWrite(ex);
         }
 
         // Evicts the optimistic cache row a rejected write had written, so the next read pulls authoritative state.
         // Skips eviction when another still-queued write targets the same row — its overlay must survive. Called
         // after the rejected write is already dequeued, so _pendingWrites holds only the remaining writes.
-        private void EvictOptimisticRow(string payloadJson)
+        private void EvictOptimisticRow(string payloadJson) => EvictOptimisticRowOf(ExtractPlayerDataId(payloadJson));
+
+        // The server answers again, so the next read brings what it holds. A row with a write still queued is corrected by that write's answer.
+        private void EvictRowsOfDroppedWrites()
+        {
+            foreach (string playerDataId in _rowsOfDroppedWrites)
+                EvictOptimisticRowOf(playerDataId);
+            _rowsOfDroppedWrites.Clear();
+        }
+
+        private void EvictOptimisticRowOf(string playerDataId)
         {
 #if !FLOCK_NO_PLAYER
-            string playerDataId = ExtractPlayerDataId(payloadJson);
             if (string.IsNullOrEmpty(playerDataId))
                 return;
             foreach (PendingDataWrite pending in _pendingWrites)
@@ -647,9 +702,11 @@ namespace Flock.Providers
             _queueLoaded = true;
             _queuePlayerId = playerId;
 
+            _rowsOfDroppedWrites.Clear();
             _pendingWrites = new Queue<PendingDataWrite>();
             FlockSnapshotStore store = Client.SnapshotStore;
-            if (store != null && store.TryRead(GetQueueScope(), PendingWritesKey, out List<PendingDataWrite> saved) && saved != null)
+            // With nobody signed in there is no queue: what an earlier version kept for no one is never sent, and must not hold back other writes.
+            if (store != null && !string.IsNullOrEmpty(playerId) && store.TryRead(GetQueueScope(), PendingWritesKey, out List<PendingDataWrite> saved) && saved != null)
                 _pendingWrites = new Queue<PendingDataWrite>(saved);
         }
 

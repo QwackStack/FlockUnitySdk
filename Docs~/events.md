@@ -55,7 +55,7 @@ public class FlockEventLog : MonoBehaviour
 | `OnAuthenticated` | `Action<FlockAuthInfo>` | Every successful login/register (email, device, Google, Apple, Steam) or login (Facebook, Discord), and successful `TryRestoreSessionAsync`. Payload: `PlayerId` + `FlockAuthMethod`. |
 | `OnTokenRefreshed` | `Action` | A successful token refresh — manual `RefreshTokenAsync` or the SDK's automatic refresh. |
 | `OnAuthExpired` | `Action` | The server refused the refresh token: tokens are cleared and the player must log in again. Same moment as `FlockClient.OnSessionExpired` (kept for back-compat). |
-| `OnLoggedOut` | `Action` | `Logout()` completing while a player was signed in. Local-only by design — tokens dropped on this device, nothing revoked server-side. |
+| `OnLoggedOut` | `Action` | `Logout()` completing while a player was signed in. The sign-in is dropped on this device and nothing is revoked on the server; push tokens are unregistered in the background. |
 | `OnSessionRestored` | `Action<bool>` | A persisted-session restore finished — `true` = signed in (go to game), `false` = none (show login). Also exposed as the `FlockClient.IsRestoringSession` flag for a startup spinner; fires whether or not you use `FlockBootstrap`. |
 | `OnAccountLinked` | `Action<FlockCredentialProvider>` | A credential was attached to the signed-in player via one of the `Link*Async` calls. Payload: the provider that was linked. Only fires on success. |
 | `OnAccountUnlinked` | `Action<FlockCredentialProvider>` | A credential was removed via `UnlinkAsync`. Payload: the provider that was unlinked. Only fires on success. |
@@ -113,7 +113,7 @@ Both are derived from reads the game already makes. The SDK has no realtime chan
 | Event | Signature | Hooks up to |
 |-------|-----------|-------------|
 | `OnUnreadCountChanged` | `Action<int>` | Any call where the server reports a count — `GetUnreadCountAsync`, `GetSummaryAsync`, `MarkAllReadAsync`. Edge-triggered, so a repeated refresh with an unchanged count is silent. `MarkReadAsync` does *not* raise it: that route returns no new total, so the SDK would have to guess. |
-| `OnNotificationReceived` | `Action<Notification>` | A notification the SDK hasn't surfaced before, seen by `GetInboxAsync` or `GetSummaryAsync`. Raised once each, **oldest first**. The **first fetch for a player is silent** — it seeds the watermark, so an existing inbox doesn't arrive as a burst on launch. |
+| `OnNotificationReceived` | `Action<Notification>` | A notification the SDK hasn't surfaced before, seen by `GetInboxAsync` or `GetSummaryAsync`. Raised once each, **oldest first**. The **first fetch for a player is silent** — it seeds the watermark, so an existing inbox doesn't arrive as a burst on launch. A handler that signs the player out or shuts Flock down stops the rest, which the first read after that player's next sign-in raises. |
 
 The watermark is player-scoped state, not cache: it survives `ClearCache()`, so dropping cache can't replay notifications the game already handled.
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace Flock.Models
 {
@@ -302,6 +303,7 @@ namespace Flock.Models
 
         /// <summary>True when <see cref="Currency"/> is one the game's currency config lists as real money: the item is paid for through a store or a web checkout, never from the wallet: <c>PurchaseAsync</c> buys it through the connected <c>FlockStore</c>. False when the server does not say.</summary>
         [JsonProperty("is_real_money", NullValueHandling = NullValueHandling.Ignore)]
+        [JsonConverter(typeof(OnlyJsonTrueConverter))]
         public bool IsRealMoney { get; set; }
 
         /// <summary>What kind of item this is, one of <see cref="ShopItemTypes"/>: drives whether buying it grants rewards or lands in inventory.</summary>
@@ -314,6 +316,7 @@ namespace Flock.Models
 
         /// <summary>This item's product id in each store, keyed by <see cref="PaymentProviders"/> name, exactly as set in the Flock dashboard; empty when none is set. A phone shows the player the store's price for that product, not <see cref="Price"/>.</summary>
         [JsonProperty("store_skus", NullValueHandling = NullValueHandling.Ignore)]
+        [JsonConverter(typeof(OnlyTextValuesConverter))]
         public Dictionary<string, string> StoreProductIds { get; set; } = new Dictionary<string, string>();
 
         [JsonProperty("data")]
@@ -324,5 +327,41 @@ namespace Flock.Models
 
         [JsonProperty("updated_at")]
         public string UpdatedAt { get; set; }
+    }
+
+    // An item costs real money only on the server's own true: anything else would send a wallet item to the store.
+    internal class OnlyJsonTrueConverter : JsonConverter
+    {
+        public override bool CanWrite => false;
+
+        public override bool CanConvert(Type objectType) => objectType == typeof(bool);
+
+        public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+        {
+            JToken token = JToken.Load(reader);
+            return token.Type == JTokenType.Boolean && (bool)token;
+        }
+
+        public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer) => throw new NotSupportedException();
+    }
+
+    // Product ids are text: one of another type is left out, and never fails the read of its item.
+    internal class OnlyTextValuesConverter : JsonConverter
+    {
+        public override bool CanWrite => false;
+
+        public override bool CanConvert(Type objectType) => objectType == typeof(Dictionary<string, string>);
+
+        public override object ReadJson(JsonReader reader, Type objectType, object existingValue, JsonSerializer serializer)
+        {
+            Dictionary<string, string> texts = new Dictionary<string, string>();
+            if (JToken.Load(reader) is JObject ids)
+                foreach (JProperty id in ids.Properties())
+                    if (id.Value.Type == JTokenType.String)
+                        texts[id.Name] = (string)id.Value;
+            return texts;
+        }
+
+        public override void WriteJson(JsonWriter writer, object value, JsonSerializer serializer) => throw new NotSupportedException();
     }
 }

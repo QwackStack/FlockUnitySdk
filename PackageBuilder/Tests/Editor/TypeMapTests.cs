@@ -7,11 +7,11 @@ namespace Flock.Tests
     public class TypeMapTests
     {
         [TestCase("string", "string")]
-        [TestCase("integer", "int")]
-        [TestCase("int", "int")]
+        [TestCase("integer", "long")]
+        [TestCase("int", "long")]
         [TestCase("long", "long")]
         [TestCase("int64", "long")]
-        [TestCase("float", "float")]
+        [TestCase("float", "double")]
         [TestCase("number", "double")]
         [TestCase("double", "double")]
         [TestCase("boolean", "bool")]
@@ -22,7 +22,7 @@ namespace Flock.Tests
         public void MapsKnownPrimitives(string input, string expected)
             => Assert.AreEqual(expected, TypeMap.MapPrimitiveTypeString(input));
 
-        [TestCase("INTEGER", "int")]
+        [TestCase("INTEGER", "long")]
         [TestCase("  String  ", "string")]
         public void IsCaseAndWhitespaceInsensitive(string input, string expected)
             => Assert.AreEqual(expected, TypeMap.MapPrimitiveTypeString(input));
@@ -30,12 +30,12 @@ namespace Flock.Tests
         // An optional field arrives with a trailing '?'. Before this was handled the type read as unknown and
         // the field was skipped entirely — a schema of only optional fields emitted nothing at all.
         [TestCase("datetime?", "DateTime?")]
-        [TestCase("integer?", "int?")]
+        [TestCase("integer?", "long?")]
         [TestCase("boolean?", "bool?")]
         [TestCase("number?", "double?")]
         [TestCase("long?", "long?")]
-        [TestCase("float?", "float?")]
-        [TestCase("INTEGER?", "int?")]
+        [TestCase("float?", "double?")]
+        [TestCase("INTEGER?", "long?")]
         [TestCase("  datetime? ", "DateTime?")]
         public void MapsOptionalPrimitivesToNullable(string input, string expected)
             => Assert.AreEqual(expected, TypeMap.MapPrimitiveTypeString(input));

@@ -24,7 +24,9 @@ namespace Flock.Editor
             string reason = GetBuildBlockReason(
                 config.gameVersionId,
                 FlockCodeGenValidator.GetGeneratedGameVersionId(),
-                config.failBuildIfVersionUnresolved);
+                config.failBuildIfVersionUnresolved,
+                config.RenamedSinceResolved(),
+                config.gameVersion);
 
             if (reason != null)
                 throw new BuildFailedException(reason);
@@ -32,13 +34,19 @@ namespace Flock.Editor
 
         // Pure decision: returns the build-blocking message, or null to allow the build.
         // generatedGameVersionId is null when codegen hasn't run (no manifest to compare against).
-        internal static string GetBuildBlockReason(string bakedGameVersionId, string generatedGameVersionId, bool guardEnabled)
+        internal static string GetBuildBlockReason(string bakedGameVersionId, string generatedGameVersionId, bool guardEnabled,
+            string resolvedFromGameVersion = null, string gameVersion = null)
         {
             if (!guardEnabled) return null;
 
             if (string.IsNullOrEmpty(bakedGameVersionId))
                 return "[Flock] Game Version ID is not resolved on FlockConfig. Open Flock > Settings while " +
                        "online to resolve your Game Version before building — or turn off " +
+                       "'Fail build if Game Version unresolved' in Advanced Settings > Tools.";
+
+            if (resolvedFromGameVersion != null)
+                return $"[Flock] Game Version was changed to '{gameVersion}' but its ID is still the one of '{resolvedFromGameVersion}', " +
+                       "so this build would play on the old version. Open Flock > Settings while online to resolve it before building, or turn off " +
                        "'Fail build if Game Version unresolved' in Advanced Settings > Tools.";
 
             if (generatedGameVersionId != null &&

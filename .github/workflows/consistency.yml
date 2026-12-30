@@ -89,7 +89,7 @@ jobs:
           # per code, so the check stays a couple of processes instead of a couple of hundred.
           awk -F'\t' '{
             n = split($2, parts, /[._]/); member = ""
-            for (i = 1; i <= n; i++) member = member toupper(substr(parts[i], 1, 1)) substr(parts[i], 2)
+            for (i = 1; i <= n; i++) member = member toupper(substr(parts[i], 1, 1)) tolower(substr(parts[i], 2))
             print $1 "\t" $2 "\t" member
           }' /tmp/coded.txt > /tmp/expected.txt
 
@@ -144,7 +144,7 @@ jobs:
           done
 
           # One row per member, from its "Member,   // wire.code" line; a member without its code comment is caught below.
-          awk '/^[[:space:]]+[A-Z][A-Za-z]+,[[:space:]]+\/\/ [a-z_]+\.[a-z_]+/ {
+          awk '/^[[:space:]]+[A-Z][A-Za-z]+,[[:space:]]+\/\/ ([a-z_]+\.[a-z_]+|[A-Z_]+)/ {
             gsub(/\r/, ""); member = $1; sub(/,$/, "", member); print "| `" member "` | `" $3 "` |"
           }' "$ENUM" | sort > /tmp/enum_rows.txt
           members=$(grep -cE '^[[:space:]]+[A-Z][A-Za-z]+,' "$ENUM" || true)
@@ -157,7 +157,7 @@ jobs:
             exit 1
           fi
 
-          tr -d '\r' < "$DOCS" | { grep -E '^\| `[A-Za-z]+` \| `[a-z_]+\.[a-z_]+` \|$' || true; } | sort > /tmp/doc_rows.txt
+          tr -d '\r' < "$DOCS" | { grep -E '^\| `[A-Za-z]+` \| `([a-z_]+\.[a-z_]+|[A-Z_]+)` \|$' || true; } | sort > /tmp/doc_rows.txt
           missing=$(comm -23 /tmp/enum_rows.txt /tmp/doc_rows.txt)
           extra=$(comm -13 /tmp/enum_rows.txt /tmp/doc_rows.txt)
           if [ -n "$missing" ] || [ -n "$extra" ]; then

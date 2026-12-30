@@ -37,6 +37,12 @@ namespace Flock.Editor.Codegen
             snapshot.GameConfigs     = await GetList<GameConfigSchema>($"{baseUrl}/{FlockClient.ApiVersion}/game_config/version", headers);
             snapshot.Shops           = await GetShopsWithItems(baseUrl, headers);
 
+            // Every generated file would go, and the code that calls them would stop compiling, for what is most often a wrong version.
+            if (snapshot.PlayerTemplates.Count == 0 && snapshot.GameConfigs.Count == 0 && snapshot.Shops.Count == 0)
+                throw new FlockException($"Game Version '{config.gameVersion}' has no player templates, game configs or shops, so there is nothing to generate")
+                {
+                    Hint = "Check the Game Version in Flock > Settings, or add content to it in the Flock dashboard, then sync again. To remove the generated code, use Delete Generated Code. Nothing was changed."
+                };
             return snapshot;
         }
 

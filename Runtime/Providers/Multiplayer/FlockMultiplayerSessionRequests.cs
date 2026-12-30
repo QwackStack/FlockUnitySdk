@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,21 +18,93 @@ namespace Flock.Providers
         internal void RequireGiven(string value, string name) => RequireNotEmpty(value, name);
 
         // Kept out of a retry: a lost answer may mean the session was made, and a second try would make another.
-        internal Task<SessionRecord> HostAsync(int signInNumber, int? maxPlayers, IReadOnlyDictionary<string, object> data, bool sameVersionOnly, CancellationToken cancellationToken)
+        internal Task<SessionRecord> HostAsync(int signInNumber, SessionSettingsBody body, Action onNoAnswer, CancellationToken cancellationToken)
         {
-            HostSessionBody body = new HostSessionBody { MaxPlayers = maxPlayers, Data = data, SameVersionOnly = sameVersionOnly ? (bool?)null : false };
-            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
-                Url(FlockEndpoints.Sessions), body, Client.GetBaseHeaders(), cancellationToken)),
+            return ExecuteAsync(TellingOfNoAnswer(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.Sessions), body, Client.GetBaseHeaders(), cancellationToken)), onNoAnswer),
                 "Host session", cancellationToken, idempotent: false, actsForSignIn: signInNumber);
         }
 
         // Joining a session the player is already seated in answers 200, so a retry is safe.
-        internal Task<SessionRecord> JoinAsync(int signInNumber, string joinCode, CancellationToken cancellationToken)
+        internal Task<SessionRecord> JoinAsync(int signInNumber, string joinCode, Action onNoAnswer, CancellationToken cancellationToken)
         {
             JoinSessionBody body = new JoinSessionBody { JoinCode = joinCode };
-            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
-                Url(FlockEndpoints.SessionJoin), body, Client.GetBaseHeaders(), cancellationToken)),
+            return ExecuteAsync(TellingOfNoAnswer(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionJoin), body, Client.GetBaseHeaders(), cancellationToken)), onNoAnswer),
                 "Join session", cancellationToken, actsForSignIn: signInNumber);
+        }
+
+        // Joining it again answers 200, so a retry is safe.
+        internal Task<SessionRecord> JoinByIdAsync(int signInNumber, string sessionId, Action onNoAnswer, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(TellingOfNoAnswer(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionJoinById(sessionId)), new object(), Client.GetBaseHeaders(), cancellationToken)), onNoAnswer),
+                "Join session by id", cancellationToken, actsForSignIn: signInNumber);
+        }
+
+        // Kept out of a retry: a lost answer may mean the player is seated, and a second try could seat them in another session.
+        internal Task<SessionRecord> QuickJoinAsync(int signInNumber, SessionSettingsBody body, Action onNoAnswer, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(TellingOfNoAnswer(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionQuickJoin), body, Client.GetBaseHeaders(), cancellationToken)), onNoAnswer),
+                "Quick join", cancellationToken, idempotent: false, actsForSignIn: signInNumber);
+        }
+
+        internal Task<PaginatedResponse<SessionListingRecord>> BrowseAsync(int signInNumber, string query, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(async () =>
+            {
+                PaginatedResponse<SessionListingRecord> page = await FlockHttpClient.GetAsync<PaginatedResponse<SessionListingRecord>>(
+                    $"{Url(FlockEndpoints.Sessions)}?{query}", Client.GetBaseHeaders(), cancellationToken);
+                if (page?.Items == null)
+                    throw new FlockNetworkException("The server's answer is missing what this call reads") { Hint = FlockErrorHints.NotFlocksAnswer };
+                return page;
+            }, "Browse sessions", cancellationToken, actsForSignIn: signInNumber);
+        }
+
+        // The same settings again change nothing, so a retry is safe.
+        internal Task<SessionRecord> UpdateAsync(int signInNumber, string sessionId, SessionSettingsBody body, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PatchAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionById(sessionId)), body, Client.GetBaseHeaders(), cancellationToken)),
+                "Update session", cancellationToken, actsForSignIn: signInNumber);
+        }
+
+        // Kept out of a retry: after a lost answer the player holds no seat, and a second try would be refused.
+        internal Task<SessionRecord> KickAsync(int signInNumber, string sessionId, string playerId, CancellationToken cancellationToken)
+        {
+            PlayerIdBody body = new PlayerIdBody { PlayerId = playerId };
+            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionKick(sessionId)), body, Client.GetBaseHeaders(), cancellationToken)),
+                "Remove player from session", cancellationToken, idempotent: false, actsForSignIn: signInNumber);
+        }
+
+        // A retry after a lost answer only makes another new code, and its answer is the one that counts.
+        internal Task<SessionRecord> NewJoinCodeAsync(int signInNumber, string sessionId, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionJoinCode(sessionId)), new object(), Client.GetBaseHeaders(), cancellationToken)),
+                "New join code", cancellationToken, actsForSignIn: signInNumber);
+        }
+
+        // Asking while a search is open changes nothing, so a retry is safe; none is made once sendNoMore is cancelled.
+        internal async Task<SessionRecord> FindReplacementPlayersAsync(int signInNumber, string sessionId, int timeLimitSeconds, CancellationToken sendNoMore, CancellationToken cancellationToken)
+        {
+            ReplacementSearchBody body = new ReplacementSearchBody { TimeLimitSeconds = timeLimitSeconds == 0 ? (int?)null : timeLimitSeconds };
+            using (CancellationTokenSource either = CancellationTokenSource.CreateLinkedTokenSource(sendNoMore, cancellationToken))
+            {
+                return await ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
+                    Url(FlockEndpoints.SessionReplacementSearch(sessionId)), body, Client.GetBaseHeaders(), cancellationToken)),
+                    "Find replacement players", either.Token, actsForSignIn: signInNumber);
+            }
+        }
+
+        // Retrying is safe: the caller reads "no search is open" after a lost answer as stopped.
+        internal Task<SessionRecord> StopFindingReplacementPlayersAsync(int signInNumber, string sessionId, CancellationToken cancellationToken)
+        {
+            return ExecuteAsync(async () => RequireSession(await FlockHttpClient.DeleteAsync<GenericResponse<SessionRecord>>(
+                Url(FlockEndpoints.SessionReplacementSearch(sessionId)), Client.GetBaseHeaders(), cancellationToken)),
+                "Stop finding replacement players", cancellationToken, actsForSignIn: signInNumber);
         }
 
         internal Task<SessionRecord> ReadAsync(int signInNumber, string sessionId, CancellationToken cancellationToken)
@@ -42,11 +115,12 @@ namespace Flock.Providers
         }
 
         // The live session the player is seated in, found without its id; refused with session_not_found when seated nowhere.
-        internal Task<SessionRecord> ReadCurrentAsync(int signInNumber, CancellationToken cancellationToken)
+        // With tryOnce, a failure is not tried again: the party refresh waits for this reading and repeats it anyway.
+        internal Task<SessionRecord> ReadCurrentAsync(int signInNumber, CancellationToken cancellationToken, bool tryOnce = false)
         {
             return ExecuteAsync(async () => RequireSession(await FlockHttpClient.GetAsync<GenericResponse<SessionRecord>>(
                 Url(FlockEndpoints.SessionCurrent), Client.GetBaseHeaders(), cancellationToken)),
-                "Read my session", cancellationToken, actsForSignIn: signInNumber);
+                "Read my session", cancellationToken, maxRetriesOverride: tryOnce ? 0 : (int?)null, actsForSignIn: signInNumber);
         }
 
         // Keeps the seat and answers the session as it is now; a second beat after a lost answer only keeps it again.
@@ -65,12 +139,12 @@ namespace Flock.Providers
                 "Leave session", cancellationToken, actsForSignIn: signInNumber);
         }
 
-        // Kept out of a retry: after a lost answer the session is over, and a second try would say it was not found.
-        internal Task<SessionRecord> EndAsync(int signInNumber, string sessionId, CancellationToken cancellationToken)
+        // Kept out of a retry: after a lost answer the session is over, and a second try would say it was not found. One the game never held is sent again.
+        internal Task<SessionRecord> EndAsync(int signInNumber, string sessionId, CancellationToken cancellationToken, bool sendAgain = false)
         {
             return ExecuteAsync(async () => RequireSession(await FlockHttpClient.PostAsync<GenericResponse<SessionRecord>>(
                 Url(FlockEndpoints.SessionEnd(sessionId)), new object(), Client.GetBaseHeaders(), cancellationToken)),
-                "End session", cancellationToken, idempotent: false, actsForSignIn: signInNumber);
+                "End session", cancellationToken, idempotent: sendAgain, actsForSignIn: signInNumber);
         }
 
         // Kept out of a retry: after a lost answer the player is no longer the host, and a second try would be refused.

@@ -169,6 +169,12 @@ namespace Flock.Tests
             new object[] { 403, typeof(FlockAuthException), "{\"detail\":{\"code\":\"shop.player_mismatch\",\"message\":\"player_id does not match the signed-in player\"}}", FlockErrorCode.ShopPlayerMismatch },
             new object[] { 422, typeof(FlockValidationException), "{\"detail\":{\"code\":\"shop.player_required\",\"message\":\"Send the player's token, or name player_id in the body\"}}", FlockErrorCode.ShopPlayerRequired },
             new object[] { 422, typeof(FlockValidationException), "{\"detail\":{\"code\":\"shop.purchase_not_found\",\"message\":\"Unknown purchase status 'done'\"}}", FlockErrorCode.ShopPurchaseNotFound },
+            // Google Play connected without a key file, a wrong package name, and a web checkout for a player with no wallet: read in the server's code.
+            new object[] { 422, typeof(FlockValidationException), "{\"detail\":{\"code\":\"payment_provider.store_credentials_rejected\",\"message\":\"Google rejected this game's store credentials (Flock cannot act as store@studio.iam.gserviceaccount.com (HTTP 403)); the studio's payment settings need fixing before receipts can be verified\"}}", FlockErrorCode.PaymentProviderStoreCredentialsRejected },
+            new object[] { 503, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"payment_provider.store_unavailable\",\"message\":\"Google could not be asked about this receipt (Google refused Flock's own token); try again later\"}}", FlockErrorCode.PaymentProviderStoreUnavailable },
+            new object[] { 422, typeof(FlockValidationException), "{\"detail\":{\"code\":\"payment_provider.receipt_invalid\",\"message\":\"Receipt rejected: Google returned 400\"}}", FlockErrorCode.PaymentProviderReceiptInvalid },
+            new object[] { 404, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"shop.wallet_not_found\",\"message\":\"Player wallet not found\"}}", FlockErrorCode.ShopWalletNotFound },
+            new object[] { 404, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"shop.currency_template_not_found\",\"message\":\"Currency template not found for the provided game version\"}}", FlockErrorCode.ShopCurrencyTemplateNotFound },
         };
 
         [TestCaseSource(nameof(PaymentRefusals))]
@@ -225,6 +231,32 @@ namespace Flock.Tests
             new object[] { FlockErrorCode.ShopPlayerMismatch, "Leave playerId out", false },
             // Consuming while signed in answers another player's entry as not found (the same hardening).
             new object[] { FlockErrorCode.PlayerInventoryInventoryEntryNotFound, "another player's", false },
+            // What a paying player's purchase needs, and causes a first reading of the code missed.
+            new object[] { FlockErrorCode.PaymentProviderCredentialsUnreadable, "already paid the store", false },
+            new object[] { FlockErrorCode.PaymentProviderProviderNotFound, "already paid the store", false },
+            new object[] { FlockErrorCode.PaymentProviderReceiptProductMismatch, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopPlayerNotFound, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopItemNotFound, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopWalletNotFound, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopCurrencyTemplateNotFound, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopMalformedReward, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopPackGrantsNothing, "already paid the store", false },
+            new object[] { FlockErrorCode.ShopRewardCurrencyNotHeld, "already paid the store", false },
+            new object[] { FlockErrorCode.PaymentProviderCredentialsUnreadable, "three days", false },
+            new object[] { FlockErrorCode.PaymentProviderStoreCredentialsRejected, "three days", false },
+            new object[] { FlockErrorCode.PaymentProviderStoreCredentialsRejected, "Flock cannot act as", true },
+            new object[] { FlockErrorCode.PaymentProviderStoreCredentialsRejected, "connect Google Play again", false },
+            new object[] { FlockErrorCode.PaymentProviderStoreCredentialsRejected, "Google Play Android Developer API", false },
+            new object[] { FlockErrorCode.PaymentProviderStoreUnavailable, "its own Google token", false },
+            new object[] { FlockErrorCode.PaymentProviderReceiptBelongsToAnotherPlayer, "GetStoreAccountTokenAsync", false },
+            new object[] { FlockErrorCode.PaymentProviderReceiptInvalid, "Google returned 400", true },
+            new object[] { FlockErrorCode.PaymentProviderReceiptInvalid, "package name", false },
+            new object[] { FlockErrorCode.PaymentProviderReceiptInvalid, "bundle id", false },
+            new object[] { FlockErrorCode.ShopWalletNotFound, "web checkout", false },
+            new object[] { FlockErrorCode.ShopCurrencyTemplateNotFound, "web checkout", false },
+            new object[] { FlockErrorCode.ShopWalletNotFound, "signs in again", false },
+            new object[] { FlockErrorCode.ShopWalletNotFound, "never given one", false },
+            new object[] { FlockErrorCode.ShopNotARealCurrencyItem, "leaves the currency out", false },
         };
 
         [TestCaseSource(nameof(PaymentCauses))]
@@ -268,6 +300,21 @@ namespace Flock.Tests
             Assert.AreEqual(FlockErrorCode.Unknown, FlockErrorCodes.Parse(""));
         }
 
+        [Test]
+        public void Parse_CodeTheServerWritesInCapitals_IsItsMember()
+        {
+            Assert.AreEqual("ApiCallsLimitExceeded", FlockErrorCodes.Parse("API_CALLS_LIMIT_EXCEEDED").ToString());
+            Assert.AreEqual("AnalyticsEventsLimitExceeded", FlockErrorCodes.Parse("ANALYTICS_EVENTS_LIMIT_EXCEEDED").ToString());
+        }
+
+        // The settings a matchmaking fix sends a developer to, by the names the dashboard shows.
+        [TestCase(FlockErrorCode.MatchmakingPartyTooLarge, "Max Players")]
+        [TestCase(FlockErrorCode.MatchmakingPartyTooLarge, "Players per team")]
+        [TestCase(FlockErrorCode.MatchmakingSearchInputRequired, "Same region only")]
+        [TestCase(FlockErrorCode.MatchmakingSearchInputRequired, "Similar skill only")]
+        public void AMatchmakingFix_NamesTheDashboardsOwnSetting(FlockErrorCode code, string setting)
+            => StringAssert.Contains("\"" + setting + "\"", FlockErrorHints.For(code));
+
         // Builds a FlockException carrying a given wire code, same as the pipeline would.
         private static FlockException Exc(string code) => new FlockException("test") { Code = code };
 
@@ -307,6 +354,14 @@ namespace Flock.Tests
             new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"matchmaking.ticket_not_cancelable\",\"message\":\"This ticket is no longer queued\"}}", FlockErrorCode.MatchmakingTicketNotCancelable },
             new object[] { 404, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"matchmaking.ticket_not_found\",\"message\":\"Ticket not found\"}}", FlockErrorCode.MatchmakingTicketNotFound },
             new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"matchmaking.version_mismatch\",\"message\":\"Player 01M46J4VCTQ54NSPP206GSA069 is on a different game version than the party leader, and this queue matches same-version players only\"}}", FlockErrorCode.MatchmakingVersionMismatch },
+            new object[] { 404, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.backfill_not_found\",\"message\":\"No backfill request is open for this session\"}}", FlockErrorCode.MultiplayerBackfillNotFound },
+            new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.backfill_unavailable\",\"message\":\"Only a session formed by a matchmaking queue can be backfilled\"}}", FlockErrorCode.MultiplayerBackfillUnavailable },
+            new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.no_open_seats\",\"message\":\"The session already holds 4 of the queue's 4 players\"}}", FlockErrorCode.MultiplayerNoOpenSeats },
+            new object[] { 400, typeof(FlockValidationException), "{\"detail\":{\"code\":\"multiplayer.cannot_kick_host\",\"message\":\"The host cannot be kicked; leave or hand over hosting instead\"}}", FlockErrorCode.MultiplayerCannotKickHost },
+            new object[] { 403, typeof(FlockAuthException), "{\"detail\":{\"code\":\"multiplayer.kicked\",\"message\":\"The host removed you from this session\"}}", FlockErrorCode.MultiplayerKicked },
+            new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.max_players_below_seated\",\"message\":\"3 players are seated\"}}", FlockErrorCode.MultiplayerMaxPlayersBelowSeated },
+            new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.session_closed\",\"message\":\"This session is closed to new players\"}}", FlockErrorCode.MultiplayerSessionClosed },
+            new object[] { 403, typeof(FlockAuthException), "{\"detail\":{\"code\":\"game_command.currency_server_only\",\"message\":\"Only the server can change currency in this game\"}}", FlockErrorCode.GameCommandCurrencyServerOnly },
             new object[] { 409, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.already_in_session\",\"message\":\"Player is already in a live multiplayer session for this game\"}}", FlockErrorCode.MultiplayerAlreadyInSession },
             new object[] { 404, typeof(FlockNetworkException), "{\"detail\":{\"code\":\"multiplayer.invalid_join_code\",\"message\":\"Join code is not valid\"}}", FlockErrorCode.MultiplayerInvalidJoinCode },
             new object[] { 400, typeof(FlockValidationException), "{\"detail\":{\"code\":\"multiplayer.invalid_join_token\",\"message\":\"Join token is not valid\"}}", FlockErrorCode.MultiplayerInvalidJoinToken },

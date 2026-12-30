@@ -209,6 +209,44 @@ namespace Flock.Tests.Editor
             Assert.Throws<FlockValidationException>(() => Run(() => client.Authentication.RegisterWithEmailAsync("p@x.com", "pw")));
         }
 
+        // The empty answer alone tells the developer nothing.
+        [Test]
+        public void Register_EmailAlreadyRegistered_WarnsToSignInInstead()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.PlayerRegister, FlockFakeTransport.Coded(400, "player.email_already_registered"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                Assert.IsNull(h.Run(() => h.Client.Authentication.RegisterWithEmailAsync("p@x.com", "pw")));
+
+                Assert.IsTrue(h.Logger.Logged(h.Logger.Warnings, "That email already has an account"), string.Join("\n", h.Logger.Warnings));
+                Assert.IsTrue(h.Logger.Logged(h.Logger.Warnings, "LoginWithEmailAsync"));
+                Assert.IsFalse(h.Logger.Logged(h.Logger.Warnings, "p@x.com"), "Never the address itself");
+            }
+        }
+
+        // A game's own cancel is not a failure of the sign-in, nor a fault to report.
+        [TestCase(true)]
+        [TestCase(false)]
+        public void ACancelledSignIn_EndsAsCancelled(bool login)
+        {
+            using (CancellationTokenSource cancel = new CancellationTokenSource())
+            using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport().Default(request =>
+            {
+                cancel.Cancel();
+                cancel.Token.ThrowIfCancellationRequested();
+                return null;
+            })))
+            {
+                Assert.Catch<OperationCanceledException>(() => h.Run(() => login
+                    ? h.Client.Authentication.LoginWithEmailAsync("p@x.com", "pw", cancel.Token)
+                    : h.Client.Authentication.RegisterWithEmailAsync("p@x.com", "pw", cancellationToken: cancel.Token)));
+
+                Assert.IsFalse(h.Client.IsAuthenticated);
+                CollectionAssert.IsEmpty(h.Logger.Errors, "Nothing to report");
+            }
+        }
+
         // Documented on the public docs site, so lock it: register goes through the same path as login.
         [Test]
         public void Register_Success_SignsThePlayerIn()
@@ -813,9 +851,58 @@ namespace Flock.Tests.Editor
         private sealed class MemoryTokenStore : ITokenStore
         {
             public StoredTokens Saved;
-            public override void Save(string accessToken, string refreshToken) => Saved = new StoredTokens { AccessToken = accessToken, RefreshToken = refreshToken };
+            public Action Changed;
+            public override void Save(string accessToken, string refreshToken)
+            {
+                Saved = new StoredTokens { AccessToken = accessToken, RefreshToken = refreshToken };
+                Changed?.Invoke();
+            }
             public override StoredTokens Load() => Saved;
-            public override void Clear() => Saved = null;
+            public override void Clear()
+            {
+                Saved = null;
+                Changed?.Invoke();
+            }
+        }
+
+        // The game's own code runs inside a sign-in and a sign-out (here its token store); the next start's listeners hear nothing of one it shut down.
+        [Test]
+        public void ASignInOrOutThatShutsFlockDown_IsNotAnnouncedToTheNextStart([Values] bool signsOut, [Values] bool shutsDown)
+        {
+            MemoryTokenStore store = new MemoryTokenStore();
+            using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport().Default(request =>
+                FlockFakeTransport.Ok("{\"access_token\":\"" + MakeJwt("player-a", 3600) + "\",\"refresh_token\":\"r-1\"}")), config => config.TokenStore = store))
+            {
+                if (signsOut)
+                    h.LoginAs("player-a");
+                int announced = 0;
+                Action<FlockAuthInfo> signedIn = _ => announced++;
+                Action signedOut = () => announced++;
+                store.Changed = () =>
+                {
+                    store.Changed = null;
+                    if (shutsDown)
+                        FlockClient.Shutdown();
+                    FlockEvents.OnAuthenticated += signedIn;
+                    FlockEvents.OnLoggedOut += signedOut;
+                };
+                try
+                {
+                    if (signsOut)
+                        h.Client.Authentication.Logout();
+                    else
+                        h.Run(() => h.Client.Authentication.LoginWithDeviceAsync("device-1"));
+                }
+                catch (FlockException) when (shutsDown)
+                {
+                }
+                finally
+                {
+                    FlockEvents.OnAuthenticated -= signedIn;
+                    FlockEvents.OnLoggedOut -= signedOut;
+                }
+                Assert.AreEqual(shutsDown ? 0 : 1, announced);
+            }
         }
 
         // A game can build its own config: it sets the Game Version ID and a token store of its own, a null analytics config

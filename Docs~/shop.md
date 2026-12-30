@@ -285,8 +285,8 @@ public static class ShopScreen
 
 - **`GetWalletAsync`** reads the player data of the template tagged `currency`: `GameCurrencies` and `RealCurrencies` by code,
   `BalanceOf(code)` (0 when not held) and `Holds(code)`. It is read through the player-data cache, which purchases, store
-  redemptions and fund grants keep current. A player with no wallet row (registered before the currency template existed, or
-  under another Game Version) throws `FlockValidationException` saying so. A purchase's or consume's `Balances` is the same
+  redemptions and fund grants keep current. A player with no wallet row (registered before any currency template existed, or
+  under another Game Version and not signed in since) throws `FlockValidationException` saying so. A purchase's or consume's `Balances` is the same
   reading of the wallet it returned.
 - **`CanAfford(item)`** is true for an item paid from the wallet whose currency the wallet holds at least `Price` of. It reads
   false for a real-money item, which is bought through a store. Codes match exactly, as the server matches them.
@@ -422,7 +422,8 @@ public class RealMoneyShop : MonoBehaviour
         Debug.Log(check.IsReady ? "The store is set up" : $"Not ready: {check.NotChecked}");
     }
 
-    // Every real-money purchase Flock delivers, the ones PurchaseAsync answers included: refresh the wallet and inventory here.
+    // Every real-money purchase Flock delivers, the ones PurchaseAsync answers included: refresh the wallet and inventory here,
+    // and after each sign-in (one delivered after FlockClient.Shutdown raises nothing).
     private void HandlePurchaseCompleted(ShopItem item, PurchaseResult result)
     {
         Debug.Log($"Delivered {item.Name}");
@@ -440,7 +441,7 @@ public class RealMoneyShop : MonoBehaviour
   build names `PaymentProviders.AppleAppStore`, and a game with several active gateways names `Stripe`, `Tap` or `Moyasar`.
   `IsWebCheckout` and `PaymentProvider` say which it connected. It reads the game's shops; a store also registers each item that
   has a product id for it: a currency pack or consumable as a consumable product, a standard item as a one-time product (other
-  kinds are not sold here). Connect once and
+  kinds are not sold here, see [what to sell](#what-a-store-may-sell)). Connect once and
   keep the result: a second `ConnectAsync` while it is connected is refused, so `Dispose` it before connecting again (an item
   added in the Flock dashboard later is sold from the next connection). A connection made before the Flock client was created
   again no longer acts; connect again under the new client. Once disposed, `PurchaseAsync` refuses real-money items again.
@@ -454,11 +455,14 @@ public class RealMoneyShop : MonoBehaviour
   left unpaid.
   When Flock refuses a purchase the player paid for, it throws `FlockException` (its `ErrorCode` and `Hint` say why), the purchase
   stays unfinished, and `PurchaseNotDelivered` reports it.
+- **One store purchase at a time.** While one is under way, or its dialog is still open after the call was cancelled, another
+  real-money `PurchaseAsync` is refused with `FlockValidationException`; turn the buy buttons off meanwhile. If the store never
+  answered and no dialog is on screen, `Dispose` the store and connect again.
 - **An item switched off in the dashboard** (Inactive, the item or its shop) is not shown to players and not sold. Players'
   shop reads leave it out; a wallet purchase of it is refused with `ShopItemNotForSale`, and so is a real-money one, checked with
   the server just before the store's dialog, so a game still showing an older copy of the shop never takes the payment. Either
   refusal drops the SDK's cached shops, so reading them again shows it gone. A purchase the player already paid for is still
-  delivered: the store connection keeps the products it sold (with the offline cache on, per game), so an unfinished purchase of
+  delivered: the store connection keeps the products it sold (per game, whatever the offline cache's setting), so an unfinished purchase of
   an item the shops no longer list comes back and is sent to Flock at the next launch, and restoring still delivers it. One whose
   item was deleted is reported through `PurchaseNotDelivered`.
 - **A pending purchase** (a slow way to pay, or "Ask to Buy") answers with `Status` `pending` (`IsPaid` false); once paid it is
@@ -468,8 +472,10 @@ public class RealMoneyShop : MonoBehaviour
   in, it is refused for that player and not sent again in that launch). A player who signs out or changes before the dialog opens
   buys nothing.
 - **Purchases left unfinished** (a crash, a lost connection, a refusal) come back from the store at the next launch. Once a
-  player is signed in, each is sent to Flock once a launch: delivered ones raise `PurchaseCompleted`, refused ones
-  `PurchaseNotDelivered` and stay unfinished for the next launch. Store purchases of products no Flock item sells are left to
+  player is signed in, each is sent to Flock once a launch: delivered ones raise `PurchaseCompleted` (one refunded since raises nothing), refused ones
+  `PurchaseNotDelivered` and stay unfinished for the next launch. One whose sending a sign-out or an expired sign-in ended is sent
+  again at the next sign-in, and not reported meanwhile; one sent while another player was signed in is sent again when its buyer
+  signs in. Store purchases of products no Flock item sells are left to
   the game. A product two items share is sold only through `PurchaseAsync`, which names the item.
 - **In the editor** the build target picks, and Unity IAP's fake store answers for a store (define `IAP_FAKE_STORE_DEFAULT` to
   buy without its dialog): switch the build target to Android or iOS, or name the store,
@@ -484,18 +490,27 @@ public class RealMoneyShop : MonoBehaviour
   and has Flock deliver each to the signed-in player; `Restored` lists their items. A purchase Flock delivered before grants
   nothing more; one Flock refuses (bought for another player) is listed in `NotDelivered`, and the store's purchases are not
   finished again. A purchase still unfinished, one Flock could not be reached for earlier in this launch included, is sent
-  again and arrives through `PurchaseCompleted` (or `PurchaseNotDelivered`), not in `Restored`. Apple asks the player to sign
+  again and arrives through `PurchaseCompleted` (or `PurchaseNotDelivered`), not in `Restored`. One already being sent is waited
+  for, not sent twice. Apple asks the player to sign
   in to the store for it, so start it from a button. It throws `FlockException`
   when the store cannot list the purchases, and on Apple when the player does not sign in to the store. Through a web checkout
   Flock already holds what the player bought: it reads the player's checkouts still open again, and both lists are empty.
 - **`CheckSetupAsync`** is for the developer: `NotFoundInTheStore`, `MissingProductId`, and `ServerCanCheckPurchases`, measured
   by asking the server to redeem a made-up purchase, which the store answers as unknown when the game's keys work (`ServerProblem`
-  holds the refusal when they do not); `IsReady` is true when nothing needs fixing. Nothing is bought and nothing is recorded. In
+  holds the refusal when they do not, or says the server accepted the made-up purchase and so checks nothing); `IsReady` is true when nothing needs fixing. Nothing is bought and nothing is recorded. In
   the editor the fake store finds every product, so only the keys are checked there. Through a web checkout only a checkout shows
   whether a gateway is connected, so `NotChecked` says so and `IsReady` stays false: buy an item with the gateway's test card.
 - The events are raised on the main thread; `Dispose` stops listening.
 - **Unity IAP 4.x:** copy [`recipes/FlockUnityIap4Store.cs`](recipes/FlockUnityIap4Store.cs) into the game. It holds each purchase until
   `RedeemStoreReceiptAsync` has delivered it, then confirms it.
+
+### What a store may sell
+
+Sell one-time products only, one unit per purchase:
+
+- **No subscriptions.** Flock does not deliver them: the store would charge the player and nothing would be granted.
+- **No multi-quantity purchases.** Leave Google Play's multi-quantity option off for the product. Flock delivers one unit per
+  purchase, so a player who paid for three would get one.
 
 ### Through a web checkout
 

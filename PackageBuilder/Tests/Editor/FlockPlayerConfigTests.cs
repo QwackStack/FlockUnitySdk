@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using Flock.Exceptions;
 using Flock.Http;
@@ -531,6 +532,35 @@ namespace Flock.Tests.Editor
                 GoOnline(sdk);
                 Assert.AreEqual(ALives, Read(sdk));
                 Assert.AreEqual(2, sdk.Transport.CountTo(PlayerRoute), "Read again once online");
+            }
+        }
+
+        // A hotel's sign-in page is no answer of the server's: the player keeps their own values, and is asked for again.
+        [Test]
+        public void ASignInPageOfTheNetwork_ServesThePlayersSavedCopy()
+        {
+            string folder = Path.Combine(Path.GetTempPath(), "flock_config_page_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                FlockTestClient first = FlockTestClient.Create(Transport(), config => config.OfflineCacheDirectory = folder);
+                first.SetReachable(true);
+                first.LoginWithToken(TokenA, "refresh-a");
+                Assert.AreEqual(ALives, Read(first));
+                Flock.FlockClient.Shutdown();
+
+                FlockFakeTransport page = Transport().On(PlayerRoute, FlockFakeTransport.Ok("<html>Welcome to the hotel</html>"));
+                using (FlockTestClient next = FlockTestClient.Create(page, config => config.OfflineCacheDirectory = folder))
+                {
+                    next.SetReachable(true);
+                    next.LoginWithToken(TokenA, "refresh-a");
+                    Assert.AreEqual(ALives, Read(next), "Not the game's value");
+                    Assert.AreEqual(1, page.CountTo(PlayerRoute), "Control: the page was the answer");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, true);
             }
         }
     }

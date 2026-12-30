@@ -45,6 +45,9 @@ namespace Flock.Providers
             });
         }
 
+        /// <summary>Stops renewing an opening, so the relay lets it lapse.</summary>
+        internal void LetOpeningGo(uint ip) => _renewals.RemoveAll(renewal => renewal.Kind == RenewalKind.Opening && renewal.Address == ip);
+
         /// <summary>Binds <paramref name="channel"/> to <paramref name="peer"/> now, and renews it from then on.</summary>
         internal void BindChannel(FlockRelayPeer peer, ushort channel, long now)
         {
@@ -104,6 +107,9 @@ namespace Flock.Providers
 
         private void Renewed(Renewal renewal, int code, string words, FlockRelayWire.Message answer)
         {
+            // Let go while its renewal was on its way: whatever the relay says of it changes nothing.
+            if (!_renewals.Contains(renewal))
+                return;
             renewal.Sent = false;
             long now = FlockRelayClock.Now();
             if (code == 0)

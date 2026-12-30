@@ -180,40 +180,6 @@ namespace Flock.Tests.Editor
         }
 
         [Test]
-        public void AFullListThatLacksTheName_SaysTheListMayBeCut()
-        {
-            List<string> idsAndNames = new List<string>();
-            for (int i = 0; i < 200; i++)
-            {
-                idsAndNames.Add("01M4AFMDXH35GY8S6MWXQ7A" + i.ToString("000"));
-                idsAndNames.Add("queue-" + i);
-            }
-            FlockFakeTransport transport = new FlockFakeTransport();
-            transport.On(Queues, FlockFakeTransport.Ok(QueueList(idsAndNames.ToArray())));
-            using (FlockTestClient h = FlockTestClient.Create(transport))
-            {
-                Assert.AreEqual("01M4AFMDXH35GY8S6MWXQ7A199", FindId(h, "queue-199"));
-
-                StringAssert.Contains("200 oldest", FindFails(h, "queue-200").Hint);
-            }
-        }
-
-        [Test]
-        public void AListOneShortOfFull_DoesNotSayItMayBeCut()
-        {
-            List<string> idsAndNames = new List<string>();
-            for (int i = 0; i < 199; i++)
-            {
-                idsAndNames.Add("01M4AFMDXH35GY8S6MWXQ7A" + i.ToString("000"));
-                idsAndNames.Add("queue-" + i);
-            }
-            FlockFakeTransport transport = new FlockFakeTransport();
-            transport.On(Queues, FlockFakeTransport.Ok(QueueList(idsAndNames.ToArray())));
-            using (FlockTestClient h = FlockTestClient.Create(transport))
-                StringAssert.DoesNotContain("oldest", FindFails(h, "queue-200").Hint);
-        }
-
-        [Test]
         public void AFailedRead_IsNotKept_SoTheNextFindReadsAgain()
         {
             FlockFakeTransport transport = new FlockFakeTransport();

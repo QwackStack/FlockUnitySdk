@@ -85,6 +85,7 @@ namespace Flock.Tests.PlayMode
 
         internal FakeMatchmakingServer()
         {
+            Sessions.Parties = Parties;
             Parties.RosterChanged = partyId => StopPartySearch(partyId, "party_changed");
         }
 

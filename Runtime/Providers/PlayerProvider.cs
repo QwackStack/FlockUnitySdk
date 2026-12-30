@@ -56,7 +56,9 @@ namespace Flock.Providers
             if (string.IsNullOrEmpty(data.PlayerTemplateId))
                 return;
 
-            if (_playerDataByPlayerCache.TryGetValue(data.PlayerId, out Dictionary<string, PlayerData> byTemplate))
+            // Two answers can arrive out of order: the row the server changed last stays. An equal time is taken, as a grant's answer can carry the time of the change before it.
+            if (_playerDataByPlayerCache.TryGetValue(data.PlayerId, out Dictionary<string, PlayerData> byTemplate)
+                && !(byTemplate.TryGetValue(data.PlayerTemplateId, out PlayerData kept) && kept.Id == data.Id && kept.UpdatedAt > data.UpdatedAt))
                 byTemplate[data.PlayerTemplateId] = data.LeaderboardRefusals != null && data.LeaderboardRefusals.Count > 0
                     ? data.WithoutLeaderboardRefusals()
                     : data;
@@ -130,24 +132,25 @@ namespace Flock.Providers
             }, "Fetch player data list", cancellationToken);
         }
 
-        internal Task<List<PlayerTemplateSchema>> GetTemplatesAsync(CancellationToken cancellationToken = default)
+        internal async Task<List<PlayerTemplateSchema>> GetTemplatesAsync(CancellationToken cancellationToken = default)
         {
             if (_allTemplatesFetched)
-                return Task.FromResult(new List<PlayerTemplateSchema>(_templatesById.Values));
+                return new List<PlayerTemplateSchema>(_templatesById.Values);
             if (_allTemplatesFetchTask != null)
-                return _allTemplatesFetchTask;
+                return await WaitForSharedReadAsync(_allTemplatesFetchTask, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
             // Never pin a task that already finished — see the same guard in FlockAssetProvider.GetAllAsync.
-            Task<List<PlayerTemplateSchema>> fetch = FetchAllTemplatesAsync(cancellationToken);
+            Task<List<PlayerTemplateSchema>> fetch = FetchAllTemplatesAsync(CancellationToken.None);
             _allTemplatesFetchTask = fetch.IsCompleted ? null : fetch;
-            return fetch;
+            return await WaitForSharedReadAsync(fetch, cancellationToken);
         }
 
         private async Task<List<PlayerTemplateSchema>> FetchAllTemplatesAsync(CancellationToken cancellationToken)
         {
             try
             {
-                List<PlayerTemplateSchema> templates = await FetchWithSnapshotAsync(
+                return await FetchToKeepAsync(
                     SnapshotCategory, "all", async () =>
                     {
                         string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerTemplate}";
@@ -155,12 +158,12 @@ namespace Flock.Providers
                             url, Client.GetBaseHeaders(), cancellationToken);
                         ValidateResponse(response);
                         return response.Result;
-                    }, "Fetch player templates", cancellationToken);
-
-                foreach (PlayerTemplateSchema t in templates)
-                    IndexTemplate(t);
-                _allTemplatesFetched = true;
-                return templates;
+                    }, "Fetch player templates", templates =>
+                    {
+                        foreach (PlayerTemplateSchema t in templates)
+                            IndexTemplate(t);
+                        _allTemplatesFetched = true;
+                    }, cancellationToken);
             }
             finally
             {
@@ -173,14 +176,18 @@ namespace Flock.Providers
             RequireNotEmpty(playerTemplateId, "Player Template ID");
             if (_templatesById.TryGetValue(playerTemplateId, out PlayerTemplateSchema cached))
                 return cached;
+            if (TryFindInSavedLists(template => template.Id == playerTemplateId, out PlayerTemplateSchema saved))
+                return saved;
 
+            int dropsWhenSent = ReadsDropped;
             return await ExecuteAsync(async () =>
             {
                 string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerTemplateById(playerTemplateId)}";
                 GenericResponse<PlayerTemplateSchema> response = await FlockHttpClient.GetAsync<GenericResponse<PlayerTemplateSchema>>(
                     url, Client.GetBaseHeaders(), cancellationToken);
                 ValidateResponse(response);
-                IndexTemplate(response.Result);
+                if (dropsWhenSent == ReadsDropped)
+                    IndexTemplate(response.Result);
                 return response.Result;
             }, $"Fetch player template {playerTemplateId}", cancellationToken);
         }
@@ -190,14 +197,18 @@ namespace Flock.Providers
             RequireNotEmpty(name, "Player Template Name");
             if (_templateIdByName.TryGetValue(name, out string id) && _templatesById.TryGetValue(id, out PlayerTemplateSchema cached))
                 return cached;
+            if (TryFindInSavedLists(template => template.Name == name, out PlayerTemplateSchema saved))
+                return saved;
 
+            int dropsWhenSent = ReadsDropped;
             return await ExecuteAsync(async () =>
             {
                 string url = $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.PlayerTemplateByName(name)}";
                 GenericResponse<PlayerTemplateSchema> response = await FlockHttpClient.GetAsync<GenericResponse<PlayerTemplateSchema>>(
                     url, Client.GetBaseHeaders(), cancellationToken);
                 ValidateResponse(response);
-                IndexTemplate(response.Result);
+                if (dropsWhenSent == ReadsDropped)
+                    IndexTemplate(response.Result);
                 return response.Result;
             }, $"Fetch player template by name {name}", cancellationToken);
         }
@@ -214,7 +225,8 @@ namespace Flock.Providers
         /// Resolves the current authenticated player's PlayerData for a given template,
         /// using <see cref="FlockClient.CurrentPlayerId"/>. Returns null if no row exists.
         /// First call paginates and caches all the player's PlayerData; subsequent
-        /// calls (any template) are served from memory until <see cref="ClearCache"/>.
+        /// calls (any template) are served from memory until <see cref="ClearCache"/>,
+        /// except that a row missing from memory is asked for again while online.
         /// </summary>
         public async Task<PlayerData> GetMyDataByTemplateAsync(string playerTemplateId, CancellationToken cancellationToken = default)
         {
@@ -224,7 +236,10 @@ namespace Flock.Providers
                 throw Client.NoPlayerSignedIn();
             RequireNotEmpty(playerId, "Signed-in player's id", FlockErrorHints.SignInFirst);
 
-            Dictionary<string, PlayerData> byTemplate = await GetOrFetchByTemplateAsync(playerId, cancellationToken);
+            bool keptEarlier = _playerDataByPlayerCache.TryGetValue(playerId, out Dictionary<string, PlayerData> byTemplate);
+            // The server may have made the row since the kept ones were read.
+            if (!keptEarlier || (!byTemplate.ContainsKey(playerTemplateId) && IsServerReachable()))
+                byTemplate = await FetchByTemplateAsync(playerId, cancellationToken);
             if (byTemplate.TryGetValue(playerTemplateId, out PlayerData pd))
                 return pd;
 
@@ -257,23 +272,22 @@ namespace Flock.Providers
             if (wallet == null)
                 throw new FlockValidationException("The signed-in player has no wallet in this Game Version")
                 {
-                    Hint = "The server makes a player's wallet when the player registers, from the Game Version's currency template, so a player who registered before that template existed, or under another Game Version, has none. Create the currency template first, then register the player under this build's Game Version."
+                    Hint = FlockErrorHints.PlayerHasNoWallet
                 };
             return FlockWallet.From(wallet);
         }
 
-        private Task<Dictionary<string, PlayerData>> GetOrFetchByTemplateAsync(string playerId, CancellationToken cancellationToken)
+        private async Task<Dictionary<string, PlayerData>> FetchByTemplateAsync(string playerId, CancellationToken cancellationToken)
         {
-            if (_playerDataByPlayerCache.TryGetValue(playerId, out Dictionary<string, PlayerData> cached))
-                return Task.FromResult(cached);
             if (_playerDataFetchTasks.TryGetValue(playerId, out Task<Dictionary<string, PlayerData>> inFlight))
-                return inFlight;
+                return await WaitForSharedReadAsync(inFlight, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            Task<Dictionary<string, PlayerData>> task = FetchAndCacheAsync(playerId, cancellationToken);
-            // Never keep a read that already ended (a token already cancelled ends it at once): its own clean-up ran before it was kept.
+            Task<Dictionary<string, PlayerData>> task = FetchAndCacheAsync(playerId, CancellationToken.None);
+            // Never keep a read that already ended: its own clean-up ran before it was kept.
             if (!task.IsCompleted)
                 _playerDataFetchTasks[playerId] = task;
-            return task;
+            return await WaitForSharedReadAsync(task, cancellationToken);
         }
 
         private async Task<Dictionary<string, PlayerData>> FetchAndCacheAsync(string playerId, CancellationToken cancellationToken)
@@ -288,8 +302,8 @@ namespace Flock.Providers
                 // The server has not had the writes still queued for it, so they are laid over its answer as they were over the copy.
                 Client.Commands?.OverlayQueuedWrites(byTemplate.Values);
 #endif
-                // Dropped while on its way: the answer may be from before a change, so it is handed back but not kept.
-                if (_playerDataDrops == dropsWhenSent)
+                // Dropped while on its way, the answer may be from before a change; with its player gone, it lacks their queued writes: handed back, not kept.
+                if (_playerDataDrops == dropsWhenSent && Client.CurrentPlayerId == playerId)
                     _playerDataByPlayerCache[playerId] = byTemplate;
                 return byTemplate;
             }

@@ -398,6 +398,43 @@ namespace Protokite.Playtest.Tests
         public void TheSetupWindowNamesTheAnswerInPlainWords(ProtokitePlaytestUploadNetworkChoice choice, string shown)
             => Assert.AreEqual(shown, Protokite.Playtest.Editor.ProtokitePlaytestWindow.UploadNetworkAnswerAsRead(choice));
 
+        [Test]
+        public void ABuildThatAsksOnEveryLaunchForgetsTheLastPlayersAnswerButHoldsTheirRecordingsBack()
+        {
+            Assert.IsTrue(new ProtokitePlaytestUploadNetworkFile(_settings.UploadNetworkFilePath).Save(ProtokitePlaytestUploadNetworkChoice.WiFiOnly));
+            ProtokitePlaytest.NetworkForTesting = () => NetworkReachability.ReachableViaCarrierDataNetwork;
+            try
+            {
+                Assert.AreEqual(ProtokitePlaytestUploadNetworkChoice.WiFiOnly, ProtokitePlaytest.PlayersUploadNetworkAnswer, "Control: asked once, the answer is kept");
+                ProtokitePlaytest.ResetForNewLaunch();
+                ProtokitePlaytest.NetworkForTesting = () => NetworkReachability.ReachableViaCarrierDataNetwork;
+                _settings.Settings.AskForPlaytestConsentOnEveryLaunch = true;
+                Assert.AreEqual(ProtokitePlaytestUploadNetworkChoice.NotAnswered, ProtokitePlaytest.PlayersUploadNetworkAnswer, "This player is asked");
+                Assert.IsTrue(ProtokitePlaytest.UploadsWaitForWiFi(), "What the last one recorded still waits for the network they chose");
+                Assert.IsTrue(ProtokitePlaytest.SetPlaytestUploadNetwork(ProtokitePlaytestUploadNetworkChoice.WiFiAndMobileData));
+                Assert.IsFalse(ProtokitePlaytest.UploadsWaitForWiFi(), "Until this one answers");
+            }
+            finally
+            {
+                ProtokitePlaytest.NetworkForTesting = null;
+            }
+        }
+
+        [Test]
+        public void ForgettingTheConsentAnswerForgetsTheNetworkAnswerToo()
+        {
+            PlayerLets(ProtokitePlaytestConsentChoice.VideoAndPlayData);
+            ProtokitePlaytestUploadNetworkFile file = new ProtokitePlaytestUploadNetworkFile(_settings.UploadNetworkFilePath);
+            Assert.IsTrue(file.Save(ProtokitePlaytestUploadNetworkChoice.WiFiOnly));
+            Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.PlayDataOnly));
+            Assert.AreEqual(ProtokitePlaytestUploadNetworkChoice.WiFiOnly, file.Read(), "Control: another answer keeps it");
+            Assert.IsTrue(ProtokitePlaytest.SetPlaytestConsent(ProtokitePlaytestConsentChoice.NotAnswered));
+            Assert.AreEqual(ProtokitePlaytestUploadNetworkChoice.NotAnswered, ProtokitePlaytest.PlayersUploadNetworkAnswer);
+            Assert.AreEqual(ProtokitePlaytestUploadNetworkChoice.NotAnswered, file.Read(), "And the next launch does not read it");
+            ProtokitePlaytest.NetworkForTesting = () => NetworkReachability.ReachableViaCarrierDataNetwork;
+            Assert.IsTrue(ProtokitePlaytest.UploadsWaitForWiFi(), "What that player recorded still waits for Wi-Fi");
+        }
+
         [UnityTest]
         public IEnumerator ABuildThatStopsAskingSendsAndKeepsTheAnswerAlreadyGiven()
         {

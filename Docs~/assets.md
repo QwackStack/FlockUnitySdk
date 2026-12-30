@@ -91,7 +91,7 @@ dashboard. Set the cache in **Flock > Settings**, **Advanced Settings** tab, **A
 
 | Field | Default | What it does |
 |---|---|---|
-| **Enable Asset Cache** | on | Keep downloads on disk. Turn it off for WebGL (below). |
+| **Enable Asset Cache** | on | Keep downloads on disk. Never used in a WebGL player (below). |
 | **Asset Cache Directory** | empty: `Application.persistentDataPath/Flock/flock_assets` | Where the cache is kept (an absolute path). |
 | **Asset Cache Max Size MB** | 100 | Past this size the least recently used entries are deleted; 0 means no limit. |
 | **Asset Download Timeout Seconds** | 0 (none) | How long one download may take. |
@@ -138,7 +138,6 @@ public static class AssetCacheTools
 }
 ```
 
-> **WebGL:** the asset cache writes files synchronously, which a browser's storage does not support — untick **Enable
-> Asset Cache** in **Flock > Settings**, **Advanced Settings** tab, for a WebGL build (or set
-> `FlockInitConfig.EnableAssetCache = false` when you start the SDK yourself). See
-> [Platform notes](../README.md#platform-notes).
+> **WebGL:** the asset cache is never used in a browser, whatever **Enable Asset Cache** says. Each asset is
+> downloaded when asked for, `IsCached` answers false, and nothing should be counted on between visits. What an SDK before 1.113.0 saved there stays until `ClearCache()`.
+> See [Platform notes](../README.md#platform-notes).

@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using Flock.Exceptions;
 using Flock.Http;
 using Flock.Models;
+using Flock.Models.CustomModels;
+using Flock.Providers;
 using Flock.Tests.Support;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -286,6 +288,7 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(1, transport.CountTo(FlockEndpoints.CommandAddGameFunds),
                     "A 5xx is ambiguous — the grant may already have committed, so re-sending risks a double credit.");
                 Assert.IsTrue(failed.OutcomeUnknown, "The grant may have been made.");
+                StringAssert.StartsWith("The funds may have been added", failed.Hint, "Never the usual advice to make the call again.");
                 Assert.IsNull(h.Client.Player.TryGetCachedRow("pd-1"), "The cached wallet is dropped, so the next read asks the server.");
             }
         }
@@ -930,6 +933,74 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // A 404 no route answered is a wrong API URL, and a used-up plan refuses every call: neither says anything about the write.
+        [TestCase(404, "{\"detail\":\"Not Found\"}")]
+        [TestCase(404, "<html>nginx</html>")]
+        [TestCase(405, "<html>nginx</html>")]
+        [TestCase(404, "{\"detail\":{\"code\":\"request.not_found\",\"message\":\"Not Found\"}}")]
+        [TestCase(429, "{\"detail\":{\"code\":\"API_CALLS_LIMIT_EXCEEDED\",\"usage\":11,\"cap\":10}}")]
+        public void Flush_WhileNothingReadsTheWrite_KeepsEveryWriteHoweverLong(int status, string body)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Status(status, body));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.LoginAs("player-a");
+                EnqueueTwoOfflineUpdates(h);
+                h.SetReachable(true);
+
+                for (int i = 0; i < 110; i++)
+                    h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+
+                Assert.AreEqual(2, ReplayRemaining(h, transport), "Both writes are kept.");
+            }
+        }
+
+        // With nobody signed in there is no player to keep an offline write for, so the call says so instead of answering as done.
+        [Test]
+        public void AnOfflineWriteWithNobodySignedIn_IsRefused_AndKeptForNoOne()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(401, "player.missing_token"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(false);
+
+                FlockAuthException refused = Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("a", "1") })));
+                Assert.AreEqual(FlockErrorHints.SignInFirst, refused.Hint);
+
+                h.SetReachable(true);
+                FlockAuthException answered = Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("a", "1") })));
+                Assert.AreEqual(401, answered.StatusCode, "Control: online, the server answers; nothing refused before was kept in front of it.");
+            }
+        }
+
+        // A write an earlier version kept for nobody never holds back what the server can answer.
+        [Test]
+        public void AWriteAnEarlierVersionKeptForNobody_DoesNotHoldBackAnother()
+        {
+            string sharedDir = Path.Combine(Path.GetTempPath(), "flock_nobody_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                FlockFakeTransport transport = new FlockFakeTransport();
+                transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Coded(401, "player.missing_token"));
+                using (FlockTestClient h = FlockTestClient.Create(transport, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h.SetReachable(true);
+                    h.Client.SnapshotStore.Write($"{FlockSnapshotStore.StateScope}/command/", "pending_writes", new List<PendingDataWrite> { new PendingDataWrite { Path = FlockEndpoints.CommandUpdatePlayerData, PayloadJson = "{}", Context = "old" } });
+
+                    Assert.Throws<FlockAuthException>(() => h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("a", "1") })));
+
+                    Assert.AreEqual(1, transport.CountTo(FlockEndpoints.CommandUpdatePlayerData), "The server was asked.");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
+            }
+        }
+
         // The server refuses another game's version before it reads the write, so it says nothing about the write.
         [Test]
         public void Flush_WhileTheGameVersionIsAnotherGames_KeepsEveryWriteHoweverLong()
@@ -989,6 +1060,135 @@ namespace Flock.Tests.Editor
                 Assert.AreEqual(2, written.LeaderboardRefusals.Count, "And the caller's answer keeps them.");
                 Assert.AreEqual("score_bounds", LeaderboardRefusalReasons.ScoreBounds, "The constants are the server's spelling.");
                 Assert.AreEqual("gain_limit", LeaderboardRefusalReasons.GainLimit);
+            }
+        }
+
+        // Values no field describes are saved as the game's own JSON; a queue that cannot be read back loses every write in it.
+        [TestCase("[1,\"b\"]")]
+        [TestCase("[{\"id\":\"axe\"}]")]
+        [TestCase("{\"x\":1}")]
+        [TestCase("{\"home\":{\"x\":1}}")]
+        public void AQueuedWriteOfAnyJson_IsReadBackAfterARelaunch(string json)
+        {
+            string sharedDir = Path.Combine(Path.GetTempPath(), "flock_relaunch_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                FlockTestClient h1 = FlockTestClient.Create(new FlockFakeTransport(), config => config.OfflineCacheDirectory = sharedDir);
+                h1.LoginAs("player-a");
+                h1.SetReachable(false);
+                h1.Run(() => h1.Client.Commands.UpdatePlayerDataFieldAsync("pd-1", "bag", JToken.Parse(json)));
+                h1.Run(() => h1.Client.Commands.UpdatePlayerDataFieldAsync("pd-2", "score", 42));
+                FlockClient.Shutdown();
+
+                FlockFakeTransport transport2 = new FlockFakeTransport();
+                transport2.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Ok("{}"));
+                using (FlockTestClient h2 = FlockTestClient.Create(transport2, config => config.OfflineCacheDirectory = sharedDir))
+                {
+                    h2.LoginAs("player-a");
+                    h2.SetReachable(true);
+                    h2.Run(() => h2.Client.Commands.FlushPendingWritesAsync());
+                    List<FlockHttpRequest> sent = transport2.AllTo(FlockEndpoints.CommandUpdatePlayerData);
+                    Assert.AreEqual(2, sent.Count, "Both saves waited through the relaunch");
+                    Assert.AreEqual(JToken.Parse(json).ToString(), JObject.Parse(sent[0].JsonBody)["value"].ToString());
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(sharedDir))
+                    Directory.Delete(sharedDir, true);
+            }
+        }
+
+        // ---- the most writes the queue holds ----
+        // Each write saves the whole queue, so a thousand of them take a minute.
+        private const int Kept = 20;
+
+        [Test]
+        public void TheQueueHoldsAThousandWrites()
+        {
+            using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport()))
+                Assert.AreEqual(1000, h.Client.Commands.MostKept);
+        }
+
+        [Test]
+        public void PastTheLimit_TheOldestWritesAreDropped_WithOneWarning_AndTheRestAreSentInOrder()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Ok("{\"id\":\"pd-1\"}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.Client.Commands.MostKept = Kept;
+                h.LoginAs("player-a");
+                h.SetReachable(false);
+                for (int i = 0; i < Kept; i++)
+                    h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("n", i.ToString()) }));
+                Assert.IsFalse(h.Logger.Logged(h.Logger.Warnings, "the most the queue holds"), "Control: a full queue drops nothing");
+                for (int i = 0; i < 2; i++)
+                    h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("n", "last" + i) }));
+
+                h.SetReachable(true);
+                h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+
+                List<FlockHttpRequest> sent = transport.AllTo(FlockEndpoints.CommandUpdatePlayerData);
+                Assert.AreEqual(Kept, sent.Count);
+                Assert.AreEqual("2", (string)JObject.Parse(sent[0].JsonBody)["data"]["n"], "The two oldest are gone");
+                Assert.AreEqual("last1", (string)JObject.Parse(sent[sent.Count - 1].JsonBody)["data"]["n"]);
+                Assert.AreEqual(1, h.Logger.Warnings.FindAll(line => line.Contains("the most the queue holds")).Count);
+            }
+        }
+
+        [Test]
+        public void PastTheLimit_ADroppedWritesValue_IsForgottenOnceTheServerAnswers()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Ok("{\"id\":\"pd-2\"}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.Client.Commands.MostKept = Kept;
+                h.LoginAs("player-a");
+                PrimeCachedRow(h, "player-a", "tpl-1", "pd-1", new List<DataField> { Field("unlocked", "false") });
+                h.SetReachable(false);
+                h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("unlocked", "true") }));
+                for (int i = 0; i < Kept; i++)
+                    h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-2", new List<DataField> { Field("n", i.ToString()) }));
+                Assert.IsNotNull(h.Client.Player.TryGetCachedRow("pd-1"), "Control: kept while offline, where nothing could be read in its place");
+
+                h.SetReachable(true);
+                h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+                Assert.IsNull(h.Client.Player.TryGetCachedRow("pd-1"));
+            }
+        }
+
+        // Over frames: an answer let through the gate comes back on the main thread, which a blocking wait would hold.
+        [UnityTest]
+        public IEnumerator PastTheLimit_WhileTheOldestIsBeingSent_TheNextOneGoesInstead()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On(FlockEndpoints.CommandUpdatePlayerData, FlockFakeTransport.Ok("{\"id\":\"pd-1\"}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.Client.Commands.MostKept = Kept;
+                h.LoginAs("player-a");
+                PrimeCachedRow(h, "player-a", "tpl-1", "pd-9", new List<DataField> { Field("n", "server") });
+                h.SetReachable(false);
+                for (int i = 0; i < Kept; i++)
+                    h.Run(() => h.Client.Commands.UpdatePlayerDataAsync(i == 1 ? "pd-9" : "pd-1", new List<DataField> { Field("n", i.ToString()) }));
+                h.SetReachable(true);
+                transport.GateNext(FlockEndpoints.CommandUpdatePlayerData);
+                Task flush = h.Client.Commands.FlushPendingWritesAsync();
+                Assert.AreEqual(1, transport.CountTo(FlockEndpoints.CommandUpdatePlayerData), "Control: the oldest is on its way");
+                h.SetReachable(false);
+                h.Run(() => h.Client.Commands.UpdatePlayerDataAsync("pd-1", new List<DataField> { Field("n", "last") }));
+                h.SetReachable(true);
+                transport.ReleaseGate();
+                yield return FlockTestWait.Until(() => flush.IsCompleted, "the queue was sent", 30f);
+                h.Run(() => h.Client.Commands.FlushPendingWritesAsync());
+
+                List<FlockHttpRequest> sent = transport.AllTo(FlockEndpoints.CommandUpdatePlayerData);
+                Assert.AreEqual(Kept, sent.Count, "Each kept write is sent once");
+                Assert.AreEqual("2", (string)JObject.Parse(sent[1].JsonBody)["data"]["n"]);
+                Assert.AreEqual("last", (string)JObject.Parse(sent[sent.Count - 1].JsonBody)["data"]["n"]);
+                Assert.IsNull(h.Client.Player.TryGetCachedRow("pd-9"), "The dropped one's value is forgotten, not the sent one's alone");
             }
         }
     }

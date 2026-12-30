@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Flock.Exceptions;
 
 namespace Flock.Editor.Codegen
 {
@@ -13,28 +15,81 @@ namespace Flock.Editor.Codegen
         // 1.94.0 wrote this assembly definition for its store items; known by its name (JSON has no header), so a sync removes it.
         private const string RetiredStoreItemsAssemblyFile = "Flock.Generated.StoreItems.asmdef";
 
-        /// <summary>Readies <paramref name="folder"/> for a fresh emit: removes the files codegen wrote there and keeps everything else.</summary>
-        public static void ClearFolder(string folder)
+        /// <summary>Makes <paramref name="root"/> hold what was written in <paramref name="fresh"/>: only files whose text changed are written, generated files no longer made go, and nothing at all changes when a file of the game's own is in the way.</summary>
+        public static void Publish(string fresh, string root)
         {
-            if (Directory.Exists(folder))
+            RefuseIfAGamesFileIsInTheWay(fresh, root);
+            List<string> wanted = FilesUnder(fresh);
+            List<string> changed = DifferingFiles(fresh, root);
+            // Deleted first: a name whose letter case changed is the same file on Windows and macOS.
+            foreach (string name in changed.Where(name => !IsIn(name, wanted)))
             {
-                foreach (string path in Directory.GetFiles(folder))
-                    if (IsGenerated(path))
-                        DeleteWithMeta(path);
+                DeleteWithMeta(Path.Combine(root, name));
+                if (name.Contains("/"))
+                    DeleteFolderIfEmpty(Path.GetDirectoryName(Path.Combine(root, name)));
             }
-            Directory.CreateDirectory(folder);
+            foreach (string name in changed.Where(name => IsIn(name, wanted)))
+            {
+                string target = Path.Combine(root, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(target));
+                File.Copy(Path.Combine(fresh, name), target, true);
+            }
         }
 
-        /// <summary>Removes every file codegen wrote under <paramref name="root"/>, and each folder below it that doing so left empty. Returns how many files went.</summary>
-        public static int DeleteUnder(string root)
+        /// <summary>The generated files under <paramref name="root"/> that are missing, stale or edited, against what was written in <paramref name="fresh"/>. Line endings and the time of the sync do not count.</summary>
+        public static List<string> DifferingFiles(string fresh, string root)
         {
-            if (!Directory.Exists(root))
+            List<string> wanted = FilesUnder(fresh);
+            List<string> present = FilesUnder(root).Where(name => IsGenerated(Path.Combine(root, name))).ToList();
+            List<string> differing = present.Where(name => !IsIn(name, wanted)).ToList();
+            differing.AddRange(wanted.Where(name => !IsIn(name, present) || TextOf(Path.Combine(fresh, name)) != TextOf(Path.Combine(root, name))));
+            return differing;
+        }
+
+        private static void RefuseIfAGamesFileIsInTheWay(string fresh, string root)
+        {
+            List<string> games = FilesUnder(fresh).Select(name => Path.Combine(root, name)).Where(path => File.Exists(path) && !IsGenerated(path)).ToList();
+            if (games.Count > 0)
+                throw new FlockException($"Codegen would replace a file it did not write: {string.Join(", ", games.Select(path => path.Replace('\\', '/')))}")
+                {
+                    Hint = "Rename or move your file, or set another Generated Code Path on the Codegen tab in Flock > Settings, then sync again. Nothing was changed."
+                };
+        }
+
+        // Relative paths with forward slashes, compared exactly: a file whose name changed only in letter case is another file.
+        private static List<string> FilesUnder(string root)
+            => Directory.Exists(root)
+                ? Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(path => path.Substring(root.Length).Replace('\\', '/').TrimStart('/')).ToList()
+                : new List<string>();
+
+        private static bool IsIn(string name, List<string> names) => names.Contains(name, StringComparer.Ordinal);
+
+        private static string TextOf(string path)
+        {
+            IEnumerable<string> lines = File.ReadAllLines(path);
+            if (Path.GetFileName(path) == ManifestEmitter.FileName)
+                lines = lines.Where(line => !line.Contains(ManifestEmitter.TimeOfSync));
+            return string.Join("\n", lines);
+        }
+
+        /// <summary>The folders under <paramref name="searchedFolder"/>, other than <paramref name="root"/>, an earlier sync wrote its manifest into. Folders Unity does not import, such as a backup named "Old~", are left alone.</summary>
+        public static List<string> EarlierOutputs(string searchedFolder, string root)
+            => Directory.GetFiles(searchedFolder, ManifestEmitter.FileName, SearchOption.AllDirectories)
+                .Where(IsGenerated)
+                .Select(path => Path.GetDirectoryName(path).Replace('\\', '/'))
+                .Where(folder => !IsSameFolder(folder, root) && !folder.Substring(searchedFolder.Length).Split('/').Any(part => part.EndsWith("~") || part.StartsWith(".")))
+                .ToList();
+
+        /// <summary>Removes every file codegen wrote under <paramref name="root"/>, leaving out <paramref name="exceptUnder"/>, and each folder below it that doing so left empty. Returns how many files went.</summary>
+        public static int DeleteUnder(string root, string exceptUnder = null)
+        {
+            if (!Directory.Exists(root) || IsSameFolder(root, exceptUnder))
                 return 0;
 
             int removed = 0;
             foreach (string folder in Directory.GetDirectories(root))
             {
-                int removedThere = DeleteUnder(folder);
+                int removedThere = DeleteUnder(folder, exceptUnder);
                 removed += removedThere;
                 if (removedThere > 0)
                     DeleteFolderIfEmpty(folder);
@@ -48,6 +103,12 @@ namespace Flock.Editor.Codegen
             }
             return removed;
         }
+
+        private static bool IsSameFolder(string one, string other)
+            => other != null && string.Equals(FullPathOf(one), FullPathOf(other), StringComparison.OrdinalIgnoreCase);
+
+        // One folder can be written in several ways, "Assets//Flock" among them.
+        private static string FullPathOf(string folder) => Path.GetFullPath(folder).Replace('\\', '/').TrimEnd('/');
 
         /// <summary>Deletes <paramref name="folder"/> and its .meta when nothing is left in it.</summary>
         public static void DeleteFolderIfEmpty(string folder)

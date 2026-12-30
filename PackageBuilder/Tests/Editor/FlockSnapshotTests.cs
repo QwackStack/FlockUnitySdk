@@ -1,3 +1,9 @@
+using UnityEngine.TestTools;
+using Flock.Models;
+using Flock.Interfaces;
+using Flock.Http;
+using System.Threading.Tasks;
+using System.Collections.Generic;
 using System;
 using System.IO;
 using Flock.Exceptions;
@@ -327,7 +333,7 @@ namespace Flock.Tests.Editor
 
         // ---- SNAP-08 ----
         [Test]
-        public void MalformedSuccess_Throws_NoCacheFallback()
+        public void MalformedSuccess_ServesTheSavedCopy_AndThrowsWithoutOne()
         {
             FlockFakeTransport transport = new FlockFakeTransport();
             transport.On(Path, FlockFakeTransport.Ok("this is not json"));
@@ -335,10 +341,11 @@ namespace Flock.Tests.Editor
             {
                 h.SetReachable(true);
                 FlockTestSnapshotProvider p = Provider(h);
+                Assert.Catch<FlockSerializationException>(() => h.Run(() => p.FetchAsync(Cat, Key, Path)), "Nothing saved to serve");
                 p.Seed(Cat, Key, Probe("cached"));
 
-                // A live-but-malformed 2xx is a serialization failure (non-retryable) and must NOT serve the cache.
-                Assert.Catch<FlockException>(() => h.Run(() => p.FetchAsync(Cat, Key, Path)));
+                // Not the server's answer: a sign-in page of the player's network, say.
+                Assert.AreEqual("cached", h.Run(() => p.FetchAsync(Cat, Key, Path)).Value);
                 Assert.IsTrue(p.TryReadCached(Cat, Key, out SnapshotProbe cached));
                 Assert.AreEqual("cached", cached.Value, "Malformed success must not overwrite the cache.");
             }
@@ -357,6 +364,160 @@ namespace Flock.Tests.Editor
                 FlockTestSnapshotProvider p = Provider(h);
 
                 Assert.Catch<FlockNetworkException>(() => h.Run(() => p.FetchAsync(Cat, Key, Path)));
+            }
+        }
+
+        // ---- An answer from disk is served, never kept: once online the next read is the server's ----
+
+        private static readonly string[] KeptReads = { "game", "version", "version by name", "leaderboard", "shops", "shop", "shop by name", "item", "shop items",
+            "patches", "patch", "patches of a schema", "config", "configs by tag", "configs by version", "config by name", "player templates", "notification template" };
+
+        private static FlockHttpResponse Named(FlockHttpRequest request, string mark)
+        {
+            string record = $"{{\"id\":\"x\",\"name\":\"{mark}\",\"template_name\":\"{mark}\",\"schema\":{{}},\"data\":{{}}}}";
+            bool list = request.Url.Contains("player_template") || request.Url.Contains("game_patch") && !request.Url.Contains("game_patch/x")
+                || request.Url.EndsWith("game_config") || request.Url.EndsWith("game_config/version") || request.Url.Contains("shop_item/shop/");
+            if (request.Url.Contains("shop?page"))
+                return FlockFakeTransport.Ok($"{{\"items\":[{record}],\"total\":1,\"page\":1,\"limit\":100}}");
+            // The shop's single records come bare, everything else in an envelope; both shapes are in one body.
+            string result = list ? $"[{record}]" : record;
+            return FlockFakeTransport.Ok($"{{\"id\":\"x\",\"name\":\"{mark}\",\"result\":{result}}}");
+        }
+
+        private static async Task<string> NameReadBy(FlockClient client, string read)
+        {
+            switch (read)
+            {
+                case "game": return (await client.Game.GetGameAsync()).Name;
+                case "version": return (await client.Game.GetGameVersionAsync()).Name;
+                case "version by name": return (await client.Game.GetGameVersionByNameAsync("v")).Name;
+                case "leaderboard": return (await client.Leaderboard.GetByNameAsync("b")).Name;
+                case "shops": return (await client.Shop.GetAllAsync()).Items[0].Name;
+                case "shop": return (await client.Shop.GetByIdAsync("x")).Name;
+                case "shop by name": return (await client.Shop.GetByNameAsync("s")).Name;
+                case "item": return (await client.Shop.GetItemAsync("x")).Name;
+                case "shop items": return (await client.Shop.GetItemsByShopAsync("x"))[0].Name;
+                case "patches": return (await client.Config.GetAllAsync())[0].Name;
+                case "patch": return (await client.Config.GetByIdAsync("x")).Name;
+                case "patches of a schema": return (await client.Config.GetBySchemaAsync("x"))[0].Name;
+                case "config": return (await client.Config.GetConfigByIdAsync("x")).Name;
+                case "configs by tag": return (await client.Config.GetGameConfigsAsync(SchemaTag.empty))[0].Name;
+                case "configs by version": return (await client.Config.GetGameConfigsByVersionAsync(SchemaTag.empty))[0].Name;
+                case "config by name": return (await client.Config.GetGameConfigByNameAsync("c")).Name;
+                case "player templates": return (await client.Player.GetTemplatesAsync())[0].Name;
+                default: return (await client.Notification.GetTemplateByNameAsync("t")).Name;
+            }
+        }
+
+        [TestCaseSource(nameof(KeptReads))]
+        public void ASavedCopyServedOffline_IsNotKeptOnceTheServerCanBeAsked(string read)
+        {
+            string mark = "old";
+            FlockFakeTransport transport = new FlockFakeTransport().Default(request => Named(request, mark));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                Assert.AreEqual("old", h.Run(() => NameReadBy(h.Client, read)));
+                FlockClient.Shutdown();
+                FlockClient again = h.CreateAgain();
+                again.ReachabilityProbe = () => false;
+                int sent = transport.Requests.Count;
+                Assert.AreEqual("old", h.Run(() => NameReadBy(again, read)), "Offline, the saved copy.");
+                Assert.AreEqual("old", h.Run(() => NameReadBy(again, read)));
+                Assert.AreEqual(sent, transport.Requests.Count);
+
+                mark = "new";
+                again.ReachabilityProbe = () => true;
+                Assert.AreEqual("new", h.Run(() => NameReadBy(again, read)));
+                sent = transport.Requests.Count;
+                Assert.AreEqual("new", h.Run(() => NameReadBy(again, read)));
+                Assert.AreEqual(sent, transport.Requests.Count, "Control: the server's answer is kept.");
+            }
+        }
+
+        // Wi-Fi with no internet, or a server that is down: the device says it is online, and each read would wait for a timeout.
+        [TestCaseSource(nameof(KeptReads))]
+        public void ASavedCopyStandsInForAWhile_OnceTheServerGaveNoAnswer(string read)
+        {
+            string mark = "old";
+            bool answers = true;
+            FlockFakeTransport transport = new FlockFakeTransport().Default(request => answers ? Named(request, mark) : FlockFakeTransport.Offline());
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.Run(() => NameReadBy(h.Client, read));
+                FlockClient.Shutdown();
+                FlockClient again = h.CreateAgain();
+                again.ReachabilityProbe = () => true;
+                answers = false;
+                int sent = transport.Requests.Count;
+                Assert.AreEqual("old", h.Run(() => NameReadBy(again, read)));
+                Assert.AreEqual("old", h.Run(() => NameReadBy(again, read)));
+                Assert.AreEqual(sent + 1, transport.Requests.Count, "Asked once, not at every read.");
+            }
+        }
+
+        [Test]
+        public void ASavedCopyStandsInOnlyForItsPause()
+        {
+            string mark = "old";
+            FlockFakeTransport transport = new FlockFakeTransport().Default(request => mark == null ? FlockFakeTransport.Offline() : Named(request, mark));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.Run(() => NameReadBy(h.Client, "item"));
+                FlockClient.Shutdown();
+                FlockClient again = h.CreateAgain();
+                again.ReachabilityProbe = () => true;
+                again.Shop.SavedCopyPauseAfterNoAnswer = TimeSpan.Zero;
+                mark = null;
+                Assert.AreEqual("old", h.Run(() => NameReadBy(again, "item")));
+                mark = "new";
+                Assert.AreEqual("new", h.Run(() => NameReadBy(again, "item")));
+            }
+        }
+
+        [TestCase("shops", "shop")]
+        [TestCase("shop items", "item")]
+        [TestCase("patches", "patch")]
+        [TestCase("configs by tag", "config")]
+        [TestCase("player templates", "template")]
+        [TestCase("player templates", "template by name")]
+        public void WithNoConnection_ARecordOfASavedListIsReadAlone(string list, string one)
+        {
+            FlockFakeTransport transport = new FlockFakeTransport().Default(request => Named(request, "old"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                h.Run(() => NameReadBy(h.Client, list));
+                FlockClient.Shutdown();
+                FlockClient again = h.CreateAgain();
+                again.ReachabilityProbe = () => false;
+                int sent = transport.Requests.Count;
+                h.Run(() => NameReadBy(again, list));
+                Assert.AreEqual("old", h.Run(async () => one == "template" ? (await again.Player.GetTemplateByIdAsync("x")).Name
+                    : one == "template by name" ? (await again.Player.GetTemplateByNameAsync("old")).Name : await NameReadBy(again, one)));
+                Assert.AreEqual(sent, transport.Requests.Count);
+            }
+        }
+
+        [UnityTest]
+        public System.Collections.IEnumerator AReadOnItsWayWhenTheCacheIsCleared_FillsNothing([ValueSource(nameof(KeptReads))] string read)
+        {
+            string mark = "old";
+            FlockFakeTransport transport = new FlockFakeTransport().Default(request => Named(request, mark));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                h.SetReachable(true);
+                transport.GateNext("/v1/");
+                Task<string> early = NameReadBy(h.Client, read);
+                h.Client.Game.ClearCache(); h.Client.Shop.ClearCache(); h.Client.Config.ClearCache();
+                h.Client.Leaderboard.ClearCache(); h.Client.Player.ClearCache(); h.Client.Notification.ClearCache();
+                transport.ReleaseGate();
+                yield return FlockTestWait.Until(() => early.IsCompleted, "The read ends once its answer is let through.");
+                Assert.AreEqual("old", early.Result, "Its caller still gets the answer.");
+                mark = "new";
+                Assert.AreEqual("new", h.Run(() => NameReadBy(h.Client, read)));
             }
         }
     }

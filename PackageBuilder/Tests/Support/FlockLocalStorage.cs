@@ -34,6 +34,10 @@ namespace Flock.Tests.Support
         /// <summary>The answer to a request no <see cref="AnswerFor"/> path matches.</summary>
         public (int Status, string Body) Answer = (200, "");
         public volatile bool NeverAnswer;
+
+        /// <summary>Every answer promises more than it sends, then the connection is cut.</summary>
+        public volatile bool CutEveryAnswerShort;
+
         public int ReadBytesPerTenthOfASecond;
 
         /// <summary>The end of a body of known length read at full speed despite <see cref="ReadBytesPerTenthOfASecond"/>; zero reads it all slowly.</summary>
@@ -202,8 +206,14 @@ namespace Flock.Tests.Support
                 (int Status, string Body) reply = AnswerTo(received.PathAndQuery);
                 byte[] answer = System.Text.Encoding.UTF8.GetBytes(reply.Body ?? "");
                 context.Response.StatusCode = reply.Status;
-                context.Response.ContentLength64 = answer.Length;
+                context.Response.ContentLength64 = CutEveryAnswerShort ? answer.Length + 100 : answer.Length;
                 context.Response.OutputStream.Write(answer, 0, answer.Length);
+                if (CutEveryAnswerShort)
+                {
+                    context.Response.OutputStream.Flush();
+                    context.Response.Abort();
+                    return;
+                }
                 context.Response.OutputStream.Close();
             }
             catch (Exception)

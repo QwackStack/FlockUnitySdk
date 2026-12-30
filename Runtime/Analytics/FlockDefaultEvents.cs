@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace Flock.Analytics
 {
@@ -40,26 +42,64 @@ namespace Flock.Analytics
         {
             foreach (string name in Names)
             {
-                if (string.Equals(name, eventName, System.StringComparison.Ordinal))
+                if (string.Equals(name, eventName, StringComparison.Ordinal))
                     return true;
             }
             return false;
         }
 
         /// <summary>Adds the flock_ parameters; a property the event already has keeps its value. No session number while none runs.</summary>
-        internal static void AddParameters(Dictionary<string, object> properties, FlockDeviceInfo device, int? sessionNumber)
+        internal static void AddParameters(Dictionary<string, object> properties, FlockDeviceInfo device, int? sessionNumber, string culture)
         {
             if (device != null)
             {
-                AddUnlessSet(properties, Platform, device.Platform);
+                AddUnlessSet(properties, Platform, PlatformName(device.Platform));
                 AddUnlessSet(properties, OperatingSystem, device.OperatingSystem);
                 AddUnlessSet(properties, DeviceModel, device.DeviceModel);
                 AddUnlessSet(properties, AppVersion, device.AppVersion);
-                AddUnlessSet(properties, Language, device.SystemLanguage);
+                AddUnlessSet(properties, Language, LanguageTag(device.SystemLanguage, culture));
             }
             AddUnlessSet(properties, SdkVersion, device?.SdkVersion ?? FlockSdkVersion.Current);
             if (sessionNumber.HasValue)
                 AddUnlessSet(properties, SessionNumber, sessionNumber.Value);
+        }
+
+        /// <summary>Unity's platform name in the words every Flock SDK sends: windows, macos, linux, android, ios, web; any other in lower case.</summary>
+        internal static string PlatformName(string unityName)
+        {
+            if (string.IsNullOrEmpty(unityName))
+                return null;
+            if (unityName.StartsWith("Windows", StringComparison.Ordinal) || unityName.StartsWith("WSAPlayer", StringComparison.Ordinal))
+                return "windows";
+            if (unityName.StartsWith("OSX", StringComparison.Ordinal))
+                return "macos";
+            if (unityName.StartsWith("Linux", StringComparison.Ordinal))
+                return "linux";
+            if (unityName == "IPhonePlayer")
+                return "ios";
+            return unityName == "WebGLPlayer" ? "web" : unityName.ToLowerInvariant();
+        }
+
+        // Unity's SystemLanguage names as language tags; by name, since a saved session holds the name and Hindi is not in every Unity.
+        private static readonly Dictionary<string, string> LanguageTags = new Dictionary<string, string>
+        {
+            { "Afrikaans", "af" }, { "Arabic", "ar" }, { "Basque", "eu" }, { "Belarusian", "be" }, { "Bulgarian", "bg" }, { "Catalan", "ca" },
+            { "Chinese", "zh" }, { "Czech", "cs" }, { "Danish", "da" }, { "Dutch", "nl" }, { "English", "en" }, { "Estonian", "et" },
+            { "Faroese", "fo" }, { "Finnish", "fi" }, { "French", "fr" }, { "German", "de" }, { "Greek", "el" }, { "Hebrew", "he" },
+            { "Hungarian", "hu" }, { "Icelandic", "is" }, { "Indonesian", "id" }, { "Italian", "it" }, { "Japanese", "ja" }, { "Korean", "ko" },
+            { "Latvian", "lv" }, { "Lithuanian", "lt" }, { "Norwegian", "no" }, { "Polish", "pl" }, { "Portuguese", "pt" }, { "Romanian", "ro" },
+            { "Russian", "ru" }, { "SerboCroatian", "sh" }, { "Slovak", "sk" }, { "Slovenian", "sl" }, { "Spanish", "es" }, { "Swedish", "sv" },
+            { "Thai", "th" }, { "Turkish", "tr" }, { "Ukrainian", "uk" }, { "Vietnamese", "vi" }, { "ChineseSimplified", "zh-Hans" },
+            { "ChineseTraditional", "zh-Hant" }, { "Hindi", "hi" },
+        };
+
+        /// <summary>The device's language as a language tag (en-US); the language alone where the device's culture is another language's or names no region.</summary>
+        internal static string LanguageTag(string unityLanguage, string culture)
+        {
+            if (unityLanguage == null || !LanguageTags.TryGetValue(unityLanguage, out string tag))
+                return null;
+            string language = tag.Split('-')[0];
+            return culture != null && culture.StartsWith(language + "-", StringComparison.OrdinalIgnoreCase) ? culture : tag;
         }
 
         private static void AddUnlessSet(Dictionary<string, object> properties, string key, object value)

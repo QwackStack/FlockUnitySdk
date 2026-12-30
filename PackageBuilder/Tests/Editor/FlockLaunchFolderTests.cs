@@ -562,7 +562,7 @@ namespace Flock.Tests.Editor
             PlantEndedLaunchUnderTheTestFolder("s-registered", "srv-earlier");
             FlockFakeTransport transport = new FlockFakeTransport();
             transport.Default(request => request.Method == "PATCH"
-                ? FlockFakeTransport.Status(404, "{\"detail\":\"Session not found\"}")
+                ? FlockFakeTransport.Coded(404, "analytics.session_not_found")
                 : FlockFakeTransport.Ok("{\"session_id\":\"srv-new\"}"));
             // No wait, so a wrong retry fails on the count rather than hanging the main thread this test blocks.
             TimeSpan[] waits = FlockAnalyticsProvider.NewSessionSavedWithin;
@@ -582,6 +582,68 @@ namespace Flock.Tests.Editor
             finally
             {
                 FlockAnalyticsProvider.NewSessionSavedWithin = waits;
+            }
+        }
+
+        // A 404 no route answered (a wrong API URL) says nothing about the session.
+        [Test]
+        public void Sdk_AnEndTheWrongAddressRefuses_IsKept()
+        {
+            PlantEndedLaunchUnderTheTestFolder("s-registered", "srv-earlier");
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.Default(request => FlockFakeTransport.Coded(404, "request.not_found"));
+            using (FlockTestClient sdk = FlockTestClient.Create(transport, config => config.AnalyticsConfig.PersistSessionOnDisk = true))
+            {
+                sdk.SetReachable(true);
+                Initialize(sdk);
+
+                Assert.AreEqual(1, QueuedContents(sdk, FlockAnalyticsLaunches.SessionEndsQueueName).Count, "Sent again once the address is right");
+            }
+        }
+
+        // An ended launch whose session could not be queued is let go for a later launch: an erase deletes it all the same.
+        [Test]
+        public void Sdk_AnErase_DeletesAnEndedLaunchLetGoForLater()
+        {
+            string ended = PlantEndedLaunchUnderTheTestFolder("s-kept");
+            using (FlockTestClient sdk = CreateSdk(new FlockFakeTransport()))
+            {
+                string queue = Path.Combine(sdk.Client.AnalyticsLaunches.Folder, FlockAnalyticsLaunches.SessionEndsQueueName);
+                if (Directory.Exists(queue))
+                    Directory.Delete(queue, true);
+                File.WriteAllText(queue, "blocked");
+                Initialize(sdk);
+                Assert.IsTrue(Directory.Exists(ended), "Precondition: kept, as its session could not be queued");
+
+                sdk.Client.Analytics.EraseLocalAnalyticsData();
+
+                Assert.IsFalse(Directory.Exists(ended), "Erased with everything else");
+                Assert.IsTrue(Directory.Exists(sdk.Client.AnalyticsLaunches.Folder), "This launch goes on");
+            }
+        }
+
+        // The next start of Flock takes the folder over at once, so the ended one must neither write to it nor send from it.
+        [Test]
+        public void Sdk_AfterShutdown_TheEndedStartWritesAndSendsNothingFromItsFolder()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            using (FlockTestClient sdk = CreateSdk(transport))
+            {
+                Initialize(sdk);
+                Flock.Interfaces.IAnalyticProvider analytics = sdk.Client.Analytics;
+                analytics.LogDiagnosticEvent("before");
+                string queue = Path.Combine(sdk.Client.AnalyticsLaunches.Folder, FlockAnalyticsLaunches.LogEventsQueueName);
+                int queued = FlockAnalyticsLaunches.QueuedEntries(queue).Count();
+                Assert.AreEqual(1, queued, "Precondition");
+                FlockClient.Shutdown();
+                transport.Default(request => FlockFakeTransport.Ok("{}"));
+                int sent = transport.CountTo(FlockEndpoints.LogEvent);
+
+                analytics.LogDiagnosticEvent("after");
+                Assert.AreEqual(queued, Directory.Exists(queue) ? FlockAnalyticsLaunches.QueuedEntries(queue).Count() : 0, "Nothing is written to a folder another start may have");
+                sdk.Run(() => analytics.FlushAsync());
+
+                Assert.IsFalse(transport.AllTo(FlockEndpoints.LogEvent).Skip(sent).Any(r => r.JsonBody.Contains("before")), "The next start sends what waits there");
             }
         }
 
@@ -771,6 +833,29 @@ namespace Flock.Tests.Editor
             _held.Add(later);
             CollectionAssert.Contains(QueuedNames(Path.Combine(later.Folder, FlockAnalyticsLaunches.LogEventsQueueName)), "0001_stuck",
                 "A later launch takes the entry over once it can move.");
+        }
+
+        // Its marker would read as a crash at the next start.
+        [Test]
+        public void Sdk_ConsentGivenToAnEndedStart_LeavesNoCrashMarker()
+        {
+            Flock.Providers.FlockAnalyticsProvider.TrackTerminationInTheEditorForTesting = true;
+            try
+            {
+                using (FlockTestClient h = FlockTestClient.Create(new FlockFakeTransport(), config => config.AnalyticsConfig.PersistSessionOnDisk = true))
+                {
+                    Flock.Interfaces.IAnalyticProvider analytics = h.Client.Analytics;
+                    string marker = h.Client.AnalyticsLaunches.TerminationMarkerPath;
+                    analytics.SetConsent(false);
+                    FlockClient.Shutdown();
+                    analytics.SetConsent(true);
+                    Assert.IsFalse(File.Exists(marker));
+                }
+            }
+            finally
+            {
+                Flock.Providers.FlockAnalyticsProvider.TrackTerminationInTheEditorForTesting = false;
+            }
         }
 
         [Test]

@@ -237,7 +237,7 @@ namespace Protokite.Playtest
         public Texture2D[] FeedbackFormLogos { get => feedbackFormLogos; set => feedbackFormLogos = value ?? new Texture2D[0]; }
 
         /// <summary>How tall each feedback form logo is drawn, in points at a 1280x720 screen, from 16 to 96.</summary>
-        public float FeedbackFormLogoHeight { get => feedbackFormLogoHeight; set => feedbackFormLogoHeight = Mathf.Clamp(value, 16f, 96f); }
+        public float FeedbackFormLogoHeight { get => Within(feedbackFormLogoHeight, 16f, 96f, DefaultFeedbackFormLogoHeight); set => feedbackFormLogoHeight = Mathf.Clamp(value, 16f, 96f); }
 
         /// <summary>The height the footer logo is drawn at when the settings say nothing else.</summary>
         public const float DefaultFeedbackFormFooterLogoHeight = 22f;
@@ -246,7 +246,10 @@ namespace Protokite.Playtest
         public Texture2D FeedbackFormFooterLogo { get => feedbackFormFooterLogo; set => feedbackFormFooterLogo = value; }
 
         /// <summary>How tall the footer logo is drawn, in points at a 1280x720 screen, from 12 to 48.</summary>
-        public float FeedbackFormFooterLogoHeight { get => feedbackFormFooterLogoHeight; set => feedbackFormFooterLogoHeight = Mathf.Clamp(value, 12f, 48f); }
+        public float FeedbackFormFooterLogoHeight { get => Within(feedbackFormFooterLogoHeight, 12f, 48f, DefaultFeedbackFormFooterLogoHeight); set => feedbackFormFooterLogoHeight = Mathf.Clamp(value, 12f, 48f); }
+
+        // The asset can hold a height edited past the inspector's range, or one that is not a number.
+        private static float Within(float height, float least, float most, float otherwise) => float.IsNaN(height) ? otherwise : Mathf.Clamp(height, least, most);
 
         /// <summary>The widest the video is, in pixels.</summary>
         public int VideoWidth { get => videoWidth; set => videoWidth = value; }

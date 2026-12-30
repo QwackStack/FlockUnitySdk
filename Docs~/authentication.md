@@ -124,7 +124,7 @@ public static class PlatformSignIn
         return FlockClient.Instance.Authentication.LoginWithDiscordAsync(discordId);
     }
 
-    // Signs the player out on this device (no network call).
+    // Signs the player out on this device.
     public static void SignOut()
     {
         FlockClient.Instance.Authentication.Logout();
@@ -445,7 +445,8 @@ public static class BoothScore
 
 ## Token Revocation
 
-`Logout()` is local-only by design: it clears the sign-in on this device and tells the server nothing.
+`Logout()` clears the sign-in on this device and unregisters the player's push tokens in the background. It does not revoke the
+sign-in on the server.
 `RevokeTokenAsync()` goes further: it kills the player's refresh token **on the server**, so a stolen
 refresh token stops working. Access tokens already issued keep working until they expire, a short while later.
 
@@ -481,6 +482,12 @@ refresh refused because another run of the game sharing the saved sign-in renewe
 sign-in, when it is the same player's, instead of signing the player out. When Flock is started again while a refresh is
 waiting for its answer, the next client's refresh with the same refresh token waits for that answer and takes the sign-in
 it saved, rather than sending the token a second time.
+
+A renewal answered for another player, or with no token, is not used: the player stays signed in, an error says why, the call that
+needed the renewal fails, and the next one renews again. A renewal never writes over or deletes a saved sign-in of another player,
+which another run of the game may have saved.
+
+A login or registration that you cancel throws an `OperationCanceledException`.
 
 A client that has shut down keeps no sign-in and announces nothing: a login answered after `FlockClient.Shutdown()` fails
 with a `FlockException` saying Flock was shut down before the server answered (sign the player in again once Flock is

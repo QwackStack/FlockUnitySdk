@@ -181,7 +181,15 @@ namespace Flock.Tests.PlayMode
             if (held == null)
                 return Task.FromResult(answer);
             held.Computed = answer;
-            return held.Answer;
+            return AnsweredOrCancelledAsync(held.Answer, cancellationToken);
+        }
+
+        // As a real request: cancelled, it ends without its answer.
+        private static async Task<FlockHttpResponse> AnsweredOrCancelledAsync(Task<FlockHttpResponse> answer, CancellationToken cancellationToken)
+        {
+            await Task.WhenAny(answer, Task.Delay(Timeout.Infinite, cancellationToken));
+            cancellationToken.ThrowIfCancellationRequested();
+            return await answer;
         }
 
         private static string RouteOf(string method, string path)

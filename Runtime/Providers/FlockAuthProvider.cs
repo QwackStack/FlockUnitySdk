@@ -47,6 +47,11 @@ namespace Flock.Providers
                 ex.Hint = FlockErrorHints.ForAuth(ex.ErrorCode, method) ?? ex.Hint;
                 throw;
             }
+            // The game's own cancel, not a failure.
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (Exception ex)
             {
                 Client.Logger.LogError($"{context} failed", ex);
@@ -65,7 +70,7 @@ namespace Flock.Providers
             }
             catch (FlockException ex) when (IsAlreadyRegisteredError(ex))
             {
-                Client.Logger.LogWarning($"{context} skipped: player already registered.");
+                Client.Logger.LogWarning($"{context} made no new player and signed no one in. {ex.Hint}");
                 return null;
             }
         }
@@ -178,7 +183,7 @@ namespace Flock.Providers
                 "Device login", FlockAuthMethod.Device, cancellationToken);
         }
 
-        /// <param name="name">Optional display name. <b>Server-enforced unique</b>; recommended to pass <c>null</c> until the backend returns structured error codes — see the README "Backend backlog" entry on structured registration errors.</param>
+        /// <param name="name">Optional display name, unique in the game: one already taken fails with <see cref="FlockErrorCode.PlayerNameAlreadyRegistered"/>.</param>
         public async Task<PlayerLoginResponse> RegisterWithEmailAsync(string email, string password, string name = null,
             CancellationToken cancellationToken = default)
         {
@@ -192,7 +197,7 @@ namespace Flock.Providers
 
         /// <summary>Registers a new player with this device id and signs them in; leave <paramref name="deviceId"/> out to use <see cref="ThisDeviceId"/>.</summary>
         /// <param name="deviceId">An id of your own, sent as it is; null uses <see cref="ThisDeviceId"/>, but an empty string is sent and the server refuses it.</param>
-        /// <param name="name">Optional display name. <b>Server-enforced unique</b>; recommended to pass <c>null</c> until the backend returns structured error codes — see the README "Backend backlog" entry on structured registration errors.</param>
+        /// <param name="name">Optional display name, unique in the game: one already taken fails with <see cref="FlockErrorCode.PlayerNameAlreadyRegistered"/>.</param>
         public async Task<PlayerLoginResponse> RegisterWithDeviceAsync(string deviceId = null, string name = null,
             CancellationToken cancellationToken = default)
         {
@@ -216,7 +221,7 @@ namespace Flock.Providers
                 "Google login", FlockAuthMethod.Google, cancellationToken);
         }
         
-        /// <param name="name">Optional display name. <b>Server-enforced unique</b>; recommended to pass <c>null</c> until the backend returns structured error codes — see the README "Backend backlog" entry on structured registration errors.</param>
+        /// <param name="name">Optional display name, unique in the game: one already taken fails with <see cref="FlockErrorCode.PlayerNameAlreadyRegistered"/>.</param>
         public async Task<PlayerLoginResponse> RegisterWithGoogleAsync(string idToken, string name = null,
             CancellationToken cancellationToken = default)
         {
@@ -239,7 +244,7 @@ namespace Flock.Providers
                 "Apple login", FlockAuthMethod.Apple, cancellationToken);
         }
         
-        /// <param name="name">Optional display name. <b>Server-enforced unique</b>; recommended to pass <c>null</c> until the backend returns structured error codes — see the README "Backend backlog" entry on structured registration errors.</param>
+        /// <param name="name">Optional display name, unique in the game: one already taken fails with <see cref="FlockErrorCode.PlayerNameAlreadyRegistered"/>.</param>
         public async Task<PlayerLoginResponse> RegisterWithAppleAsync(string identityToken, string name = null,
             CancellationToken cancellationToken = default)
         {
@@ -262,7 +267,7 @@ namespace Flock.Providers
                 "Steam login", FlockAuthMethod.Steam, cancellationToken);
         }
         
-        /// <param name="name">Optional display name. <b>Server-enforced unique</b>; recommended to pass <c>null</c> until the backend returns structured error codes — see the README "Backend backlog" entry on structured registration errors.</param>
+        /// <param name="name">Optional display name, unique in the game: one already taken fails with <see cref="FlockErrorCode.PlayerNameAlreadyRegistered"/>.</param>
         public async Task<PlayerLoginResponse> RegisterWithSteamAsync(string sessionTicket, string name = null,
             CancellationToken cancellationToken = default)
         {
@@ -511,11 +516,13 @@ namespace Flock.Providers
 
         /// <summary>
         /// Logs the current player out by clearing local authentication state.
-        /// Safe to call when no player is signed in. Server-side token revocation is separate — see <see cref="RevokeTokenAsync"/>.
+        /// Safe to call when no player is signed in. Push tokens registered through the SDK for this player are unregistered in the background,
+        /// so their notifications stop coming to this device, and a search for a match still running is cancelled. Server-side token revocation is separate — see <see cref="RevokeTokenAsync"/>.
         /// </summary>
         public void Logout()
         {
             bool wasAuthenticated = Client.IsAuthenticated;
+            Client.ReleaseWhatTheSignInHolds();
             Client.ClearTokens();
             if (wasAuthenticated)
                 Client.AnnounceLoggedOut();

@@ -5,6 +5,229 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.113.0]
+
+### Added
+
+- `FlockErrorCode.ApiCallsLimitExceeded` and `FlockErrorCode.AnalyticsEventsLimitExceeded`, with fixes, for a studio that used up its
+  Flock plan. Both were `Unknown` before.
+- `FlockMultiplayerSessionEndReason.Kicked`: the host removed the player from the session. The player cannot join it again.
+- `FlockErrorCode.GameCommandCurrencyServerOnly`, for a game whose currency only the server changes, and `MultiplayerKicked`, `MultiplayerSessionClosed`,
+  `MultiplayerCannotKickHost` and `MultiplayerMaxPlayersBelowSeated`, each with its fix. All were `Unknown` before.
+- **Public sessions.** `Multiplayer.HostSessionAsync` takes a `FlockMultiplayerSessionSettings`: public or private, open to new players or
+  closed, a mode and a map players filter on, seats and data. `BrowseSessionsAsync` lists the public sessions a player could join,
+  `JoinSessionByIdAsync` joins one, and `QuickJoinAsync` takes a seat in one or hosts a new one.
+- **The host can change a session**: `UpdateAsync` for its settings and data, `KickAsync` to remove a player (the netcode disconnects them at
+  once) and `NewJoinCodeAsync`. `Public`, `OpenToNewPlayers`, `Mode` and `Map` say how it is set, and `SettingsChanged` is raised on every player's game.
+- **A party plays together without matchmaking**: `FlockParty.HostSessionAsync` hosts a session with every member seated, and `SessionHosted`
+  tells their games. `FlockParty.SettingsChanged` is raised when the leader changed the party's size or settings.
+- `Multiplayer.GetMatchmakingQueuesAsync` lists the game's matchmaking queues: name, players, teams and data.
+- **A player can choose how notifications reach them**: `Notification.GetPreferencesAsync` reads whether push and email are on, and
+  `Notification.UpdatePreferencesAsync` turns either on or off. The in-game inbox always gets them.
+- **Teams and replacement players.** `FlockMultiplayerSessionPlayer.Team` is the team matchmaking put a player in. A matched session's host calls
+  `FindReplacementPlayersAsync` to fill the seats of players who left, and `StopFindingReplacementPlayersAsync` to stop; `ReplacementSearch`
+  and `ReplacementSearchChanged` say how it goes. Three error codes come with it: `MultiplayerBackfillUnavailable`,
+  `MultiplayerNoOpenSeats` and `MultiplayerBackfillNotFound`.
+- **What you need to do:** nothing, unless your code calls `HostSessionAsync(default)`, which no longer says which overload it means: call
+  `HostSessionAsync()`.
+
+### Changed
+
+- **A save made offline with nobody signed in throws a `FlockAuthException`**, as other calls do. It answered as if the save was done,
+  and the save was never sent. **What you need to do:** sign the player in before saving, or catch the exception; nothing if your game
+  already signs in first.
+- **One store purchase at a time.** While a phone's store purchase is under way, `Shop.PurchaseAsync` refuses another real-money
+  item with a `FlockValidationException`, "Another store purchase is under way". A call that was cancelled while the store's dialog
+  is still open counts until the player closes the dialog. Until now only a second purchase of the same product was refused.
+  **What you need to do:** nothing if your shop waits for one purchase before starting the next; otherwise turn the buy buttons off
+  while one runs. A web checkout is unchanged.
+- **Changes to a party, a search or a session are heard within a second or two**, where they waited for the next background read (up to 10 seconds for a
+  party). While a player holds one, the SDK keeps one request open to the server; the background reads go on at their intervals as before. A server without
+  live updates changes nothing. **What you need to do:** nothing.
+- **Up to 16 requests can be under way at once** outside WebGL. Unity's own limit of a few made the others in a burst wait.
+- The payment errors name more causes and fixes:
+  - Errors that can stop a purchase the player already paid for now say to leave it unfinished in the store, and that Google Play
+    refunds it after three days: unreadable payment keys, no such payment provider, a product that does not match, no such player, no
+    such shop item.
+  - Refused store keys: the Google Play Android Developer API turned off, and a Google Play connection made without a key file that
+    Flock can no longer use.
+  - A receipt the store does not know: a wrong package name or bundle id under Monetization > Payments.
+  - A purchase that belongs to another player: the game set its own value as the store's account token.
+  - A player with no wallet: the wallet moves to a new Game Version when the player signs in again. The old text said to register
+    the player, which makes a new player. `Player.GetWalletAsync` and `Commands.AddGameFundsAsync` say the same.
+  - A web checkout refused because the player has no wallet: nothing was charged.
+- The shop sample shows the SDK's own cause and fix when a purchase was not taken or got no answer.
+- **A consume, a currency grant or a store redemption that got no answer names its own fix.** It could suggest making the call again, which
+  could use a second item or add the currency twice. A consume now says to read the inventory first, a grant to read the wallet first,
+  and a redemption to send the same receipt again.
+- **Generated whole numbers are `long` and generated decimals are `double`.** They were `int` and `float`, so a value the server keeps
+  could be too large to read, and a decimal lost digits each time a record was saved. **What you need to do:** run **Sync Schemas**, then fix
+  the lines that no longer compile: declare the variable as `long` or `double` (`long lives = gameplay.MaxLives;`), or convert it
+  where your code needs the smaller type (`(int)gameplay.MaxLives`, `(float)gameplay.SpawnRate`).
+- **At most 1,000 saves wait offline.** Past that the oldest is dropped for each new one, with one warning in the log. **What you need to do:** nothing,
+  unless your game saves many times a minute for hours offline: save less often.
+- **A store purchase that was refunded raises no `PurchaseCompleted`** when the store hands it over again. It is still closed at the store and logged;
+  `PurchaseResult.Status` says `refunded` to the call that asked. **What you need to do:** nothing.
+- **A field of a type Sync does not know is generated as a `JToken`**, with a warning. It was left out, so saving the record through
+  `UpdateAsync` lost it.
+- **Sync writes only the generated scripts that changed** (the content catalog is made again each time), and stops with nothing
+  changed when a file of your own is in the way or when the Game Version has no templates, configs or shops. It also removes what an
+  earlier sync wrote in any other folder under `Assets`, such as the one before you changed Generated Code Path. **What you need to
+  do:** nothing, unless you keep a second generated copy on purpose: put a backup in a folder whose name ends with `~`.
+- **`FlockCodegenCli.Verify` compares the generated files themselves**, so a file edited by hand, a missing one and one from an older SDK
+  count as drift. **What you need to do:** if a build server runs it, sync and commit once after this update.
+- **A build stops when Game Version was renamed and its ID is still the old one's**, with **Fail build if Game Version unresolved** on.
+  The game would have played on the old version.
+- **Starting Flock with an API URL that names no server** ("https://" alone) throws a `FlockValidationException` that says so. Every
+  call failed later instead.
+- **Signing out unregisters the player's push tokens.** `Logout()` asks the server in the background to stop push for every token registered
+  with this version or later; with no connection, the next player's sign-in on the device does it. **What you need to do:** register the
+  token again after each sign-in. A call to `UnregisterDeviceTokenAsync` before `Logout()` still works, and is needed only for a token
+  an older version registered and your game has not registered since.
+- **The asset cache is never used in a WebGL player**, whatever **Enable Asset Cache** says: the browser refuses to load a saved file,
+  so each asset loaded once and then failed. Each asset is downloaded when asked for. **What you need to do:** nothing.
+- **Leave Enable Offline Cache on for WebGL.** The guides said to turn it off; saved reads work there and survive a closed tab. **What
+  you need to do:** if you turned it off for WebGL, turn it on again.
+- **`flock_platform` and `flock_language` use the words every Flock SDK sends**: `windows`, `macos`, `linux`, `android`, `ios` or `web`, and a
+  language tag such as `en-US`. They were Unity's own names, such as `WindowsPlayer` and `English`. **What you need to do:** update a
+  dashboard filter that names the old values; events already recorded keep them.
+- **`first_launch` is not recorded for a game that already ran on the device** before the update that brought the event, or before you began to ask for
+  consent. Those players were counted as new installs. A game run in the Editor sends `windows`, `macos` or `linux` too.
+- **Signing out or quitting the game cancels a running search for a match**, so nobody is matched with a player who left. Quitting waits
+  a second at most for the server to hear it, only while a search runs. In a party this stops the search for every member, as any member's cancel does.
+  **What you need to do:** nothing.
+- **A search whose cancel failed throws a `FlockException`** when it is still running on the server; it ended as cancelled, and a match it then
+  found seated the player unseen. **What you need to do:** catch `FlockException` around `FindMatchAsync`, as for its other failures; the error says how to
+  go on.
+- **A player waiting for a host who becomes the host starts hosting** in `StartNetcodeAsync`, and `WaitForConnectionAsync` returns null for them at once.
+  **What you need to do:** nothing if your game starts the netcode through `StartNetcodeAsync`. A join check of your own on the NetworkManager is refused then, as for any host.
+- The fixes for a session that is not found, a full session and a search that is not found no longer tell a player to use a join code only the
+  host can read.
+- **A login or registration you cancel ends with an `OperationCanceledException`** instead of a `FlockAuthException`. **What you need to do:** if you cancel a sign-in, catch `OperationCanceledException` too.
+- The warning for a player who is already registered says that nobody was signed in, and which login call to make.
+- The fix for a game with no signing key says that only Flock support can issue one, and the SDK no longer repeats the refused call.
+  Nor does it repeat one refused because the studio's Flock plan is used up.
+- The matchmaking fixes for a party that is too large and for a missing region or skill name the queue's settings as the dashboard
+  shows them: "Max Players", "Players per team", "Same region only", "Similar skill only".
+
+### Fixed
+
+- **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
+  replace a newer reading of it.
+- **A party call you cancelled could block the next one** with `PartyAlreadyInParty`: the server had made the party, or seated the player. It is left
+  before the next create or join is sent, also when the server's answer never arrives.
+- **A queue made after the game's first 200 was not found** by name.
+- **Texts said a search ends within 5 minutes.** Each queue has its own Search time limit in the dashboard, 5 minutes unless changed.
+- **Cancelling a host or join that had reached the server left the player seated** in a session the game did not know. It is given up in the background,
+  also when the server's answer never arrives. A seat that another call of your game won meanwhile is kept, and so is the next player's.
+- **Hosting or joining twice in a row could leave the game in the older session** while the server had the player in the newer one, when the older
+  call was answered last. The older call now answers with the session the player is in.
+- **A handler that signed the player out still heard the rest of that change**: a session's or a party's other events for it. They are no longer raised.
+- **A session or party joined again while a leave was under way did not stay joined** in the game, though the server had the player in it.
+- **`SessionHosted` on the leader's party could carry another session**, one the leader had joined before the host call was answered.
+- **Two updates of a session or a party made one right after the other could leave the older one on the server**, as could two published connections.
+  They are now sent one at a time, in the order the game made them. One cancelled while it waits is never sent.
+- **Stopping a search for replacement players could be followed by that search starting**, when the call that started it was waiting to be sent again.
+  That call now ends as cancelled.
+- **Two changes to a session at once could leave the older one showing** until the next heartbeat.
+- **A save made while a browser is offline is kept and sent later.** Unity always says a browser is online, so on WebGL the save failed instead.
+- **After one read with no connection, old data stayed until the game restarted.** Shop items, configs, templates, leaderboards, assets and game
+  details served from disk are now asked for again once there is a connection. When the server gives no answer, the saved copy answers
+  for 30 seconds before it is asked again.
+- **`ClearCache` during a read could keep the old answer.** What such a read brings is handed to its caller and kept nowhere.
+- **Some new notifications were never announced.** `FlockEvents.OnNotificationReceived` now fires for two that arrive in the same instant and
+  with the offline cache off. When more arrive than one read shows, a later page or a larger read announces the rest; they were skipped
+  for good.
+- **An asset download that lost its connection said that storage refused it.** It now says that storage could not be reached.
+- **With the offline cache off**, waiting reminders and which notifications were already announced are kept on the device now; before, nothing was
+  announced and `GetPendingSchedules` was empty.
+- **The unread count could jump back** when a count read was on its way while notifications were marked read.
+- **A schedule failed until the game restarted** when its template had been deleted and made again under the same name.
+- **Events and log entries could be recorded twice when the player left a phone game and closed it.** What was sent as the game went to the background
+  stayed on the device until the game's next frame, which never came, so the next launch sent it again. It now leaves the device as soon as the server has it.
+- **An event made after `EraseLocalAnalyticsData` could wait for the next one** before it was sent, when the erase came while earlier events were being sent.
+- **A session is recorded twice less often** when the answer to its start was lost. A start that may have arrived is not sent again at once, and later
+  tries wait longer each time. The server still records one session for each start that reaches it.
+- **A wrong API URL no longer empties the analytics queue.** Events, log entries and session ends wait until the address is right.
+- **One refused event no longer costs its whole batch** when the server answers with a conflict: the batch is split to find it.
+- **Analytics start again at the normal pace as soon as any delivery works** after an outage; the next one could wait up to 15 minutes.
+- **A session that ended while it was being registered** was registered a second time by its end. The end now waits for the first answer.
+- **Session ends are not lost or recorded twice when the disk refuses to save them.** Each is kept until it is delivered, and an end whose session was
+  registered late goes to that session.
+- **Withdrawing consent also forgets a session end that could not be saved**, and what waited for a sign-in.
+- **An answer to the consent question is saved even when it changes nothing now**, so a later version that requires consent does not ask again.
+- **`EraseLocalAnalyticsData` also deletes what an earlier launch left behind** when the disk had refused to move it.
+- Analytics used after `FlockClient.Shutdown` no longer write into a folder a later launch has taken over.
+- **`StartNetcodeAsync` said it hosts after your game had stopped the netcode** while the address was being published. It now answers `CouldNotStart`.
+- **A long session's relay stopped letting new players in** after about 65 different players had come and gone. The place of one who left is
+  given to the next.
+- **A failed direct path no longer drops packets for up to four seconds**: the player who gives it up tells the other, and both go back to the relay.
+- **A player dropped or removed from a session that ended since** hears that reason instead of the session's own.
+- A wrong relay login at a relay that answers it as a bad request is reported as a wrong login.
+- The SDK's own messages between players from a later version no longer reach the netcode.
+- The multiplayer sample shows the join code to the host alone.
+- **A store purchase could answer the wrong call.** With an older unfinished purchase of the same product waiting, `PurchaseAsync`
+  could end with that one's result while the store's dialog was still open. Only the dialog's own answer ends the call now; the older
+  purchase is delivered through `PurchaseCompleted` as usual.
+- **`PurchaseAsync` could wait forever** when the store answered with a purchase already sent in the same launch, or refused a
+  product it does not have. It now ends with the delivery, or with the store's reason.
+- **Code generated for a package without a provider did not compile.** Sync now leaves out what calls a missing provider, so
+  `FLOCK_NO_PLAYER` is no longer needed in your project's scripting defines.
+- **A template field with no fields of its own could be lost on save.** A property generated as `JObject`, `List<object>` or
+  `Dictionary<string, object>` was sent as null by `UpdateAsync`; its value is now sent back as it is.
+- **A Game Version changed while it was being resolved could get the old version's ID.** Nothing is saved now, and **Flock > Settings** asks
+  you to resolve again.
+- Two templates or configs whose names differ only in letter case no longer replace each other's generated file on Windows and macOS.
+- `FlockFundId` also lists the currencies in the wallet template that no shop sells for, after the shops' own, so a value your
+  game saved keeps its meaning.
+- A template or config saved in the server's oldest format no longer makes Sync, or a read of it, fail.
+- **Cancelling one call no longer ends another's.** Calls that asked for the same assets, configs, templates or player records shared the
+  first one's cancellation.
+- **An answer the SDK cannot read, such as a network's sign-in page, no longer hides saved data.** The read is answered with the saved copy,
+  as with no connection.
+- After `MarkAllReadAsync`, an unread count or summary read with no connection counts 0. It was the count from before.
+- **An offline save of a list or an object through `UpdatePlayerDataFieldAsync` could lose every save waiting on the device** at the next
+  launch: the waiting saves could not be read back.
+- **On WebGL a call could wait forever**: a second call refused while the sign-in was being renewed, and a download that waited for its
+  turn behind others.
+- **Renewing one player's sign-in could replace or delete another's.** When another run of the game had saved another player's
+  sign-in, a renewal wrote over it, and a refused renewal deleted it.
+- **A renewal answered for another player turned the signed-in player into that one**, and one answered with no token (a proxy can
+  answer like this) signed the player out. Neither answer is used now: the player stays signed in, an error with its fix is logged, and the next call renews again.
+- Nothing is announced to the game's next start of Flock once the start before it has shut down: a sign-in, sign-out, expired sign-in,
+  session or store purchase that ends late raises no event. A store purchase delivered after `Shutdown` raises none on the old
+  `FlockStore` either: refresh the wallet and inventory after the next sign-in.
+- **New notifications could be raised for the wrong player, or never.** When a handler of `OnNotificationReceived` signed the player out
+  or shut Flock down, the rest of that player's new notifications were still raised. They are now raised by
+  the first inbox or summary read after that player signs in again.
+- **Saves waiting to be sent could be thrown away for a reason that had nothing to do with them.** With a wrong API URL (404 or 405), or once the
+  studio's Flock plan was used up, a waiting save was dropped, or given up after 50 tries. It is now kept until the server can read it, and later
+  saves wait behind it.
+- **A player's record made after the first read was never found.** `GetMyDataByTemplateAsync`, and the calls that look a record up by
+  its tag, answered null until `ClearCache`. A record missing from memory is now asked for again while online, so each such call is a
+  server read, and can fail like one: do not make it every frame for a record the player does not have.
+- A read already on its way when a local player was removed could be answered with the saved copy. It now fails like any call of a
+  removed player.
+- **A purchase interrupted by a sign-out, or by a sign-in that expired, waited for the next launch.** It is now sent again at the
+  player's next sign-in, and no longer reported through `PurchaseNotDelivered`.
+- **A purchase sent while another player was signed in waited for the next launch.** Flock refuses it as another player's; it is now
+  sent again when its buyer signs in.
+- **With the offline cache off, a paid purchase of an item since taken out of the shops was never delivered.** The products a store
+  sold are now remembered whatever `EnableOfflineCache` says.
+- Disposing `FlockStore` and connecting again no longer sends the same unfinished purchases twice in a launch. One still being sent is
+  finished and reported by the new connection.
+- `RestoreAsync` no longer sends a purchase that is already being sent. It waits for it and lists it, and two restores at once do the same.
+  Cancelling a restore ends its wait at once; the purchase it was sending is still delivered.
+- `CheckSetupAsync` no longer passes a server that accepts a made-up purchase; `ServerProblem` says so.
+- `GetOwnedItemCountsAsync` and `OwnsAsync` could count two players' items together when the player changed between two pages. They now
+  end as cancelled. An entry a new purchase moved onto a second page is counted once.
+- A shop or item read already on its way when an item was refused as not for sale could put the old copy back in the cache.
+- A wallet or player data answer the server dates before the one already kept no longer replaces it in the cache.
+- A purchase with no answer, or cancelled after it was sent, is no longer recorded as a failed purchase in analytics: it may have
+  gone through.
+- A shop item costs real money only when the server says exactly `true`, and a store product id that is not text is left out instead of
+  failing the item's read.
+
 ## [1.112.2]
 
 ### Fixed

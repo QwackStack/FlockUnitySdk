@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Flock.Exceptions;
+using UnityEngine;
 
 namespace Flock.Providers
 {
@@ -29,6 +30,10 @@ namespace Flock.Providers
         private readonly Action<string> _forgetQueue;
         private TimeSpan _checkInterval = DefaultCheckInterval;
         private Search _search;
+        // The search whose cancel is on its way, or failed: cancelled once more when the player leaves, as nothing else follows it.
+        private Search _cancelling;
+        // What the newest search was made with, brought up to date when its sign-in ends: the token may be renewed while it is made.
+        private Dictionary<string, string> _makingHeaders;
         // The start on its way (its first request not answered yet), and the sign-in it was asked under: one of a sign-in that
         // ended blocks nothing, and its end never clears a newer start.
         private object _starting;
@@ -129,6 +134,29 @@ namespace Flock.Providers
                 BeginWatch(party, reading.Ticket);
         }
 
+        /// <summary>The sign-in is about to end, its token still held: a search still running is cancelled on the server, so nobody is matched with a player who left. The call waiting for it ends on the next frame, with the sign-in.</summary>
+        internal void CancelForTheSignInsEnd()
+        {
+            string left = TicketStillToCancel();
+            _cancelling = null;
+            if (left != null)
+                FlockMultiplayerSessions.LetRun(_requests.CancelOnceAsync(left, _client.GetBaseHeaders()));
+            if (_makingHeaders != null && _startingSignInNumber == CurrentSignInNumber)
+            {
+                foreach (KeyValuePair<string, string> header in _client.GetBaseHeaders())
+                    _makingHeaders[header.Key] = header.Value;
+            }
+            _makingHeaders = null;
+        }
+
+        // The search the server may still match for this sign-in: the one running, else one whose cancel was not answered or failed. A second cancel does no harm.
+        private string TicketStillToCancel()
+        {
+            if (_search != null && _search.IsQueued)
+                return _search.SignInNumber == CurrentSignInNumber ? _search.TicketId : null;
+            return _cancelling != null && _cancelling.SignInNumber == CurrentSignInNumber ? _cancelling.TicketId : null;
+        }
+
         /// <summary>Ends the search of a sign-in that has ended, as cancelled; run once a frame. Nothing more is sent for it.</summary>
         internal void EndIfSignInEnded()
         {
@@ -140,18 +168,38 @@ namespace Flock.Providers
             search.Finished.TrySetCanceled();
         }
 
-        /// <summary>The game is quitting: the search is cancelled without waiting, so it seats nobody who has gone, and the call waiting for it ends as cancelled.</summary>
+        // A request goes out only while the process runs, so quitting waits this long at most for the cancel's answer.
+        internal static readonly TimeSpan QuitWaitsForTheCancel = TimeSpan.FromSeconds(1);
+
+        /// <summary>The game is quitting: a search still running is cancelled, waiting <see cref="QuitWaitsForTheCancel"/> at most, so it seats nobody who has gone, and the call waiting for it ends as cancelled.</summary>
         internal void CancelForQuit()
         {
             Search search = _search;
+            string left = TicketStillToCancel();
+            _search = null;
+            _cancelling = null;
+            if (search != null)
+                StopChecking(search);
+            if (left != null)
+                CancelBeforeTheProcessEnds(left, _client.GetBaseHeaders());
             if (search == null)
                 return;
-            _search = null;
-            StopChecking(search);
-            if (search.TicketId != null && !search.Ending)
-                FlockMultiplayerSessions.LetRun(_requests.CancelAsync(search.SignInNumber, search.TicketId, CancellationToken.None));
             // The shutdown that follows finds no search left, so the call waiting for this one hears its end now.
             search.Finished.TrySetCanceled();
+        }
+
+        private void CancelBeforeTheProcessEnds(string ticketId, Dictionary<string, string> headers)
+        {
+            // A web player has one thread, which a wait would hold up along with the request.
+            if (Application.platform == RuntimePlatform.WebGLPlayer)
+            {
+                FlockMultiplayerSessions.LetRun(_requests.CancelOnceAsync(ticketId, headers));
+                return;
+            }
+            // Started off the main thread, so its answer never waits for the thread waiting here.
+            Task cancel = Task.Run(() => _requests.CancelOnceAsync(ticketId, headers));
+            FlockMultiplayerSessions.LetRun(cancel);
+            Task.WaitAny(new[] { cancel }, QuitWaitsForTheCancel);
         }
 
         /// <summary>Flock is shutting down: the search ends without a word to the game, which hears Flock's own shutdown.</summary>
@@ -171,6 +219,8 @@ namespace Flock.Providers
         {
             // Copied now, as checked: a change the game makes while the queue is looked up is not sent.
             CreateTicketBody body = BodyOf(options, party?.Id);
+            Dictionary<string, string> playersHeaders = _client.GetBaseHeaders();
+            _makingHeaders = playersHeaders;
             object thisStart = new object();
             _starting = thisStart;
             _startingSignInNumber = signInNumber;
@@ -181,10 +231,13 @@ namespace Flock.Providers
                 Task<TicketRecord> making = MakeTicketByNameAsync(signInNumber, playerId, body, queueName, queueId, cancellationToken);
                 if (!await FlockWaiting.FinishedBeforeGivenUpAsync(making, cancellationToken))
                 {
-                    FlockMultiplayerSessions.LetRun(CancelOnceMadeAsync(signInNumber, making));
+                    FlockMultiplayerSessions.LetRun(CancelOnceMadeAsync(signInNumber, making, playersHeaders));
                     cancellationToken.ThrowIfCancellationRequested();
                 }
                 TicketRecord ticket = await making;
+                // Made for a sign-in that ended meanwhile, which could not cancel a search it did not know yet.
+                if (signInNumber != CurrentSignInNumber)
+                    FlockMultiplayerSessions.LetRun(_requests.CancelOnceAsync(ticket.Id, playersHeaders));
                 RequireStillCurrent(signInNumber);
                 return Begin(signInNumber, party, ticket);
             }
@@ -303,10 +356,14 @@ namespace Flock.Providers
             return own;
         }
 
-        private async Task CancelOnceMadeAsync(int signInNumber, Task<TicketRecord> making)
+        private async Task CancelOnceMadeAsync(int signInNumber, Task<TicketRecord> making, Dictionary<string, string> playersHeaders)
         {
             TicketRecord ticket = await making;
-            await CancelOrLeaveAsync(signInNumber, ticket.Id);
+            // Its sign-in may have ended too, and only the player who made it can cancel it.
+            if (signInNumber != CurrentSignInNumber)
+                await _requests.CancelOnceAsync(ticket.Id, playersHeaders);
+            else
+                await CancelOrLeaveAsync(signInNumber, ticket.Id);
         }
 
         // Cancels a search; one matched meanwhile gives up the seat the match gave, so a search the game gave up leaves nothing behind.
@@ -321,6 +378,11 @@ namespace Flock.Providers
             {
                 ended = await _requests.ReadAsync(signInNumber, ticketId, CancellationToken.None);
             }
+            await LeaveTheMatchOfAsync(ended);
+        }
+
+        private async Task LeaveTheMatchOfAsync(TicketRecord ended)
+        {
             string sessionId = ended.Status == TicketRecord.Matched ? ended.Match?.ConnectionInfo?.SessionId : null;
             if (string.IsNullOrEmpty(sessionId))
                 return;
@@ -335,6 +397,8 @@ namespace Flock.Providers
             _readsAppliedThrough = _readsSent;
             Search search = new Search(signInNumber, party) { TicketId = ticket.Id };
             _search = search;
+            // The server queues a player once, so one left behind is over.
+            _cancelling = null;
             Check(search);
             if (party != null)
             {
@@ -394,17 +458,14 @@ namespace Flock.Providers
                 _search = null;
             if (search.TicketId != null)
             {
-                try
+                _cancelling = search;
+                FlockException stillSearching = await TryCancelAsync(search);
+                if (_cancelling == search && stillSearching == null)
+                    _cancelling = null;
+                if (stillSearching != null)
                 {
-                    await CancelOrLeaveAsync(search.SignInNumber, search.TicketId);
-                }
-                catch (OperationCanceledException)
-                {
-                    // The sign-in ended: nothing more is sent as it.
-                }
-                catch (FlockException failure)
-                {
-                    _client.Logger.LogWarning($"The search could not be cancelled on the server: {failure.Message}. It ends on its own within 5 minutes.");
+                    KeepAfterAFailedCancel(search);
+                    throw stillSearching;
                 }
                 if (search.Party != null)
                 {
@@ -416,6 +477,61 @@ namespace Flock.Providers
             search.Finished.TrySetCanceled();
         }
 
+        // Null once the search is over on the server; otherwise why it could not be cancelled, for the game to hear.
+        private async Task<FlockException> TryCancelAsync(Search search)
+        {
+            FlockException failed;
+            try
+            {
+                await CancelOrLeaveAsync(search.SignInNumber, search.TicketId);
+                return null;
+            }
+            catch (OperationCanceledException)
+            {
+                // The sign-in ended: nothing more is sent as it.
+                return null;
+            }
+            catch (FlockException failure)
+            {
+                failed = failure;
+            }
+            // The cancel may have been done and only its answer lost, or the search may have ended meanwhile.
+            try
+            {
+                TicketRecord now = await _requests.ReadAsync(search.SignInNumber, search.TicketId, CancellationToken.None, tryOnce: true);
+                if (now.Status != TicketRecord.Queued)
+                {
+                    await LeaveTheMatchOfAsync(now);
+                    return null;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch (FlockException failure)
+            {
+                _client.Logger.LogDebug($"The search whose cancel failed could not be read either: {failure.Message}");
+            }
+            return new FlockException($"The search could not be cancelled, so it may still find a match: {failed.Message}", failed)
+            {
+                Hint = (search.Party != null
+                    ? "To cancel it again, call the party's FindMatchAsync, which waits for this search again, and cancel its token."
+                    : "Search again with FindMatchAsync, which replaces this search.")
+                    + " A match it finds meanwhile seats the player: GetMySessionAsync finds that session, and LeaveAsync gives the seat up. Left alone, the search ends at its queue's Search time limit, which the dashboard sets."
+            };
+        }
+
+        // The party's search goes on for every member, so this game follows it on; nobody follows a search alone whose caller gave up.
+        private void KeepAfterAFailedCancel(Search search)
+        {
+            search.CancelledByThisGame = false;
+            if (search.Party == null || search.Party.HasEnded || _search != null || search.SignInNumber != CurrentSignInNumber)
+                return;
+            _search = search;
+            Check(search);
+        }
+
         private void Check(Search search)
         {
             search.Check = _repeatingCalls.Start(
@@ -424,7 +540,12 @@ namespace Flock.Providers
                 cancellationToken => ReadNumberedAsync(search.SignInNumber, search.TicketId, cancellationToken),
                 reading => TakeCheck(search, reading),
                 failure => CheckStopped(search, failure));
+            search.Check.Hears = update => update == null || (update.IsAbout(LiveUpdateRecord.TicketChanges) && (search.TicketId == null || search.TicketId == update.TicketId));
         }
+
+        /// <summary>Whether a check of this ticket runs, or of the party's search still waited for, which hears what changes on it.</summary>
+        internal bool IsChecking(string ticketId)
+            => _search?.Check != null && _search.Check.IsRunning && (_search.TicketId == null || _search.TicketId == ticketId);
 
         private static void StopChecking(Search search)
         {
@@ -714,6 +835,8 @@ namespace Flock.Providers
             internal FlockRepeatingCall Check;
             internal readonly TaskCompletionSource<FlockMatchmakingResult> Finished = new TaskCompletionSource<FlockMatchmakingResult>();
             internal bool HasCaller;
+            // Known to be waiting in the server's queue, so there is something to cancel.
+            internal bool IsQueued => TicketId != null && !Ending && !CancelledByThisGame;
             // The ticket left the queue and the result is being worked out; no other reading counts.
             internal bool Ending;
             // The game gave up on it, and its cancel settles the search.

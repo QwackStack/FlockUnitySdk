@@ -54,22 +54,30 @@ namespace Flock.Tests.Support
         private static readonly string[] ConsentPrefs = { "flock_analytics_consent", "flock_analytics_consent_set" };
 
         /// <summary>Removes this machine's saved consent answer for a test; disposing puts the developer's own answer back.</summary>
-        public static IDisposable SetConsentAnswerAside()
+        public static IDisposable SetConsentAnswerAside() => SetAside(ConsentPrefs);
+
+        /// <summary>Removes these saved values of this machine for a test; disposing puts them back as they were.</summary>
+        public static IDisposable SetAside(params string[] prefs)
         {
-            SavedPrefs saved = SavedPrefs.Take(ConsentPrefs);
-            foreach (string key in ConsentPrefs)
+            SavedPrefs saved = SavedPrefs.Take(prefs);
+            foreach (string key in prefs)
                 PlayerPrefs.DeleteKey(key);
-            return new ConsentAnswerAside(saved);
+            return new PrefsAside(prefs, saved);
         }
 
-        private sealed class ConsentAnswerAside : IDisposable
+        private sealed class PrefsAside : IDisposable
         {
+            private readonly string[] _prefs;
             private SavedPrefs _saved;
-            public ConsentAnswerAside(SavedPrefs saved) => _saved = saved;
+            public PrefsAside(string[] prefs, SavedPrefs saved)
+            {
+                _prefs = prefs;
+                _saved = saved;
+            }
 
             public void Dispose()
             {
-                _saved?.PutBack(ConsentPrefs);
+                _saved?.PutBack(_prefs);
                 _saved = null;
             }
         }

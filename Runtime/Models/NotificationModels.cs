@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -288,6 +290,122 @@ namespace Flock.Models
         /// <summary>Newest created_at surfaced so far; null when the inbox was empty at seed time, which makes everything later new.</summary>
         [JsonProperty("newest_created_at")]
         public string NewestCreatedAt { get; set; }
+
+        /// <summary>The notifications created at exactly that instant, as one campaign stamps every row alike; null in a mark saved before 1.113.0, which counts them all as seen.</summary>
+        [JsonProperty("ids_at_newest")]
+        public List<string> IdsAtNewest { get; set; }
+
+        /// <summary>Notifications surfaced from reads that did not reach back to <see cref="NewestCreatedAt"/>, oldest first.</summary>
+        [JsonProperty("announced")]
+        public List<string> Announced { get; set; } = new List<string>();
+
+        /// <summary>The first read showed unread entries only, so already read ones a full read shows later are not new.</summary>
+        [JsonProperty("seeded_from_unread")]
+        public bool SeededFromUnread { get; set; }
+
+        // Bounded for a game that never makes a read reaching back; the oldest go first.
+        private const int MaxAnnounced = 500;
+
+        /// <summary>Takes a read of at most <paramref name="limit"/> entries, newest first, and hands back the ones to surface, oldest first.</summary>
+        /// <param name="firstPage">Whether it began at the newest entry; a later page neither starts the mark nor moves it.</param>
+        /// <param name="unreadOnly">Whether read entries were left out; such a read never moves the mark.</param>
+        /// <param name="changed">Whether the mark has something to save.</param>
+        internal List<Notification> TakeNew(IList<Notification> items, int limit, bool firstPage, bool unreadOnly, out bool changed)
+        {
+            changed = false;
+            int count = items?.Count ?? 0;
+            // An entry whose time cannot be read is skipped rather than surfaced: a duplicate is worse than a miss.
+            List<KeyValuePair<DateTime, Notification>> rows = new List<KeyValuePair<DateTime, Notification>>(count);
+            for (int i = 0; i < count; i++)
+                if (items[i] != null && TryParseUtc(items[i].CreatedAt, out DateTime created))
+                    rows.Add(new KeyValuePair<DateTime, Notification>(created, items[i]));
+
+            List<Notification> fresh = new List<Notification>();
+            if (!Seeded)
+            {
+                if (!firstPage || limit <= 0 || (count > 0 && rows.Count == 0))
+                    return fresh;
+                IdsAtNewest = new List<string>();
+                MoveTo(rows, DateTime.MinValue);
+                // A full page of one instant may leave more of that instant on the next page, so all of them count as seen.
+                if (count >= limit && rows.Min(row => row.Key) == rows.Max(row => row.Key))
+                    IdsAtNewest = null;
+                Seeded = changed = true;
+                SeededFromUnread = unreadOnly;
+                return fresh;
+            }
+
+            DateTime cutoff = !string.IsNullOrEmpty(NewestCreatedAt) && TryParseUtc(NewestCreatedAt, out DateTime parsed) ? parsed : DateTime.MinValue;
+            bool isFull = firstPage && !unreadOnly;
+            // Moved by a read that shows everything newer than the mark: one that came back short, or holds an entry already seen.
+            bool reachesBack = isFull && count < limit;
+            // Oldest first; entries of one instant keep the server's order, reversed.
+            foreach (KeyValuePair<DateTime, Notification> row in Enumerable.Reverse(rows).OrderBy(row => row.Key))
+            {
+                if (row.Key < cutoff || (row.Key == cutoff && IdsAtNewest?.Contains(row.Value.Id) != false))
+                    reachesBack |= isFull;
+                else if (!Announced.Contains(row.Value.Id) && !(SeededFromUnread && row.Value.IsRead))
+                    fresh.Add(row.Value);
+            }
+
+            if (reachesBack)
+            {
+                changed = MoveTo(rows, cutoff) || SeededFromUnread;
+                SeededFromUnread = false;
+                if (changed)
+                    Announced.Clear();
+            }
+            else if (fresh.Count > 0)
+            {
+                Announced.AddRange(fresh.Select(entry => entry.Id));
+                // Never one this read showed: still unread, it would be shown again and look new.
+                HashSet<string> shown = new HashSet<string>(rows.Select(row => row.Value.Id));
+                int over = Announced.Count - MaxAnnounced;
+                Announced.RemoveAll(id => over > 0 && !shown.Contains(id) && over-- > 0);
+                changed = true;
+            }
+            return fresh;
+        }
+
+        // Moves the mark to the newest of the rows, with every id of that instant; false when it stayed.
+        private bool MoveTo(List<KeyValuePair<DateTime, Notification>> rows, DateTime cutoff)
+        {
+            DateTime newest = cutoff;
+            foreach (KeyValuePair<DateTime, Notification> row in rows)
+                if (row.Key > newest)
+                    newest = row.Key;
+            bool moved = newest != cutoff;
+            if (moved)
+            {
+                NewestCreatedAt = newest.ToString("o", CultureInfo.InvariantCulture);
+                IdsAtNewest = new List<string>();
+            }
+            if (IdsAtNewest == null)
+                return false;
+            foreach (KeyValuePair<DateTime, Notification> row in rows)
+                if (row.Key == newest && !IdsAtNewest.Contains(row.Value.Id))
+                {
+                    IdsAtNewest.Add(row.Value.Id);
+                    moved = true;
+                }
+            return moved;
+        }
+
+        internal static bool TryParseUtc(string timestamp, out DateTime parsed)
+        {
+            return DateTime.TryParse(timestamp, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed);
+        }
+    }
+
+    // A push token registered through the SDK and the player it was registered for.
+    internal class RememberedDeviceToken
+    {
+        [JsonProperty("token")]
+        public string Token { get; set; }
+
+        [JsonProperty("player_id")]
+        public string PlayerId { get; set; }
     }
 
     /// <summary>Unread count plus the first page, from the one call that serves both.</summary>
@@ -298,6 +416,27 @@ namespace Flock.Models
 
         [JsonProperty("items")]
         public List<Notification> Items { get; set; }
+    }
+
+    /// <summary>How the signed-in player hears of the game's notifications. The in-game inbox always gets them.</summary>
+    public class NotificationPreferences
+    {
+        /// <summary>True (the default) sends them as push messages to the player's registered devices.</summary>
+        [JsonProperty("push_enabled")]
+        public bool PushEnabled { get; set; } = true;
+
+        /// <summary>True (the default) sends them to the player's email address.</summary>
+        [JsonProperty("email_enabled")]
+        public bool EmailEnabled { get; set; } = true;
+    }
+
+    internal class UpdateNotificationPreferencesInput
+    {
+        [JsonProperty("push_enabled", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? PushEnabled { get; set; }
+
+        [JsonProperty("email_enabled", NullValueHandling = NullValueHandling.Ignore)]
+        public bool? EmailEnabled { get; set; }
     }
 
     // Single-scalar envelopes; the provider unwraps these so callers get an int.

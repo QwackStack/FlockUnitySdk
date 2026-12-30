@@ -519,6 +519,31 @@ namespace Flock.Tests.Editor
             }
         }
 
+        // Removed while a read is on its way: its failure is not answered with the saved copy either.
+        [UnityTest]
+        public IEnumerator AReadOnItsWayWhenALocalPlayerIsRemoved_IsNotAnsweredWithTheSavedCopy()
+        {
+            FlockFakeTransport transport = new FlockFakeTransport();
+            transport.On("probe/thing", FlockFakeTransport.Ok("{\"value\":\"saved\"}"));
+            using (FlockTestClient h = FlockTestClient.Create(transport))
+            {
+                FlockLocalPlayer player = Add(h);
+                FlockTestSnapshotProvider reads = new FlockTestSnapshotProvider(player.Client);
+                player.Client.ReachabilityProbe = () => true;
+                h.Run(() => reads.FetchAsync("c", "k", "probe/thing"));
+                transport.On("probe/thing", FlockFakeTransport.Offline());
+                Assert.AreEqual("saved", h.Run(() => reads.FetchAsync("c", "k", "probe/thing")).Value, "Control: a failed read is answered with the saved copy.");
+                transport.GateNext("probe/thing");
+                Task<SnapshotProbe> onItsWay = reads.FetchAsync("c", "k", "probe/thing");
+
+                h.Client.RemoveLocalPlayer(player);
+                transport.ReleaseGate();
+                yield return FlockTestWait.UntilDone(onItsWay);
+
+                Assert.IsInstanceOf<FlockAuthException>(onItsWay.Exception?.InnerException);
+            }
+        }
+
         [UnityTest]
         public IEnumerator ASignInAsTheMainPlayerAnsweredAfterShutdown_UpdatesTheSavedSignIn()
         {

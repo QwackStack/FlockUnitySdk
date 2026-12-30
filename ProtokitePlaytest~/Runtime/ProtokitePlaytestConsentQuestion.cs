@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace Protokite.Playtest
@@ -45,6 +46,17 @@ namespace Protokite.Playtest
             ProtokitePlaytestConsentFile file = new ProtokitePlaytestConsentFile(ConsentFilePath);
             bool saved = file.Save(choice);
             _savedConsent = saved ? choice : ProtokitePlaytestConsentChoice.NotAnswered;
+            if (choice == ProtokitePlaytestConsentChoice.NotAnswered)
+            {
+                ForgetUnsentAnswers();
+                if (SavedUploadNetwork() != ProtokitePlaytestUploadNetworkChoice.NotAnswered)
+                {
+                    // What is already recorded still waits for the network its player chose.
+                    ProtokitePlaytestUploadNetworkChoice theirs = _uploadNetworkOfEarlierLaunches;
+                    SaveUploadNetwork(ProtokitePlaytestUploadNetworkChoice.NotAnswered);
+                    _uploadNetworkOfEarlierLaunches = theirs;
+                }
+            }
             // Asked again, a player who lets the screen be recorded is asked again about upload networks too.
             _askedToChangeUploadNetwork = saved && _askedToChangeConsent && ProtokitePlaytestConsent.AllowsVideoRecording(choice);
             if (saved)
@@ -75,6 +87,7 @@ namespace Protokite.Playtest
             }
             _askedToChangeConsent = true;
             _askedToChangeUploadNetwork = false;
+            ForgetUnsentAnswers();
             UpdateConsentQuestion(Status);
             return IsConsentQuestionOpen;
         }
@@ -184,7 +197,7 @@ namespace Protokite.Playtest
             {
                 int megabytesAMinute = ProtokitePlaytestUploadNetwork.MegabytesAMinute(ProtokitePlaytestVideoSettings.From(settings).BitrateKbps);
                 panel.Show(ProtokitePlaytestUploadNetworkQuestionView.Build(choice => SetPlaytestUploadNetwork(choice), megabytesAMinute,
-                    () => panel.TheGameKeepsTheCursorLocked, WarnThatTheGameHoldsTheCursorLocked, language));
+                    () => panel.TheGameKeepsTheCursorLocked, WarnThatTheGameHoldsTheCursorLocked, language, AsksOnEveryLaunch(settings)));
                 Debug.Log(LogPrefix + "The playtest asks the player which networks recordings may upload on; the screen is recorded meanwhile, and the Protokite session starts once they answer.");
             }
         }
@@ -233,13 +246,15 @@ namespace Protokite.Playtest
         }
 
         /// <summary>
-        /// The player took the screen back: this launch's recording is never uploaded or kept. Its saved session goes at once, so no
-        /// later launch sends it; a finished file is deleted now, one still being written once it is. One already uploading goes on.
+        /// The player took the screen back: this launch's recordings of the open session are never uploaded or kept. The saved session goes at
+        /// once, so no later launch sends them; a finished file is deleted now, one still being written once it is. A file already being sent is
+        /// let finish, but is not sent a second time.
         /// </summary>
         private static void WithdrawThisLaunchsRecording()
         {
             LetGoOfTheHeldRecordings(true);
-            if (_recordingRun == null || ThisLaunchsUploadIsUnderWayOrDone())
+            DeleteTheOpenSessionsOtherRecordings();
+            if (_recordingRun == null || TheRecordingsSessionHasEnded())
                 return;
             if (!_recordingRun.ForgetSession(out string error))
                 Debug.LogWarning(LogPrefix + $"The session saved beside this launch's recording could not be removed ({error}); the recording is deleted instead of uploaded all the same.");
@@ -250,8 +265,34 @@ namespace Protokite.Playtest
                     _videoRecording.StopCapturing(ProtokitePlaytestVideoStopReason.PlayerTookTheScreenBack);
                 return;
             }
-            DeleteWithdrawnRecording();
+            if (!ThisLaunchsUploadIsUnderWayOrDone())
+                DeleteWithdrawnRecording();
         }
+
+        // Recorded earlier in the session still open, and waiting for a later try to send them.
+        private static void DeleteTheOpenSessionsOtherRecordings()
+        {
+            if (_sessionEnding || _sessionState != ProtokitePlaytestSessionState.Started)
+                return;
+            foreach (string folder in _thisLaunchsRecordingsLetGo)
+            {
+                if (ProtokitePlaytestRecordingRun.ReadSession(folder, out _)?.PlaytestSessionId != _playtestSessionId)
+                    continue;
+                // The one being sent now is deleted by the pass that sends it.
+                if (_earlierRecordingBeingSent != null && string.Equals(_earlierRecordingBeingSent.FolderPath, folder, StringComparison.OrdinalIgnoreCase))
+                {
+                    _earlierRecordingBeingSent.ForgetSession(out _);
+                    continue;
+                }
+                using (ProtokitePlaytestRecordingRun run = ProtokitePlaytestRecordingRun.ClaimEnded(folder, ProtokitePlaytestRecordingKind.Playtest))
+                    run?.DeleteEverything();
+            }
+        }
+
+        // The game ended that session, so its player agreed to the recording and the next answer may be another player's: it is kept for a later launch to send.
+        private static bool TheRecordingsSessionHasEnded()
+            => _recordingSessionId != null && (_sessionEnding || _sessionState != ProtokitePlaytestSessionState.Started
+               || !string.Equals(_recordingSessionId, _playtestSessionId, StringComparison.Ordinal));
 
         private static void DeleteWithdrawnRecording()
         {

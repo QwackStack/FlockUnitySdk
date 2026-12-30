@@ -11,7 +11,7 @@ namespace Flock.Providers
     /// <summary>Finds a matchmaking queue's id by its name. The game's queue list is read once a launch, and read again only when a name is not in it.</summary>
     internal sealed class FlockMatchmakingQueueNames
     {
-        /// <summary>The most queues one read of the list returns; the backend has no further pages.</summary>
+        /// <summary>The most queues one read of the list returns, and the size of each page read after it.</summary>
         internal const int MostQueuesListed = 200;
 
         private const string QueueNotFoundCode = "matchmaking.queue_not_found";
@@ -131,8 +131,6 @@ namespace Flock.Providers
             string hint;
             if (sameLettersOtherCase != null)
                 hint = $"This game has a queue named \"{sameLettersOtherCase}\". Queue names match letter case exactly.";
-            else if (queues.Count >= MostQueuesListed)
-                hint = $"The game's queue list returns only its {MostQueuesListed} oldest queues, so a newer queue may be missing from it. Delete queues the game no longer uses in the Flock dashboard.";
             else
                 hint = "Create a queue with this name in the Flock dashboard, or check the name against the game's queues there. Names match exactly, letter case included.";
 

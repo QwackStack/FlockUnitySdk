@@ -53,8 +53,8 @@ namespace Flock.Config
 
         /// <summary>
         /// When true, read-API responses are snapshotted to disk and served as a fallback
-        /// when the network is unavailable. Disable on WebGL — persistentDataPath there
-        /// does not support synchronous writes.
+        /// when the network is unavailable, on every platform.
+        /// The products a phone's store sold before, the player's waiting reminders, the notifications already announced and the registered push tokens are kept whatever this says.
         /// </summary>
         public bool EnableOfflineCache { get; set; } = true;
 
@@ -147,6 +147,12 @@ namespace Flock.Config
 
         /// <summary>The API URL as every request is built from it: surrounding spaces and trailing slashes removed.</summary>
         internal static string TrimApiUrl(string apiUrl) => apiUrl?.Trim().TrimEnd('/').TrimEnd();
+
+        /// <summary>False for an address no request can go to, such as "https://" alone.</summary>
+        internal static bool NamesAServer(string apiUrl)
+            => Uri.TryCreate(TrimApiUrl(apiUrl), UriKind.Absolute, out Uri address)
+               && (address.Scheme == Uri.UriSchemeHttp || address.Scheme == Uri.UriSchemeHttps)
+               && !string.IsNullOrEmpty(address.Host);
 
         public Dictionary<string, string> GetBaseHeaders()
         {

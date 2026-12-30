@@ -2,6 +2,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Threading.Tasks;
 using Flock.Config;
 using Flock.Exceptions;
@@ -131,6 +132,75 @@ namespace Flock.Tests.PlayMode
 
             Assert.IsNotNull(price, "The fake store found the product.");
             Assert.IsNotEmpty(price.Text);
+        }
+
+        // A fetch raises each of its orders on its own just before it lists them: only the list tells an older purchase from the dialog's answer.
+        [UnityTest]
+        public IEnumerator OnlyAnOrderNoFetchListed_AnswersTheDialog()
+        {
+            yield return ConnectToTheFakeStore();
+            FlockUnityIapConnection connection = new FlockUnityIapConnection();
+            try
+            {
+                List<string> handedOver = new List<string>();
+                connection.OrderPaid += order => handedOver.Add(order.TransactionId + (order.AnswersTheDialog ? " answers" : " listed"));
+                PendingOrder older = Paid("tx-older");
+
+                connection.HandlePending(older);
+                connection.HandlePending(Paid("tx-dialog"));
+                connection.HandleFetched(new Orders(new List<ConfirmedOrder>(), new List<PendingOrder> { older, Paid("tx-dialog") }, new List<DeferredOrder>()));
+                yield return FlockTestWait.Until(() => handedOver.Count >= 3, "Every order was handed over");
+                yield return null;
+
+                CollectionAssert.AreEqual(new[] { "tx-older listed", "tx-dialog listed", "tx-dialog answers" }, handedOver,
+                    "The dialog's own answer still answers, though a fetch listed the same purchase.");
+            }
+            finally
+            {
+                connection.StopListening();
+            }
+        }
+
+        private static PendingOrder Paid(string transactionId)
+        {
+            Product product = UnityIAPServices.StoreController().GetProductById("com.flock.gems");
+            // Unity IAP keeps its own order information class to itself, and its 5.5 takes a purchase date as well.
+            ConstructorInfo orderInfo = typeof(PendingOrder).Assembly.GetType("UnityEngine.Purchasing.OrderInfo").GetConstructors()[0];
+            object[] arguments = new object[orderInfo.GetParameters().Length];
+            arguments[0] = "receipt";
+            arguments[1] = transactionId;
+            arguments[2] = "fake";
+            return new PendingOrder(new Cart(new CartItem(product)), (IOrderInfo)orderInfo.Invoke(arguments));
+        }
+
+        // From 5.4 Unity IAP refuses a product the store did not find at once, naming a product of its own instead of the one asked for; before, the store itself is asked.
+        [UnityTest]
+        public IEnumerator BuyingAProductTheStoreDidNotFind_EndsTheCallWithItsReason()
+        {
+            FlockUnityIapConnection connection = new FlockUnityIapConnection();
+            List<FlockStoreFailure> failures = new List<FlockStoreFailure>();
+            connection.OrderFailed += failures.Add;
+            try
+            {
+                Task connecting = connection.ConnectAsync();
+                yield return FlockTestWait.Until(() => connecting.IsCompleted, "Unity IAP connected");
+
+                UnityIAPServices.StoreController().PurchaseProduct("com.flock.never_registered");
+                if (failures.Count == 0)
+                    Assert.Ignore("This version of Unity IAP asks the store for a product it did not find, and the store's answer names it.");
+                Assert.AreNotEqual("com.flock.never_registered", failures[0].ProductId, "Control: Unity IAP does not name the product asked for.");
+                failures.Clear();
+
+                connection.Buy("com.flock.never_registered");
+                yield return FlockTestWait.Until(() => failures.Count > 0, "The store refused the product");
+
+                Assert.AreEqual(1, failures.Count);
+                Assert.AreEqual("com.flock.never_registered", failures[0].ProductId, "The call waiting for that product hears of it.");
+            }
+            finally
+            {
+                connection.StopListening();
+            }
         }
 
         // Unity IAP answers a restore and then a purchase fetch; a callback never answered would leave the call waiting.

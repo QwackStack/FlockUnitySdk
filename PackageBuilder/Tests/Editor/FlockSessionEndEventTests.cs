@@ -9,6 +9,7 @@ using Flock.Analytics;
 using Flock.Http;
 using Flock.Logging;
 using Flock.Tests.Support;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using UnityEngine;
@@ -215,6 +216,172 @@ namespace Flock.Tests.Editor
         }
 
         [Test]
+        public void EveryEndTheQueueCouldNotSaveIsSentAgainUntilItIsDelivered()
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            int sessions = 0;
+            _register = () => FlockFakeTransport.Ok("{\"session_id\":\"srv-" + ++sessions + "\"}");
+            SignInAndStart("player-a");
+            BlockTheSessionEndQueue();
+            _end = () => FlockFakeTransport.Offline();
+            _h.Run(() => _h.Client.Analytics.EndSessionAsync());
+            // Ends the second one itself, and meets the same failures.
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+            int failed = Ends(transport).Count;
+
+            _end = () => FlockFakeTransport.Ok("{}");
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+
+            string[] ended = Ends(transport).Skip(failed).Select(r => r.Url.Substring(r.Url.LastIndexOf('/') + 1)).ToArray();
+            CollectionAssert.AreEqual(new[] { "srv-1", "srv-2", "srv-3" }, ended, "All three, the one that just ended included");
+        }
+
+        [Test]
+        public void WithdrawingConsentForgetsAnEndTheQueueCouldNotSave()
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            SignInAndStart("player-a");
+            BlockTheSessionEndQueue();
+            _h.Run(() => _h.Client.Analytics.EndSessionAsync());
+            string record = Path.Combine(_h.Client.AnalyticsLaunches.Folder, FlockAnalyticsLaunches.SessionStateFileName);
+            Assert.IsTrue(File.Exists(record), "Precondition: kept for a later launch");
+
+            _h.Client.Analytics.SetConsent(false);
+            Assert.IsFalse(File.Exists(record), "Nor by a later launch");
+            _register = () => FlockFakeTransport.Ok("{\"session_id\":\"after-the-grant\"}");
+            _h.Client.Analytics.SetConsent(true);
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+
+            Assert.IsFalse(Ends(transport).Any(r => r.Url.EndsWith("/" + ServerSessionId)), "The end from before the withdrawal");
+        }
+
+        [Test]
+        public void AnEndTheQueueCouldNotSaveKeepsItsOwnTimeAndLengthInItsRecord()
+        {
+            Start(config =>
+            {
+                config.AnalyticsConfig.PersistSessionOnDisk = true;
+                config.AnalyticsConfig.SendDefaultEvents = false;
+            });
+            SignInAndStart("player-a");
+            System.Threading.Thread.Sleep(60);
+            BlockTheSessionEndQueue();
+            _h.Run(() => _h.Client.Analytics.EndSessionAsync());
+
+            string file = Path.Combine(_h.Client.AnalyticsLaunches.Folder, FlockAnalyticsLaunches.SessionStateFileName);
+            // Saved a minute after it ended, or the two times are the same and the wrong one passes.
+            FlockSessionSnapshot saved = JsonConvert.DeserializeObject<FlockSessionSnapshot>(File.ReadAllText(file));
+            saved.LastHeartbeatUtc = saved.LastHeartbeatUtc.Value.AddMinutes(1);
+            File.WriteAllText(file, JsonConvert.SerializeObject(saved));
+
+            FlockSessionSnapshot kept = FlockSession.ReadOrphanedSession(file, new NullFlockLogger());
+            Assert.AreEqual(_h.Client.Session.EndTimeUtc, kept.EndTimeUtc, "When it ended, not when it was last saved");
+        }
+
+        [Test]
+        public void WithNoQueueASessionNeverRegisteredIsRegisteredBeforeItIsEnded()
+        {
+            _register = () => FlockFakeTransport.Offline();
+            FlockFakeTransport transport = Start();
+            SignInAndStart("player-a");
+            Assert.IsNull(_h.Client.ServerSessionId, "Precondition: never registered");
+
+            _register = () => FlockFakeTransport.Ok("{\"session_id\":\"" + ServerSessionId + "\"}");
+            _h.Run(() => _h.Client.Analytics.EndSessionAsync());
+
+            StringAssert.EndsWith("/" + ServerSessionId, Ends(transport).Single().Url, "The server's id, never the local one");
+        }
+
+        [Test]
+        public void ARegistrationAnsweredAfterItsSessionEndedIsNotMadeASecondTime()
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            int registrations = 0;
+            _register = () =>
+            {
+                if (++registrations > 1)
+                    return FlockFakeTransport.Offline();
+                // The session ends while the server is still answering, and its end cannot be sent yet.
+                _h.Client.Analytics.EndSessionAsync();
+                return FlockFakeTransport.Ok("{\"session_id\":\"" + ServerSessionId + "\"}");
+            };
+            SignInAndStart("player-a");
+            int before = registrations;
+
+            Flush();
+
+            Assert.AreEqual(before, registrations, "Its end already has the id the late answer brought");
+            StringAssert.EndsWith("/" + ServerSessionId, Ends(transport).Single().Url);
+        }
+
+        // A real transport drops a cancelled request, and the server may have made the session by then.
+        [UnityTest]
+        public IEnumerator ASessionThatEndsWhileItIsBeingRegistered_WaitsForItsId([Values] bool queueOnDisk)
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = queueOnDisk);
+            transport.DropsWhatIsCancelled = true;
+            _h.LoginAs("player-a");
+            transport.GateNext(FlockEndpoints.AnalyticsSessions);
+            Task starting = _h.Client.Analytics.InitializeAsync(CancellationToken.None);
+            Assert.AreEqual(1, Registrations(transport).Count, "Precondition: the start is on its way");
+
+            Task ending = _h.Client.Analytics.EndSessionAsync();
+            Assert.AreEqual(1, Registrations(transport).Count, "Not asked for a second time");
+            transport.ReleaseGate();
+            yield return FlockTestWait.Until(() => starting.IsCompleted && ending.IsCompleted, "both are answered");
+
+            Assert.AreEqual(1, Registrations(transport).Count);
+            StringAssert.EndsWith("/" + ServerSessionId, Ends(transport).Single().Url);
+        }
+
+        [Test]
+        public void TheFirstEndThatCannotBeSentLeavesTheOthersForTheNextTime()
+        {
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = true);
+            SignInAndStart("player-a");
+            BlockTheSessionEndQueue();
+            _end = () => FlockFakeTransport.Status(503, "{}");
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+            int before = Ends(transport).Count;
+
+            _h.Run(() => _h.Client.Analytics.StartSessionAsync());
+
+            Assert.AreEqual(1, Ends(transport).Count - before, "Three wait, and the new session waits for one try alone");
+        }
+
+        // The server makes a session for each start it receives, so one that may have arrived is not sent again at once.
+        [TestCase(503, 1)]
+        [TestCase(0, 1, Description = "A dropped connection may have delivered it")]
+        [TestCase(429, 3, Description = "Turned away before it was read: safe to send again")]
+        public void ASessionStartTheServerMayHaveIsNotSentAgainAtOnce(int status, int attempts)
+        {
+            _register = () => status == 0 ? FlockFakeTransport.Offline() : FlockFakeTransport.Status(status, "{}");
+            FlockFakeTransport transport = Start(config => config.RetryPolicy = new Flock.Http.RetryPolicy { MaxRetries = 2, InitialDelay = TimeSpan.Zero });
+            SignInAndStart("player-a");
+
+            Assert.AreEqual(attempts, Registrations(transport).Count);
+        }
+
+        [TestCase(503, 1)]
+        [TestCase(0, 2, Description = "Never reached the server: the next heartbeat tries again")]
+        public void AHeartbeatWaitsLongerToRegisterASessionTheServerMayHave(int status, int registrations)
+        {
+            _register = () => status == 0 ? FlockFakeTransport.Offline() : FlockFakeTransport.Status(status, "{}");
+            FlockFakeTransport transport = Start(config => config.AnalyticsConfig.HeartbeatIntervalSeconds = 60f);
+            SignInAndStart("player-a");
+            Assert.AreEqual(1, Registrations(transport).Count, "Precondition");
+
+            Heartbeat();
+
+            Assert.AreEqual(registrations, Registrations(transport).Count);
+        }
+
+        private void Heartbeat() => typeof(Flock.Providers.FlockAnalyticsProvider)
+            .GetMethod("HandleHeartbeat", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(_h.Client.Analytics, null);
+
+        [Test]
         public void ASessionAnEndedLaunchLeftOpenWhoseEventWasRecordedIsEndedWithoutASecondEvent()
         {
             PlantOpenSession("s-recorded", 30f, endEventRecorded: true);
@@ -339,8 +506,8 @@ namespace Flock.Tests.Editor
         [UnityTest]
         public IEnumerator ErasingWhileEndedLaunchesAreReportedStopsTheRest([Values] bool erases)
         {
-            PlantOpenSession("s-one", 50f);
-            PlantOpenSession("s-two", 50f);
+            PlantOpenSession("s-one", 50f, registered: true);
+            PlantOpenSession("s-two", 50f, registered: true);
             FlockFakeTransport transport = Start(config => config.AnalyticsConfig.PersistSessionOnDisk = false);
             transport.GateNext("analytics/sessions/s-");
             _h.LoginAs("player-a");
@@ -370,13 +537,14 @@ namespace Flock.Tests.Editor
             Assert.IsEmpty(Ends(transport));
         }
 
-        private void PlantOpenSession(string sessionId, float durationSeconds, bool endEventRecorded = false)
+        private void PlantOpenSession(string sessionId, float durationSeconds, bool endEventRecorded = false, bool registered = false)
         {
             FlockLaunchFolder ended = FlockLaunchFolder.Create(FlockTestGame.LaunchesFolderIn(_folder));
             File.WriteAllText(Path.Combine(ended.Path, FlockAnalyticsLaunches.SessionStateFileName),
                 "{\"session_id\":\"" + sessionId + "\",\"player_id\":\"player-ended\",\"start_time_utc\":\"2026-11-12T10:00:00Z\"," +
                 "\"last_heartbeat_utc\":\"2026-11-12T10:01:00Z\",\"duration_seconds\":" + durationSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                ",\"is_active\":true" + (endEventRecorded ? ",\"end_event_recorded\":true" : "") + "}");
+                ",\"is_active\":true" + (endEventRecorded ? ",\"end_event_recorded\":true" : "") +
+                (registered ? ",\"server_session_id\":\"" + sessionId + "\"" : "") + "}");
             ended.Dispose();
         }
 

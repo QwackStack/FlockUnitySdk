@@ -179,6 +179,7 @@ namespace Protokite.Playtest
             }
             _sessionEnding = true;
             _onSessionEnded = ended;
+            ForgetUnsentAnswers();
             if (IsRecordingVideo)
                 _videoRecording.StopCapturing(ProtokitePlaytestVideoStopReason.SessionEnded);
             Debug.Log(LogPrefix + $"Ending Protokite session {_playtestSessionId}: the end goes once its recording, if any, has been uploaded.");
@@ -605,6 +606,9 @@ namespace Protokite.Playtest
                 TellTheGameTheSessionChanged(sessionId, true);
                 // A recording that finished before its session started goes now.
                 UploadThisLaunchsRecordingWhenReady();
+                // Its length ran out while it was starting, so nothing else will end it.
+                if (_sessionEndedForTheLaunch && !_sessionEnding)
+                    EndPlaytestSession();
             }
             else
             {
@@ -651,7 +655,7 @@ namespace Protokite.Playtest
             }
 #else
             TimeSpan quitWait = QuitWaitForTesting ?? QuitWait;
-            DateTime until = DateTime.UtcNow + quitWait;
+            TimeSpan until = RealTime.Elapsed + quitWait;
             WaitForTheGamesEnd(until, quitWait);
             if (_sessionState == ProtokitePlaytestSessionState.Starting && _sessionStart != null)
             {
@@ -720,9 +724,9 @@ namespace Protokite.Playtest
             _launch++;
         }
 
-        private static TimeSpan Remaining(DateTime until)
+        private static TimeSpan Remaining(TimeSpan until)
         {
-            TimeSpan left = until - DateTime.UtcNow;
+            TimeSpan left = until - RealTime.Elapsed;
             return left > TimeSpan.Zero ? left : TimeSpan.Zero;
         }
 
@@ -743,7 +747,7 @@ namespace Protokite.Playtest
         }
 
         // An end the game asked for, already sent, gets the quit's bound too, and the game is told how it went.
-        private static void WaitForTheGamesEnd(DateTime until, TimeSpan quitWait)
+        private static void WaitForTheGamesEnd(TimeSpan until, TimeSpan quitWait)
         {
             if (_gamesEnd == null)
                 return;

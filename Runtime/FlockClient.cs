@@ -48,9 +48,12 @@ namespace Flock
         private readonly FlockInitConfig _initConfig;
         private readonly IFlockLogger _logger;
         private readonly RetryHandler _retryHandler;
+        // Answers kept for offline reads; null when the game turned the offline cache off.
         private readonly FlockSnapshotStore _snapshotStore;
+        // What exists nowhere else (never a cached answer), in the same folder: kept whatever the offline cache's setting.
+        private readonly FlockSnapshotStore _stateStore;
         //To avoid refresh deadlocks
-        private readonly SemaphoreSlim _refreshSemaphore = new SemaphoreSlim(1, 1);
+        private readonly FlockTurns _refreshTurn = new FlockTurns(1);
         // Bumped on every successful refresh so queued waiters can detect "someone already refreshed" without
         // relying on the refresh token rotating (the backend may return the same one).
         private int _refreshGeneration;
@@ -160,9 +163,8 @@ namespace Flock
             _logger.LogInfo($"Token persistence provider: {(tokenStore is FlockGameTokenStore game ? game.PlatformStoreName + " (one sign-in for each game)" : tokenStore?.GetType().Name ?? "<disabled>")}");
             _retryHandler = new RetryHandler(initConfig.RetryPolicy, _logger);
             FlockHttpClient.Configure(initConfig.HttpTimeout);
-            _snapshotStore = initConfig.EnableOfflineCache
-                ? new FlockSnapshotStore(initConfig.OfflineCacheDirectory, _logger)
-                : null;
+            _stateStore = new FlockSnapshotStore(initConfig.OfflineCacheDirectory, _logger);
+            _snapshotStore = initConfig.EnableOfflineCache ? _stateStore : null;
         }
 
         /// <summary>Synchronously creates the SDK from a config with a baked Game Version ID — no network. Throws if the ID is missing; raises <see cref="FlockEvents.OnInitialized"/>/<see cref="FlockEvents.OnInitializationFailed"/>.</summary>
@@ -178,6 +180,12 @@ namespace Flock
             try
             {
                 FlockClient client = new FlockClient(initConfig, logger);
+
+                if (!FlockInitConfig.NamesAServer(client._initConfig.ApiUrl))
+                    throw new FlockValidationException($"The API URL '{client._initConfig.ApiUrl}' names no server, so Flock cannot start")
+                    {
+                        Hint = "Set the API URL to the whole address, such as https://api-flock.qwacks.com, in Flock > Settings or in the FlockInitConfig the game makes."
+                    };
 
                 if (string.IsNullOrEmpty(client._initConfig.GameVersionId))
                     throw new FlockValidationException("The Game Version is not resolved, so Flock cannot start")
@@ -321,6 +329,7 @@ namespace Flock
             _logger = mainClient._logger;
             _retryHandler = mainClient._retryHandler;
             _snapshotStore = mainClient._snapshotStore;
+            _stateStore = mainClient._stateStore;
 #if !FLOCK_NO_PLAYER
             _playerData = new PlayerProvider(this);
 #endif
@@ -477,17 +486,33 @@ namespace Flock
             };
         }
 
-        // Every sign-in, sign-out and refresh event goes to the local player's own events on a local player's client.
+        // Every sign-in, sign-out and refresh event goes to the local player's own events on a local player's client. The game's own
+        // code, run by what comes before one of these, can shut Flock down: the next start's listeners hear nothing of it.
         internal void AnnounceAuthenticated(FlockAuthInfo info)
         {
+#if !FLOCK_NO_NOTIFICATION
+            // Before the game hears of it: the game may register this device from there.
+            _notification?.ReleaseOtherPlayersDeviceTokens();
+#endif
             if (IsLocalPlayer) _localPlayer.RaiseAuthenticated(info);
-            else FlockEvents.InvokeAuthenticated(info);
+            else if (!_shutDown) FlockEvents.InvokeAuthenticated(info);
+        }
+
+        // While the leaving player's token is still held: the server unregisters a device, and cancels a search, only for that player.
+        internal void ReleaseWhatTheSignInHolds()
+        {
+#if !FLOCK_NO_MULTIPLAYER
+            _multiplayer?.Matchmaking.CancelForTheSignInsEnd();
+#endif
+#if !FLOCK_NO_NOTIFICATION
+            _notification?.ReleaseThisPlayersDeviceTokens();
+#endif
         }
 
         internal void AnnounceLoggedOut()
         {
             if (IsLocalPlayer) _localPlayer.RaiseLoggedOut();
-            else FlockEvents.InvokeLoggedOut();
+            else if (!_shutDown) FlockEvents.InvokeLoggedOut();
         }
 
         internal void AnnounceAccountLinked(FlockCredentialProvider provider)
@@ -512,18 +537,28 @@ namespace Flock
         {
             FlockEvents.InvokeEach(OnSessionExpired, nameof(OnSessionExpired));
             if (IsLocalPlayer) _localPlayer.RaiseAuthExpired();
-            else FlockEvents.InvokeAuthExpired();
+            else if (!_shutDown) FlockEvents.InvokeAuthExpired();
         }
 
         internal IFlockLogger Logger => _logger;
         internal RetryHandler RetryHandler => _retryHandler;
         internal FlockInitConfig InitConfig => _initConfig;
         internal FlockSnapshotStore SnapshotStore => _snapshotStore;
+        internal FlockSnapshotStore StateStore => _stateStore;
 
         // Reachability seam: production reads Application.internetReachability; tests override to force offline.
         // Non-behavioral — the default is identical to the previous inline check.
-        internal Func<bool> ReachabilityProbe = () =>
-            Application.internetReachability != NetworkReachability.NotReachable;
+        internal Func<bool> ReachabilityProbe = DeviceIsOnline;
+
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // Unity always says a browser is online; the browser itself knows.
+        private static bool DeviceIsOnline() => FlockBrowserIsOnline() != 0;
+
+        [System.Runtime.InteropServices.DllImport("__Internal")]
+        private static extern int FlockBrowserIsOnline();
+#else
+        private static bool DeviceIsOnline() => Application.internetReachability != NetworkReachability.NotReachable;
+#endif
 
         internal bool IsReachable() => ReachabilityProbe();
 
@@ -677,7 +712,7 @@ namespace Flock
 
             int generationSnapshot = _refreshGeneration;
 
-            await _refreshSemaphore.WaitAsync(cancellationToken);
+            await _refreshTurn.TakeAsync(cancellationToken);
             try
             {
                 // The sign-in ended before this got its turn: the tokens now held are another sign-in's, not this one's to refresh.
@@ -694,7 +729,7 @@ namespace Flock
             }
             finally
             {
-                _refreshSemaphore.Release();
+                _refreshTurn.Release();
             }
         }
 
@@ -735,11 +770,12 @@ namespace Flock
                     refreshRequest,
                     _initConfig.GetBaseHeaders(), cancellationToken);
 
+                bool isForAnotherPlayer = NamesAnotherPlayer(response?.AccessToken, playerId);
                 // Applying a reply for an ended sign-in would sign that player back in, or sign the next one out. The server no longer
                 // takes the refresh token it replaced, though, so a shutdown's saved sign-in gets the new pair.
                 if (IsSignInOver(signInNumber))
                 {
-                    if (response != null && !string.IsNullOrEmpty(response.AccessToken))
+                    if (response != null)
                         SaveWhereTheSentSignInIsStillSaved(playerId, sentRefreshToken, response.AccessToken, response.RefreshToken);
                     return false;
                 }
@@ -751,10 +787,15 @@ namespace Flock
                     return true;
                 }
 
-                if (response == null || string.IsNullOrEmpty(response.AccessToken))
+                // Neither says the sign-in is over, so it is kept and the next call renews it again.
+                if (isForAnotherPlayer || string.IsNullOrEmpty(response?.AccessToken))
                 {
-                    ClearTokens();
-                    AnnounceAuthExpired();
+                    _logger.LogException(new FlockAuthException(isForAnotherPlayer
+                        ? "The answer to renewing the player's sign-in was for another player, so it was not used; the player is still signed in"
+                        : "The answer to renewing the player's sign-in has no access token; the player is still signed in")
+                    {
+                        Hint = FlockErrorHints.NotFlocksAnswer
+                    });
                     return false;
                 }
 
@@ -776,7 +817,8 @@ namespace Flock
                 {
                     _logger.LogWarning("Token refresh failed: session expired");
                     _logger.LogException(e);
-                    ClearTokens();
+                    // Another run of the game can have saved another player's sign-in since: that one is not this player's to delete.
+                    EndSignIn(FlockSessionEndReason.Logout, deleteSavedSignIn: !NamesAnotherPlayer(LoadPersistedTokens()?.AccessToken, playerId));
                     AnnounceAuthExpired();
                     return false;
                 }
@@ -848,7 +890,7 @@ namespace Flock
         {
             StoredTokens saved = LoadPersistedTokens();
             if (saved == null || string.IsNullOrEmpty(saved.RefreshToken) || string.Equals(saved.RefreshToken, sentRefreshToken, StringComparison.Ordinal)
-                || !IsSavedFor(saved, playerId))
+                || !NamesThisPlayer(saved.AccessToken, playerId))
                 return false;
             StoreTokens(saved.AccessToken, saved.RefreshToken);
             _logger.LogInfo("The player's sign-in was renewed by another start of Flock or another run of the game; carrying on with it");
@@ -861,7 +903,7 @@ namespace Flock
         {
             StoredTokens saved = LoadPersistedTokens();
             if (saved == null || string.IsNullOrEmpty(sentRefreshToken) || !string.Equals(saved.RefreshToken, sentRefreshToken, StringComparison.Ordinal)
-                || !IsSavedFor(saved, playerId))
+                || !NamesThisPlayer(saved.AccessToken, playerId) || !NamesThisPlayer(accessToken, playerId))
                 return;
             ITokenStore store = TokenStore;
             try
@@ -875,18 +917,27 @@ namespace Flock
             }
         }
 
-        // Whether the saved access token names this player; one that cannot be read names no one.
-        private static bool IsSavedFor(StoredTokens saved, string playerId)
+        private static bool NamesThisPlayer(string accessToken, string playerId)
+            => !string.IsNullOrEmpty(playerId) && string.Equals(PlayerNamedBy(accessToken), playerId, StringComparison.Ordinal);
+
+        private static bool NamesAnotherPlayer(string accessToken, string playerId)
         {
-            if (string.IsNullOrEmpty(playerId) || string.IsNullOrEmpty(saved.AccessToken))
-                return false;
+            string named = PlayerNamedBy(accessToken);
+            return !string.IsNullOrEmpty(playerId) && !string.IsNullOrEmpty(named) && !string.Equals(named, playerId, StringComparison.Ordinal);
+        }
+
+        // The player this access token names; null when it cannot be read.
+        private static string PlayerNamedBy(string accessToken)
+        {
+            if (string.IsNullOrEmpty(accessToken))
+                return null;
             try
             {
-                return string.Equals(JwtTokenParser.Parse(saved.AccessToken).PlayerId, playerId, StringComparison.Ordinal);
+                return JwtTokenParser.Parse(accessToken).PlayerId;
             }
             catch (Exception)
             {
-                return false;
+                return null;
             }
         }
 
@@ -966,13 +1017,18 @@ namespace Flock
                 {
                     Hint = "Sign the player in again once Flock is initialized again (FlockClient.Create), through FlockClient.Instance."
                 };
-            StoreTokens(accessToken, refreshToken);
+#if !FLOCK_NO_MULTIPLAYER
+            // Another sign-in in this one's place ends it as a sign-out does.
+            _multiplayer?.Matchmaking.CancelForTheSignInsEnd();
+#endif
+            StoreTokens(accessToken, refreshToken, isNewSignIn: true);
             _tokensBeforeHandover = null;
             _signInNumber++;
         }
 
-        // Keeps the tokens of the current sign-in; a refresh stores through here so its sign-in number stays.
-        private void StoreTokens(string accessToken, string refreshToken)
+        // Keeps the tokens of the current sign-in; a refresh stores through here so its sign-in number stays. A new sign-in replaces
+        // whoever's is saved, a renewed one only its own player's.
+        private void StoreTokens(string accessToken, string refreshToken, bool isNewSignIn = false)
         {
             JwtTokenClaims claims = null;
             if (!string.IsNullOrEmpty(accessToken))
@@ -998,7 +1054,8 @@ namespace Flock
             if (claims != null)
                 _logger.LogDebug($"Token set for PlayerId: {claims.PlayerId}");
 
-            PersistTokens();
+            if (isNewSignIn || !NamesAnotherPlayer(LoadPersistedTokens()?.AccessToken, claims?.PlayerId))
+                PersistTokens();
         }
 
         // A local player's sign-in is kept in memory only.

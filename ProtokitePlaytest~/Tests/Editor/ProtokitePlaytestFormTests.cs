@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using Newtonsoft.Json.Linq;
 using NUnit.Framework;
@@ -345,6 +346,43 @@ namespace Protokite.Playtest.Tests
                 logoHeight,
                 footerLogo,
                 footerLogoHeight);
+
+        [TestCase(float.NaN, ProtokitePlaytestSettings.DefaultFeedbackFormLogoHeight, ProtokitePlaytestSettings.DefaultFeedbackFormFooterLogoHeight)]
+        [TestCase(5000f, 96f, 48f)]
+        [TestCase(-1f, 16f, 12f)]
+        public void ALogoHeightEditedInTheAssetIsReadWithinItsRange(float saved, float logo, float footer)
+        {
+            ProtokitePlaytestSettings settings = ScriptableObject.CreateInstance<ProtokitePlaytestSettings>();
+            try
+            {
+                using (UnityEditor.SerializedObject asset = new UnityEditor.SerializedObject(settings))
+                {
+                    asset.FindProperty("feedbackFormLogoHeight").floatValue = saved;
+                    asset.FindProperty("feedbackFormFooterLogoHeight").floatValue = saved;
+                    asset.ApplyModifiedPropertiesWithoutUndo();
+                }
+                Assert.AreEqual(logo, settings.FeedbackFormLogoHeight);
+                Assert.AreEqual(footer, settings.FeedbackFormFooterLogoHeight);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(settings);
+            }
+        }
+
+        [TestCase(600f, 1f, 11f, 100f, 200f)]
+        [TestCase(200f, 0.52f, 11f, 100f, 200f)]
+        [TestCase(40f, 0.0667f, 5f, 100f, 200f)]
+        [TestCase(0f, 1f, 11f, 100f, 200f)]
+        [TestCase(500f, 0.239f, 11f, 2000f)]
+        public void LogosAreDrawnSmallerUntilAllFitOneRow(float row, float scale, float margin, params float[] widths)
+        {
+            (float drawnScale, float drawnMargin) = ProtokitePlaytestFormView.FitLogos(widths, row);
+            Assert.AreEqual(scale, drawnScale, 0.001f);
+            Assert.AreEqual(margin, drawnMargin, 0.001f);
+            if (row > 0f)
+                Assert.LessOrEqual(widths.Sum() * drawnScale + 2f * drawnMargin * widths.Length, row + 0.01f, "Inside the row");
+        }
 
         [Test]
         public void NewSettingsHaveNoLogos()

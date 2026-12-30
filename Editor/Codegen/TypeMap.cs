@@ -25,11 +25,12 @@ namespace Flock.Editor.Codegen
             switch (normalized)
             {
                 case "string":    return "string";
+                // The server's whole numbers and decimals have no 32-bit limit, so neither do the generated ones.
                 case "integer":
-                case "int":       return "int";
+                case "int":
                 case "long":
                 case "int64":     return "long";
-                case "float":     return "float";
+                case "float":
                 case "number":
                 case "double":    return "double";
                 case "boolean":

@@ -9,6 +9,7 @@ namespace Flock.Editor.Codegen
     internal static class ManifestEmitter
     {
         internal const string FileName = "SchemasManifest.g.cs";
+        internal const string TimeOfSync = "GeneratedAtUtc";
 
         /// <summary>True once a sync has written its manifest into <paramref name="outputDir"/>; a script of the game's there is not a sync.</summary>
         internal static bool IsWrittenIn(string outputDir)
@@ -34,7 +35,7 @@ namespace Flock.Editor.Codegen
             sb.AppendLine("    {");
             sb.AppendLine($"        public const string GameVersionId = \"{CodeGenNamingHelpers.EscapeStringLiteral(snapshot.GameVersionId)}\";");
             sb.AppendLine($"        public const string ContentHash = \"{contentHash}\";");
-            sb.AppendLine($"        public const string GeneratedAtUtc = \"{snapshot.FetchedAt.ToString("o", CultureInfo.InvariantCulture)}\";");
+            sb.AppendLine($"        public const string {TimeOfSync} = \"{snapshot.FetchedAt.ToString("o", CultureInfo.InvariantCulture)}\";");
             sb.AppendLine($"        public const int PlayerTemplateCount = {snapshot.PlayerTemplates.Count};");
             sb.AppendLine($"        public const int GameConfigCount = {snapshot.GameConfigs.Count};");
             sb.AppendLine($"        public const int ShopCount = {snapshot.Shops.Count};");

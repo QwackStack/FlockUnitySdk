@@ -59,7 +59,7 @@ namespace Flock
         /// <summary>Token refresh failed — the player must log in again.</summary>
         public static event Action OnAuthExpired;
 
-        /// <summary><c>Logout()</c> completed (local-only: nothing revoked server-side).</summary>
+        /// <summary><c>Logout()</c> completed (nothing revoked server-side).</summary>
         public static event Action OnLoggedOut;
 
         /// <summary>Session restore finished; payload is whether a session was restored (also fires false when there was none).</summary>

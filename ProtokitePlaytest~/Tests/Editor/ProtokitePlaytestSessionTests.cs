@@ -971,6 +971,33 @@ namespace Protokite.Playtest.Tests
         }
 
         [UnityTest]
+        public IEnumerator ASessionStillStartingWhenTheLengthRunsOutIsEndedOnceItStarts()
+        {
+            UseATestClock();
+            _settings.Settings.SessionLengthMinutes = 10f;
+            HeldStart transport = new HeldStart(Transport(FlockFakeTransport.Ok(StartAnswer("pk-1"))));
+            using (FlockTestClient flock = FlockTestClient.Create(new FlockFakeTransport()))
+            {
+                FlockHttpClient.Configure(transport);
+                StartAFlockSession(flock);
+                Assert.AreEqual(ProtokitePlaytestSessionState.Starting, ProtokitePlaytest.SessionState, "Precondition: the start is held");
+                _now = _now.AddMinutes(10);
+                ProtokitePlaytest.Refresh();
+                Assert.IsTrue(ProtokitePlaytest.SessionLengthRanOut, "Precondition: the time ran out meanwhile");
+
+                transport.Release();
+                float until = Time.realtimeSinceStartup + 5f;
+                while (transport.Inner.CountTo(EndRoute) == 0 && Time.realtimeSinceStartup < until)
+                {
+                    ProtokitePlaytest.Refresh();
+                    yield return null;
+                }
+                Assert.AreEqual(1, transport.Inner.CountTo(EndRoute), "Not left open for the rest of the launch");
+                Assert.IsNull(ProtokitePlaytest.PlaytestSessionId);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator ASessionNotStartedWhenTheLengthRunsOutNeverStarts()
         {
             UseATestClock();

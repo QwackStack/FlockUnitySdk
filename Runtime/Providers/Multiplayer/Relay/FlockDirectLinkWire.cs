@@ -25,10 +25,12 @@ namespace Flock.Providers
         // An offer's two keys, then how many addresses follow.
         private const int OfferAddressesAt = HeaderLength + 2 * KeyLength + 1;
 
-        /// <summary>True for a message of the bridges' own, which never reaches the netcode.</summary>
+        /// <summary>True for a message of the bridges' own, of any version, which never reaches the netcode.</summary>
         internal static bool IsMessage(byte[] packet, int offset, int count)
-            => count >= HeaderLength && packet[offset] == Marker && packet[offset + 1] == FirstLetter && packet[offset + 2] == (byte)'N' && packet[offset + 3] == (byte)'K'
-               && packet[offset + 4] == Version;
+            => count >= HeaderLength && packet[offset] == Marker && packet[offset + 1] == FirstLetter && packet[offset + 2] == (byte)'N' && packet[offset + 3] == (byte)'K';
+
+        // A later version's message may be laid out differently, so nothing in it is read.
+        private static bool IsReadable(byte[] packet, int offset, int count) => IsMessage(packet, offset, count) && packet[offset + 4] == Version;
 
         internal static byte KindOf(byte[] packet, int offset) => packet[offset + 5];
 
@@ -58,7 +60,7 @@ namespace Flock.Providers
             sendersKey = null;
             receiversKey = null;
             addresses = null;
-            if (!IsMessage(packet, offset, count) || KindOf(packet, offset) != Offer || count < OfferAddressesAt)
+            if (!IsReadable(packet, offset, count) || KindOf(packet, offset) != Offer || count < OfferAddressesAt)
                 return false;
             int offered = packet[offset + OfferAddressesAt - 1];
             if (offered < 1 || offered > MostAddressesOffered || count < OfferAddressesAt + offered * AddressLength)
@@ -99,7 +101,7 @@ namespace Flock.Providers
         /// <summary>True when a probe, answer, keep-alive or back-to-the-relay message names both keys of this pair: <paramref name="receiversKey"/> first.</summary>
         internal static bool IsBetween(byte[] packet, int offset, int count, byte[] receiversKey, byte[] sendersKey)
         {
-            if (!IsMessage(packet, offset, count) || count < HeaderLength + 2 * KeyLength || receiversKey == null || sendersKey == null)
+            if (!IsReadable(packet, offset, count) || count < HeaderLength + 2 * KeyLength || receiversKey == null || sendersKey == null)
                 return false;
             for (int i = 0; i < KeyLength; i++)
             {

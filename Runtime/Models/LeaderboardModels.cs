@@ -142,7 +142,7 @@ namespace Flock.Models
         /// <summary>The board's live window — all-time, current week, or current season. Sends nothing.</summary>
         public static FlockLeaderboardWindow Current => new FlockLeaderboardWindow(null);
 
-        /// <summary>One finished season on a seasonal board; builds the `season:{id}` key the API expects.</summary>
+        /// <summary>One finished season on a seasonal board. No call of the SDK returns the season's id: copy it from the board's seasons in the Flock dashboard, or ship it to the game in a config.</summary>
         public static FlockLeaderboardWindow Season(string seasonId) => new FlockLeaderboardWindow("season:" + seasonId);
 
         /// <summary>A raw period key, e.g. "2026-W31" on a weekly board. Sent verbatim.</summary>

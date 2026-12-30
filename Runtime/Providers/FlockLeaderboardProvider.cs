@@ -35,7 +35,7 @@ namespace Flock.Providers
             if (_boardsByName.TryGetValue(leaderboardName, out Leaderboard memoized))
                 return memoized;
 
-            Leaderboard board = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory,
                 $"board_name_{leaderboardName}",
                 async () =>
@@ -45,11 +45,12 @@ namespace Flock.Providers
                     ValidateResponse(response);
                     return response.Result;
                 },
-                "Fetch leaderboard", cancellationToken);
-
-            if (board != null && !string.IsNullOrEmpty(board.Id))
-                _boardsByName[leaderboardName] = board;
-            return board;
+                "Fetch leaderboard",
+                board =>
+                {
+                    if (!string.IsNullOrEmpty(board.Id))
+                        _boardsByName[leaderboardName] = board;
+                }, cancellationToken);
         }
 
         /// <summary>The board's ID, for logging or a deep link. Reads take the name — nothing in this provider consumes an ID.</summary>

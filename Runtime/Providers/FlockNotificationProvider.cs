@@ -1,8 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Flock.Config;
 using Flock.Exceptions;
 using Flock.Models;
 using Flock.Http;
@@ -63,7 +64,7 @@ namespace Flock.Providers
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.Notification}{query}", Client.GetBaseHeaders(), cancellationToken),
                 "Fetch notifications", cancellationToken, actsForSignIn: askedFor);
 
-            RaiseNewNotifications(inbox != null ? inbox.Items : null, askedFor, playerId);
+            RaiseNewNotifications(inbox?.Items, limit, page <= 1, unreadOnly, askedFor, playerId);
             return inbox;
         }
 
@@ -72,6 +73,7 @@ namespace Flock.Providers
         {
             RequireAuthenticated();
             int? askedFor = SignInToActFor;
+            int dropsWhenSent = ReadsDropped;
 
             UnreadCount result = await FetchWithSnapshotAsync(
                 SnapshotCategory,
@@ -85,7 +87,8 @@ namespace Flock.Providers
                 },
                 "Fetch unread notification count", cancellationToken, actsForSignIn: askedFor);
 
-            SetUnreadCount(result.Count, askedFor);
+            if (dropsWhenSent == ReadsDropped)
+                SetUnreadCount(result.Count, askedFor);
             return result.Count;
         }
 
@@ -97,6 +100,10 @@ namespace Flock.Providers
             RequireAuthenticated();
             int? askedFor = SignInToActFor;
             string playerId = Client.CurrentPlayerId;
+            int dropsWhenSent = ReadsDropped;
+
+            string savedCount = PlayerScopedKey("unread_count");
+            bool answered = false;
 
             NotificationSummary summary = await FetchWithSnapshotAsync(
                 SnapshotCategory,
@@ -106,12 +113,21 @@ namespace Flock.Providers
                     GenericResponse<NotificationSummary> response = await FlockHttpClient.GetAsync<GenericResponse<NotificationSummary>>(
                         $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationSummary}?limit={limit}", Client.GetBaseHeaders(), cancellationToken);
                     ValidateResponse(response);
+                    answered = true;
                     return response.Result;
                 },
                 "Fetch notification summary", cancellationToken, actsForSignIn: askedFor);
 
-            RaiseNewNotifications(summary != null ? summary.Items : null, askedFor, playerId);
-            SetUnreadCount(summary.UnreadCount, askedFor);
+            RaiseNewNotifications(summary.Items, limit, true, false, askedFor, playerId);
+            // One count is saved for every read: a saved summary may be older than it.
+            if (!answered && TryReadSnapshot(SnapshotCategory, savedCount, out UnreadCount latest))
+                summary.UnreadCount = latest.Count;
+            if (dropsWhenSent == ReadsDropped)
+            {
+                if (answered && askedFor == SignInToActFor)
+                    WriteSnapshot(SnapshotCategory, savedCount, new UnreadCount { Count = summary.UnreadCount });
+                SetUnreadCount(summary.UnreadCount, askedFor);
+            }
             return summary;
         }
 
@@ -129,14 +145,24 @@ namespace Flock.Providers
         {
             RequireNotEmpty(notificationId, "Notification ID");
             RequireAuthenticated();
+            int? askedFor = SignInToActFor;
 
-            return await ExecuteAsync(async () =>
+            try
             {
-                GenericResponse<Notification> response = await FlockHttpClient.PostAsync<GenericResponse<Notification>>(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationReadById(notificationId)}", EmptyBody(), Client.GetBaseHeaders(), cancellationToken);
-                ValidateResponse(response);
-                return response.Result;
-            }, "Mark notification read", cancellationToken, actsForSignIn: SignInToActFor);
+                return await ExecuteAsync(async () =>
+                {
+                    GenericResponse<Notification> response = await FlockHttpClient.PostAsync<GenericResponse<Notification>>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationReadById(notificationId)}", EmptyBody(), Client.GetBaseHeaders(), cancellationToken);
+                    ValidateResponse(response);
+                    return response.Result;
+                }, "Mark notification read", cancellationToken, actsForSignIn: askedFor);
+            }
+            finally
+            {
+                // The count may have changed, so one on its way is answered to its caller but neither raised nor saved.
+                if (askedFor == SignInToActFor)
+                    DropReadsOnTheirWay();
+            }
         }
 
         /// <summary>Marks every unread notification read and returns how many changed. Unread is zero afterwards, so this raises <see cref="FlockEvents.OnUnreadCountChanged"/>.</summary>
@@ -145,16 +171,78 @@ namespace Flock.Providers
             RequireAuthenticated();
             int? askedFor = SignInToActFor;
 
-            MarkAllReadResult result = await ExecuteAsync(async () =>
+            MarkAllReadResult result;
+            try
             {
-                GenericResponse<MarkAllReadResult> response = await FlockHttpClient.PostAsync<GenericResponse<MarkAllReadResult>>(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationReadAll}", EmptyBody(), Client.GetBaseHeaders(), cancellationToken);
-                ValidateResponse(response);
-                return response.Result;
-            }, "Mark all notifications read", cancellationToken, actsForSignIn: askedFor);
+                result = await ExecuteAsync(async () =>
+                {
+                    GenericResponse<MarkAllReadResult> response = await FlockHttpClient.PostAsync<GenericResponse<MarkAllReadResult>>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationReadAll}", EmptyBody(), Client.GetBaseHeaders(), cancellationToken);
+                    ValidateResponse(response);
+                    return response.Result;
+                }, "Mark all notifications read", cancellationToken, actsForSignIn: askedFor);
+            }
+            finally
+            {
+                // The count may have changed, so one on its way is answered to its caller but neither raised nor saved.
+                if (askedFor == SignInToActFor)
+                    DropReadsOnTheirWay();
+            }
 
+            // The saved count too, or a read with no connection brings the old badge back.
+            if (askedFor == SignInToActFor)
+                WriteSnapshot(SnapshotCategory, PlayerScopedKey("unread_count"), new UnreadCount { Count = 0 });
             SetUnreadCount(0, askedFor);
             return result.Updated;
+        }
+
+        // The sign-in's own, so a change of the last player's that got no answer never holds up the next one's.
+        private FlockTurns _preferencesTurn = new FlockTurns(1);
+        private int? _preferencesTurnSignIn;
+
+        /// <summary>Whether the signed-in player gets notifications by push and by email, read now from the server.</summary>
+        public Task<NotificationPreferences> GetPreferencesAsync(CancellationToken cancellationToken = default)
+        {
+            RequireAuthenticated();
+            return ExecuteAsync(
+                async () => PreferencesIn(await FlockHttpClient.GetAsync<GenericResponse<NotificationPreferences>>(
+                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationPreferences}", Client.GetBaseHeaders(), cancellationToken)),
+                "Fetch notification preferences", cancellationToken, actsForSignIn: SignInToActFor);
+        }
+
+        /// <summary>Turns push, email or both on or off for the signed-in player, and returns what is in force; leave one null to keep it. Notifications already waiting to be sent follow it too.</summary>
+        public async Task<NotificationPreferences> UpdatePreferencesAsync(bool? pushEnabled = null, bool? emailEnabled = null, CancellationToken cancellationToken = default)
+        {
+            RequireAuthenticated();
+            if (pushEnabled == null && emailEnabled == null)
+                throw new FlockValidationException("Nothing to update: neither push nor email was given") { Hint = "Pass pushEnabled, emailEnabled or both." };
+            UpdateNotificationPreferencesInput change = new UpdateNotificationPreferencesInput { PushEnabled = pushEnabled, EmailEnabled = emailEnabled };
+            int? signIn = SignInToActFor;
+            // In turn, so one sent again after a failure never lands on top of a newer choice.
+            if (_preferencesTurnSignIn != signIn)
+            {
+                _preferencesTurn = new FlockTurns(1);
+                _preferencesTurnSignIn = signIn;
+            }
+            FlockTurns turn = _preferencesTurn;
+            await turn.TakeAsync(cancellationToken);
+            try
+            {
+                return await ExecuteAsync(
+                    async () => PreferencesIn(await FlockHttpClient.PutAsync<GenericResponse<NotificationPreferences>>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationPreferences}", change, Client.GetBaseHeaders(), cancellationToken)),
+                    "Update notification preferences", cancellationToken, actsForSignIn: signIn);
+            }
+            finally
+            {
+                turn.Release();
+            }
+        }
+
+        private NotificationPreferences PreferencesIn(GenericResponse<NotificationPreferences> response)
+        {
+            ValidateResponse(response);
+            return response.Result;
         }
 
         /// <summary>Acquires this device's push token from the OS and registers it in one call — no token argument needed.</summary>
@@ -218,23 +306,119 @@ namespace Flock.Providers
             RequireNotEmpty(token, "Device Token");
             RequireAuthenticated();
 
+            int? registeredFor = SignInToActFor;
+            string playerId = Client.CurrentPlayerId;
+            Dictionary<string, string> playersHeaders = Client.GetBaseHeaders();
+            // Still being unregistered for the player before: registered now, that could reach the server second and turn it off again.
+            while (_releases.TryGetValue(token, out Task release) && !release.IsCompleted)
+                if (!await FlockWaiting.FinishedBeforeGivenUpAsync(release, cancellationToken))
+                    throw new OperationCanceledException(cancellationToken);
+
             RegisterDeviceTokenInput request = new RegisterDeviceTokenInput
             {
                 Platform = platform.ToWireValue(),
                 Token = token
             };
 
-            return await ExecuteAsync(async () =>
+            if (registeredFor == SignInToActFor)
+                RememberDeviceToken(token, playerId);
+            try
             {
-                GenericResponse<DeviceToken> response = await FlockHttpClient.PostAsync<GenericResponse<DeviceToken>>(
-                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.DeviceTokenRegister}", request, Client.GetBaseHeaders(), cancellationToken);
-                ValidateResponse(response);
-                return response.Result;
-            }, "Register device token", cancellationToken, actsForSignIn: SignInToActFor);
+                return await ExecuteAsync(async () =>
+                {
+                    GenericResponse<DeviceToken> response = await FlockHttpClient.PostAsync<GenericResponse<DeviceToken>>(
+                        $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.DeviceTokenRegister}", request, Client.GetBaseHeaders(), cancellationToken);
+                    ValidateResponse(response);
+                    return response.Result;
+                }, "Register device token", cancellationToken, actsForSignIn: registeredFor);
+            }
+            finally
+            {
+                // Ended after its player signed out, whose sign-out could not wait for it; the server may have it even without an answer.
+                if (registeredFor != SignInToActFor && !LoadDeviceTokens().Exists(remembered => remembered.Token == token && remembered.PlayerId != playerId))
+                {
+                    RememberDeviceToken(token, playerId);
+                    if (!Client.HasShutDown)
+                        ReleaseDeviceToken(token, playerId, playersHeaders);
+                }
+            }
+        }
+
+        // Push tokens being unregistered in the background, by token.
+        private readonly Dictionary<string, Task> _releases = new Dictionary<string, Task>();
+
+        internal void ReleaseThisPlayersDeviceTokens()
+        {
+            if (!Client.IsAuthenticated)
+                return;
+            foreach (RememberedDeviceToken remembered in LoadDeviceTokens())
+                if (remembered.PlayerId == Client.CurrentPlayerId)
+                    ReleaseDeviceToken(remembered.Token, remembered.PlayerId, Client.GetBaseHeaders());
+        }
+
+        // A player whose sign-in expired, or who signed out offline, left theirs registered; the server takes it from any player of the game.
+        internal void ReleaseOtherPlayersDeviceTokens()
+        {
+            if (!Client.IsAuthenticated)
+                return;
+            foreach (RememberedDeviceToken remembered in LoadDeviceTokens())
+                if (remembered.PlayerId != Client.CurrentPlayerId)
+                    ReleaseDeviceToken(remembered.Token, remembered.PlayerId, Client.GetBaseHeaders());
+        }
+
+        // One token's releases go one after the other, so a registration that waits for the last waits for all.
+        private void ReleaseDeviceToken(string token, string playerId, Dictionary<string, string> headers)
+        {
+            _releases.TryGetValue(token, out Task earlier);
+            _releases[token] = ReleaseDeviceTokenAsync(token, playerId, headers, earlier ?? Task.CompletedTask);
+        }
+
+        // Sent once with the headers given, as its player may be gone already; one that fails stays remembered for the next player's sign-in.
+        private async Task ReleaseDeviceTokenAsync(string token, string playerId, Dictionary<string, string> headers, Task earlier)
+        {
+            await earlier;
+            try
+            {
+                await FlockHttpClient.PostAsync<GenericResponse<UnregisterDeviceTokenResult>>(
+                    $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.DeviceTokenUnregister}", new UnregisterDeviceTokenInput { Token = token }, headers, CancellationToken.None);
+                ForgetDeviceToken(token, playerId);
+            }
+            catch (Exception failure)
+            {
+                Client.Logger.LogDebug($"A signed-out player's push token could not be unregistered; it is tried again when another player signs in ({failure.Message})");
+            }
+        }
+
+        // Kept per game (API URL and key) and outside the offline cache: a token still registered must outlive the launch.
+        private const string DeviceTokensKey = "device_tokens";
+        private const int MaxTokensPerPlayer = 8;
+
+        private List<RememberedDeviceToken> LoadDeviceTokens()
+            => TryReadState(FlockGameKey.Named(DeviceTokensKey, Client.InitConfig.GameKey), out List<RememberedDeviceToken> stored) && stored != null
+                ? stored : new List<RememberedDeviceToken>();
+
+        private void SaveDeviceTokens(List<RememberedDeviceToken> tokens)
+            => WriteState(FlockGameKey.Named(DeviceTokensKey, Client.InitConfig.GameKey), tokens);
+
+        private void RememberDeviceToken(string token, string playerId)
+        {
+            List<RememberedDeviceToken> tokens = LoadDeviceTokens();
+            tokens.RemoveAll(entry => entry.Token == token);
+            tokens.Add(new RememberedDeviceToken { Token = token, PlayerId = playerId });
+            if (tokens.Count(entry => entry.PlayerId == playerId) > MaxTokensPerPlayer)
+                tokens.Remove(tokens.Find(entry => entry.PlayerId == playerId));
+            SaveDeviceTokens(tokens);
+        }
+
+        private void ForgetDeviceToken(string token, string playerId)
+        {
+            List<RememberedDeviceToken> tokens = LoadDeviceTokens();
+            if (tokens.RemoveAll(entry => entry.Token == token && entry.PlayerId == playerId) > 0)
+                SaveDeviceTokens(tokens);
         }
 
         /// <summary>Stops push going to this token. Returns whether the server deactivated one.</summary>
-        /// <remarks>Call this before <c>Logout()</c> if the device is shared — logout is local-only by design and will not do it for you.</remarks>
+        /// <remarks>Signing out does this for every token registered through the SDK; call it when the player turns push off while signed in.</remarks>
         public async Task<bool> UnregisterDeviceTokenAsync(
             string token,
             CancellationToken cancellationToken = default)
@@ -242,6 +426,7 @@ namespace Flock.Providers
             RequireNotEmpty(token, "Device Token");
             RequireAuthenticated();
 
+            string playerId = Client.CurrentPlayerId;
             UnregisterDeviceTokenInput request = new UnregisterDeviceTokenInput { Token = token };
 
             UnregisterDeviceTokenResult result = await ExecuteAsync(async () =>
@@ -252,6 +437,7 @@ namespace Flock.Providers
                 return response.Result;
             }, "Unregister device token", cancellationToken, actsForSignIn: SignInToActFor);
 
+            ForgetDeviceToken(token, playerId);
             return result.Deactivated;
         }
 
@@ -298,13 +484,13 @@ namespace Flock.Providers
         {
             RequireNotEmpty(templateName, "Template Name");
 
-            string memoKey = $"{templateName}|{locale}";
+            string memoKey = TemplateMemoKey(templateName, locale);
             if (_templatesByName.TryGetValue(memoKey, out NotificationTemplate memoized))
                 return memoized;
 
-            NotificationTemplate template = await FetchWithSnapshotAsync(
+            return await FetchToKeepAsync(
                 SnapshotCategory,
-                $"template_name_{templateName}_{locale}",
+                TemplateSnapshotKey(templateName, locale),
                 async () =>
                 {
                     GenericResponse<NotificationTemplate> response = await FlockHttpClient.GetAsync<GenericResponse<NotificationTemplate>>(
@@ -312,12 +498,16 @@ namespace Flock.Providers
                     ValidateResponse(response);
                     return response.Result;
                 },
-                "Fetch notification template", cancellationToken);
-
-            if (template != null && !string.IsNullOrEmpty(template.Id))
-                _templatesByName[memoKey] = template;
-            return template;
+                "Fetch notification template",
+                template =>
+                {
+                    if (!string.IsNullOrEmpty(template.Id))
+                        _templatesByName[memoKey] = template;
+                }, cancellationToken);
         }
+
+        private static string TemplateMemoKey(string templateName, string locale) => $"{templateName}|{locale}";
+        private static string TemplateSnapshotKey(string templateName, string locale) => $"template_name_{templateName}_{locale}";
 
         /// <summary>The template's id, for logging or a deep link. Scheduling takes the name — nothing in this provider consumes an id.</summary>
         public async Task<string> ResolveTemplateIdAsync(
@@ -361,7 +551,30 @@ namespace Flock.Providers
 
             // Resolved before the write, so a name this game doesn't have never leaves a schedule behind.
             string templateId = await RequireTemplateIdAsync(templateName, locale, cancellationToken);
+            ScheduledNotification scheduled;
+            try
+            {
+                scheduled = await SendScheduleAsync(templateId, deliverAtUtc, variables, channels, scheduler, cancellationToken);
+            }
+            catch (FlockNetworkException gone) when (gone.StatusCode == 404 && !gone.IsAboutTheGameVersion)
+            {
+                // The template was made again under the same name since its id was kept. Nothing was scheduled, so it is asked for once more.
+                _templatesByName.Remove(TemplateMemoKey(templateName, locale));
+                DeleteSnapshot(SnapshotCategory, TemplateSnapshotKey(templateName, locale));
+                string currentId = await RequireTemplateIdAsync(templateName, locale, cancellationToken);
+                if (currentId == templateId)
+                    throw;
+                templateId = currentId;
+                scheduled = await SendScheduleAsync(templateId, deliverAtUtc, variables, channels, scheduler, cancellationToken);
+            }
 
+            TrackPending(playerId, scheduled, templateName, templateId);
+            return scheduled;
+        }
+
+        private async Task<ScheduledNotification> SendScheduleAsync(string templateId, DateTime deliverAtUtc, Dictionary<string, object> variables,
+            FlockNotificationChannels channels, int? scheduler, CancellationToken cancellationToken)
+        {
             ScheduleNotificationInput request = new ScheduleNotificationInput
             {
                 TemplateId = templateId,
@@ -370,7 +583,7 @@ namespace Flock.Providers
                 Channels = channels.ToWireValues()
             };
 
-            ScheduledNotification scheduled = await ExecuteAsync(async () =>
+            return await ExecuteAsync(async () =>
             {
                 GenericResponse<ScheduledNotification> response = await FlockHttpClient.PostAsync<GenericResponse<ScheduledNotification>>(
                     $"{Client.GetVersionedApiUrl()}/{FlockEndpoints.NotificationSchedule}", request, Client.GetBaseHeaders(), cancellationToken);
@@ -380,9 +593,6 @@ namespace Flock.Providers
             // Not idempotent: a re-sent schedule after an ambiguous failure creates a second reminder the game
             // can't cancel, because it only ever learns one scheduled id. Surface the failure instead.
             "Schedule notification", cancellationToken, idempotent: false, actsForSignIn: scheduler);
-
-            TrackPending(playerId, scheduled, templateName, templateId);
-            return scheduled;
         }
 
         // A name this game doesn't have is a caller mistake, not an empty result.
@@ -591,14 +801,12 @@ namespace Flock.Providers
 
         private bool TryReadState<T>(string key, out T value) where T : class
         {
-            value = null;
-            FlockSnapshotStore store = Client.SnapshotStore;
-            return store != null && store.TryRead(StateScope, key, out value);
+            return Client.StateStore.TryRead(StateScope, key, out value);
         }
 
         private void WriteState<T>(string key, T value) where T : class
         {
-            Client.SnapshotStore?.Write(StateScope, key, value);
+            Client.StateStore.Write(StateScope, key, value);
         }
 
         private static string StateKey(string key, string playerId)
@@ -610,54 +818,36 @@ namespace Flock.Providers
         // silently — replaying a whole existing inbox as a burst of events is worse than not reporting its history.
         // A reply that lands after another sign-in raises nothing: those rows are another player's, and moving the next
         // player's watermark past them would hide that player's own mail.
-        private void RaiseNewNotifications(IList<Notification> items, int? askedFor, string playerId)
+        private void RaiseNewNotifications(IList<Notification> items, int limit, bool firstPage, bool unreadOnly, int? askedFor, string playerId)
         {
             if (askedFor != SignInToActFor)
                 return;
             NotificationWatermark mark = LoadWatermark(playerId);
-            bool firstEver = !mark.Seeded;
-
-            DateTime cutoff = DateTime.MinValue;
-            if (!firstEver && !string.IsNullOrEmpty(mark.NewestCreatedAt))
-                TryParseUtc(mark.NewestCreatedAt, out cutoff);
-
-            DateTime newest = cutoff;
-            List<Notification> fresh = new List<Notification>();
-
-            foreach (Notification entry in items ?? new List<Notification>())
-            {
-                DateTime created;
-                // An unparseable created_at is skipped rather than announced — a duplicate is worse than a miss.
-                if (entry == null || !TryParseUtc(entry.CreatedAt, out created)) continue;
-                if (created > newest) newest = created;
-                if (!firstEver && created > cutoff) fresh.Add(entry);
-            }
+            List<Notification> fresh = mark.TakeNew(items, limit, firstPage, unreadOnly, out bool changed);
 
             // Persisted before anything is raised, so a handler that throws can't make the same one fire twice.
-            if (firstEver || newest > cutoff)
-            {
-                mark.Seeded = true;
-                if (newest > DateTime.MinValue)
-                    mark.NewestCreatedAt = newest.ToString("o", CultureInfo.InvariantCulture);
+            NotificationWatermark before = fresh.Count > 1 ? LoadWatermark(playerId) : null;
+            if (changed)
                 SaveWatermark(playerId, mark);
-            }
 
-            // The page arrives newest-first; walk back so handlers see them in the order they were created.
-            for (int i = fresh.Count - 1; i >= 0; i--)
+            // A handler that ends the sign-in (a sign-out, a shutdown) stops it, and the rest is raised at the player's next one.
+            for (int i = 0; i < fresh.Count; i++)
+            {
+                if (askedFor != SignInToActFor)
+                {
+                    before.Announced.AddRange(fresh.Take(i).Select(entry => entry.Id));
+                    SaveWatermark(playerId, before);
+                    return;
+                }
                 FlockEvents.InvokeNotificationReceived(fresh[i]);
-        }
-
-        private static bool TryParseUtc(string timestamp, out DateTime parsed)
-        {
-            return DateTime.TryParse(timestamp, CultureInfo.InvariantCulture,
-                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsed);
+            }
         }
 
         // Unparseable timestamps are kept rather than silently dropped — losing a cancellable id is the worse failure.
         private static bool HasElapsed(string deliverAt)
         {
             DateTime parsed;
-            if (!TryParseUtc(deliverAt, out parsed))
+            if (!NotificationWatermark.TryParseUtc(deliverAt, out parsed))
                 return false;
             return parsed <= DateTime.UtcNow;
         }

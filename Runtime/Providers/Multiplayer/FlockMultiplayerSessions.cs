@@ -18,6 +18,7 @@ namespace Flock.Providers
         internal static readonly TimeSpan DefaultConnectionWaitInterval = TimeSpan.FromSeconds(2);
         // While a host takes players through its relay, the session is read this often, so a joining player's relay address is let in within seconds.
         internal static readonly TimeSpan DefaultRelayedPlayersReadInterval = TimeSpan.FromSeconds(2);
+        private const int MostListedAPage = 50;
         // A read overtaken this many times in a row means the session is changing faster than it can be read.
         private const int MostReadsWhileTheSessionChanges = 5;
 
@@ -40,6 +41,9 @@ namespace Flock.Providers
         private int _readsSettledThrough;
         // The session a leave is on its way for: a reading that finds the player out of that session is the leave's doing.
         private string _leavingSessionId;
+        private readonly FlockSeatingCalls<SessionRecord, FlockMultiplayerSession> _seatingCalls;
+        // Cancelled by a stop, so no start asked for before it is sent again.
+        private CancellationTokenSource _replacementSearchStopped = new CancellationTokenSource();
         // Flock shut down or was reset: an answer still on its way holds nothing.
         private bool _stopped;
 
@@ -48,6 +52,7 @@ namespace Flock.Providers
             _client = client;
             _requests = new FlockMultiplayerSessionRequests(client);
             _repeatingCalls = repeatingCalls;
+            _seatingCalls = new FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>(client);
             _directAddresses = new FlockDirectAddresses(client, _requests);
         }
 
@@ -70,21 +75,126 @@ namespace Flock.Providers
         /// <summary>The interval the running heartbeat uses, or null when none runs.</summary>
         internal TimeSpan? HeartbeatIntervalForTesting => _heartbeat != null && _heartbeat.IsRunning ? _heartbeat.Interval : (TimeSpan?)null;
 
-        internal async Task<FlockMultiplayerSession> HostAsync(int? maxPlayers, IReadOnlyDictionary<string, object> data, bool sameVersionOnly, CancellationToken cancellationToken)
+        internal async Task<FlockMultiplayerSession> HostAsync(SessionSettingsBody settings, CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
-            SessionRecord hosted = await _requests.HostAsync(signInNumber, maxPlayers, data, sameVersionOnly, cancellationToken);
-            RequireStillCurrent(signInNumber);
-            return TakeAnswerOfChange(hosted, signInNumber, playerId);
+            // One this game hosted ends for everyone it seated.
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.HostAsync(signInNumber, settings, call.GotNoAnswer, CancellationToken.None),
+                mine => mine.HostPlayerId == playerId, sessionId => _requests.EndAsync(signInNumber, sessionId, CancellationToken.None, sendAgain: true), cancellationToken);
         }
 
         internal async Task<FlockMultiplayerSession> JoinAsync(string joinCode, CancellationToken cancellationToken)
         {
             _requests.RequireGiven(joinCode, "Join Code");
             int signInNumber = RequireSignedIn(out string playerId);
-            SessionRecord joined = await _requests.JoinAsync(signInNumber, joinCode, cancellationToken);
+            // Only its host reads a private session's code, so one that shows none may be it.
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.JoinAsync(signInNumber, joinCode, call.GotNoAnswer, CancellationToken.None),
+                mine => string.IsNullOrEmpty(mine.JoinCode) || string.Equals(mine.JoinCode, joinCode.Trim(), StringComparison.OrdinalIgnoreCase),
+                sessionId => _requests.LeaveAsync(signInNumber, sessionId, CancellationToken.None), cancellationToken);
+        }
+
+        internal async Task<FlockMultiplayerSession> JoinByIdAsync(string sessionId, CancellationToken cancellationToken)
+        {
+            _requests.RequireGiven(sessionId, "Session ID");
+            int signInNumber = RequireSignedIn(out string playerId);
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.JoinByIdAsync(signInNumber, sessionId, call.GotNoAnswer, CancellationToken.None),
+                mine => mine.Id == sessionId, id => _requests.LeaveAsync(signInNumber, id, CancellationToken.None), cancellationToken);
+        }
+
+        internal async Task<FlockMultiplayerSession> QuickJoinAsync(SessionSettingsBody settings, CancellationToken cancellationToken)
+        {
+            int signInNumber = RequireSignedIn(out string playerId);
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.QuickJoinAsync(signInNumber, settings, call.GotNoAnswer, CancellationToken.None),
+                mine => mine.Visibility == FlockMultiplayerSessionSettings.PublicSession, sessionId => _requests.LeaveAsync(signInNumber, sessionId, CancellationToken.None), cancellationToken);
+        }
+
+        // couldHaveBrought says whether a session the player is found in after a lost answer can be this call's.
+        private Task<FlockMultiplayerSession> TakeASeatAsync(int signInNumber, string playerId, Func<FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>.Call, Task<SessionRecord>> send,
+            Func<SessionRecord, bool> couldHaveBrought, Func<string, Task> giveUp, CancellationToken cancellationToken)
+        {
+            return _seatingCalls.SendAsync(
+                call =>
+                {
+                    RequireStillCurrent(signInNumber);
+                    // One being left is on its way out.
+                    call.HeldBefore = _held?.Id == _leavingSessionId ? null : _held?.Id;
+                    return send(call);
+                },
+                (seated, overtaken) => HandOverAsync(seated, overtaken, signInNumber, playerId, cancellationToken),
+                (call, seated) => seated != null ? GiveUpAsync(call, signInNumber, seated.Id, giveUp) : GiveUpAfterALostAnswerAsync(call, signInNumber, couldHaveBrought),
+                cancellationToken);
+        }
+
+        private async Task<FlockMultiplayerSession> HandOverAsync(SessionRecord seated, bool overtaken, int signInNumber, string playerId, CancellationToken cancellationToken)
+        {
             RequireStillCurrent(signInNumber);
-            return TakeAnswerOfChange(joined, signInNumber, playerId);
+            if (!overtaken)
+                return TakeAnswerOfChange(seated, signInNumber, playerId);
+            // Which of the two the server handled last is the server's to say.
+            FlockMultiplayerSession now = await ReadUntilNewestAsync(signInNumber, playerId, null, () => ReadMineOrNoneAsync(signInNumber, cancellationToken), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (now != null)
+                return now;
+            // Seated nowhere since: the call is answered with its session as it ended, never with none.
+            FlockMultiplayerSession over = new FlockMultiplayerSession(this, signInNumber, playerId, seated);
+            over.End(FlockMultiplayerSessionEndReason.Left, raise: false);
+            return over;
+        }
+
+        private async Task GiveUpAfterALostAnswerAsync(FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>.Call call, int signInNumber, Func<SessionRecord, bool> couldHaveBrought)
+        {
+            if (!IsStillCurrent(signInNumber))
+                return;
+            SessionRecord mine = await ReadMineOrNoneAsync(signInNumber, CancellationToken.None);
+            // Left, never ended: it may be one the player hosted before, with others in it.
+            if (mine != null && string.IsNullOrEmpty(mine.MatchId) && couldHaveBrought(mine))
+                await GiveUpAsync(call, signInNumber, mine.Id, sessionId => _requests.LeaveAsync(signInNumber, sessionId, CancellationToken.None));
+        }
+
+        private async Task GiveUpAsync(FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>.Call call, int signInNumber, string sessionId, Func<string, Task> giveUp)
+        {
+            if (!IsStillCurrent(signInNumber) || (_held?.Id == sessionId && _seatingCalls.IsKept(call, _held, sessionId)))
+                return;
+            _leavingSessionId = sessionId;
+            try
+            {
+                await giveUp(sessionId);
+            }
+            catch (FlockException alreadyOut) when (IsOutOfTheSession(alreadyOut))
+            {
+                // Out of it already, as after a retry whose first answer was lost.
+            }
+            finally
+            {
+                ForgetLeaveOf(sessionId);
+            }
+            // The next player may hold a seat in the same session.
+            if (!IsStillCurrent(signInNumber))
+                return;
+            SettleReadsSentSoFar(signInNumber);
+            // A reading sent before may have brought it while it was being given up.
+            if (_held?.Id == sessionId)
+                End(_held, FlockMultiplayerSessionEndReason.Left);
+            // The call given up may have taken the seat of the one held.
+            HeartbeatSoon();
+        }
+
+        internal async Task<FlockMultiplayerSessionListPage> BrowseAsync(string mode, string map, int page, int limit, CancellationToken cancellationToken)
+        {
+            const string call = "BrowseSessionsAsync";
+            if (page < 1)
+                throw new FlockValidationException($"{call} was given page {page}, and pages count from 1") { Hint = "Pass a page of 1 or more." };
+            if (limit < 1 || limit > MostListedAPage)
+                throw new FlockValidationException($"{call} lists 1 to {MostListedAPage} sessions a page, not {limit}") { Hint = $"Pass a limit from 1 to {MostListedAPage}." };
+            string query = $"page={page}&limit={limit}";
+            mode = FlockMultiplayerSessionSettings.Label(mode, "mode", FlockMultiplayerSessionSettings.LongestMode, call);
+            map = FlockMultiplayerSessionSettings.Label(map, "map", FlockMultiplayerSessionSettings.LongestMap, call);
+            if (!string.IsNullOrEmpty(mode))
+                query += $"&mode={Uri.EscapeDataString(mode)}";
+            if (!string.IsNullOrEmpty(map))
+                query += $"&map={Uri.EscapeDataString(map)}";
+            int signInNumber = RequireSignedIn(out _);
+            return new FlockMultiplayerSessionListPage(await _requests.BrowseAsync(signInNumber, query, cancellationToken));
         }
 
         /// <summary>A session the player holds or once held a seat in, read now; one the player is no longer seated in comes back ended.</summary>
@@ -99,6 +209,8 @@ namespace Flock.Providers
         internal async Task<FlockMultiplayerSession> GetMineAsync(CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
+            await _seatingCalls.UndoneAsync(cancellationToken);
+            RequireStillCurrent(signInNumber);
             return await ReadUntilNewestAsync(signInNumber, playerId, null, () => ReadMineOrNoneAsync(signInNumber, cancellationToken), cancellationToken);
         }
 
@@ -106,20 +218,50 @@ namespace Flock.Providers
         {
             RequireRunning(session);
             _leavingSessionId = session.Id;
+            int takenBefore = _seatingCalls.Taken;
             try
             {
-                SessionRecord left = await _requests.LeaveAsync(session.SignInNumber, session.Id, cancellationToken);
-                TakeAnswerOfChange(left, session.SignInNumber, null);
-            }
-            catch (FlockException alreadyOut) when (IsOutOfTheSession(alreadyOut))
-            {
-                // Out of the session already, which is what leaving asks for; a retried leave whose first answer was lost lands here too.
+                SessionRecord left = null;
+                try
+                {
+                    left = await _requests.LeaveAsync(session.SignInNumber, session.Id, cancellationToken);
+                }
+                catch (FlockException alreadyOut) when (IsOutOfTheSession(alreadyOut))
+                {
+                    // Out of the session already, which is what leaving asks for; a retried leave whose first answer was lost lands here too.
+                }
+                // Joined again meanwhile: which of the two the server handled last is the server's to say.
+                if (_held == session && _seatingCalls.Taken != takenBefore && IsStillCurrent(session.SignInNumber))
+                {
+                    await ReadAfterJoiningAgainAsync(session, cancellationToken);
+                    return;
+                }
+                if (left != null)
+                    TakeAnswerOfChange(left, session.SignInNumber, null);
+                else
+                    SettleReadsSentSoFar(session.SignInNumber);
             }
             finally
             {
                 ForgetLeaveOf(session.Id);
             }
             End(session, FlockMultiplayerSessionEndReason.Left);
+        }
+
+        private async Task ReadAfterJoiningAgainAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await ReadUntilNewestAsync(session.SignInNumber, session.PlayerId, null, () => ReadMineOrNoneAsync(session.SignInNumber, cancellationToken), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // The leave went through; the next heartbeat says whether the player is seated.
+            }
+            catch (FlockException failure)
+            {
+                _client.Logger.LogDebug($"The session was joined again while it was being left, but reading it afterwards failed: {failure.Message}. The next heartbeat brings it.");
+            }
         }
 
         // Only a session's own leave answer forgets that leave, so an earlier leave answered late leaves a newer one in place.
@@ -142,12 +284,88 @@ namespace Flock.Providers
             await ChangeAsync(session, () => _requests.MakeHostAsync(session.SignInNumber, session.Id, playerId, cancellationToken), cancellationToken);
         }
 
+        internal Task UpdateAsync(FlockMultiplayerSession session, FlockMultiplayerSessionSettings settings, CancellationToken cancellationToken)
+        {
+            SessionSettingsBody body = settings.ForUpdate();
+            return session.UpdateTurn.RunAsync(() => ChangeAsync(session, () => _requests.UpdateAsync(session.SignInNumber, session.Id, body, cancellationToken), cancellationToken), cancellationToken);
+        }
+
+        internal Task KickAsync(FlockMultiplayerSession session, string playerId, CancellationToken cancellationToken)
+        {
+            _requests.RequireGiven(playerId, "Player ID");
+            return ChangeAsync(session, () => _requests.KickAsync(session.SignInNumber, session.Id, playerId, cancellationToken), cancellationToken);
+        }
+
+        internal Task NewJoinCodeAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
+            => ChangeAsync(session, () => _requests.NewJoinCodeAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken);
+
+        internal Task FindReplacementPlayersAsync(FlockMultiplayerSession session, int timeLimitSeconds, CancellationToken cancellationToken)
+        {
+            if (timeLimitSeconds != 0 && (timeLimitSeconds < 15 || timeLimitSeconds > 3600))
+                throw new FlockValidationException($"FindReplacementPlayersAsync was given {timeLimitSeconds} seconds, and a search for replacement players runs 15 to 3600 seconds")
+                {
+                    Hint = "Pass a time limit from 15 to 3600 seconds, or 0 for the queue's own search time."
+                };
+            CancellationToken stopped = _replacementSearchStopped.Token;
+            return ChangeAsync(session, () => _requests.FindReplacementPlayersAsync(session.SignInNumber, session.Id, timeLimitSeconds, stopped, cancellationToken), cancellationToken);
+        }
+
+        internal async Task StopFindingReplacementPlayersAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
+        {
+            // A start still waiting to be sent again would open the search after this stop.
+            _replacementSearchStopped.Cancel();
+            _replacementSearchStopped = new CancellationTokenSource();
+            try
+            {
+                await ChangeAsync(session, () => _requests.StopFindingReplacementPlayersAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken);
+            }
+            catch (FlockException over) when (over.ErrorCode == FlockErrorCode.MultiplayerBackfillNotFound)
+            {
+                // No search is open, which is what stopping asks for; one reading says what became of it.
+                try
+                {
+                    TakeReading(await AskAsync(session, () => ReadNumberedAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken));
+                }
+                catch (FlockException failure)
+                {
+                    _client.Logger.LogDebug($"The search for replacement players is over, but reading the session afterwards failed: {failure.Message}. The next heartbeat brings it.");
+                }
+            }
+        }
+
+        /// <summary>The player's own session, read with a party refresh: how a member's game learns of the session its leader hosted. Null when seated nowhere or not readable this time; the next refresh asks again.</summary>
+        internal async Task<SessionReading> ReadForPartyAsync(int signInNumber, CancellationToken cancellationToken)
+        {
+            int number = ++_readsSent;
+            try
+            {
+                SessionRecord session = await ReadMineOrNoneAsync(signInNumber, cancellationToken, tryOnce: true);
+                return session == null ? null : new SessionReading(number, signInNumber, session);
+            }
+            catch (FlockException failure)
+            {
+                _client.Logger.LogDebug($"The party refresh could not read the player's session this time: {failure.Message}");
+                return null;
+            }
+        }
+
+        /// <summary>Holds the session the party's leader hosted when the reading seats the player in it, and hands it back once; null for any other reading. Hosted by any member of <paramref name="party"/>, as hosting or leading may have moved since. A match's session comes with its search instead.</summary>
+        internal FlockMultiplayerSession TakePartyReading(FlockParty party, SessionReading reading)
+        {
+            if (_stopped || reading == null || reading.Number <= _readsSettledThrough || reading.SignInNumber != CurrentSignInNumber
+                || reading.Session.Id == _held?.Id || reading.Session.Id == _leavingSessionId || !string.IsNullOrEmpty(reading.Session.MatchId)
+                || !party.HasMember(reading.Session.HostPlayerId))
+                return null;
+            _readsSettledThrough = reading.Number;
+            return Take(reading.Session, reading.SignInNumber, party.PlayerId);
+        }
+
         internal async Task PublishConnectionAsync(FlockMultiplayerSession session, string mode, IReadOnlyDictionary<string, object> values, CancellationToken cancellationToken)
         {
             _requests.RequireGiven(mode, "Mode");
             Dictionary<string, object> connection = values == null ? new Dictionary<string, object>() : new Dictionary<string, object>(values);
             connection["mode"] = mode;
-            await ChangeAsync(session, () => _requests.PublishConnectionAsync(session.SignInNumber, session.Id, connection, cancellationToken), cancellationToken);
+            await session.PublishTurn.RunAsync(() => ChangeAsync(session, () => _requests.PublishConnectionAsync(session.SignInNumber, session.Id, connection, cancellationToken), cancellationToken), cancellationToken);
         }
 
         // The backend checks nothing of a direct descriptor, so what it holds is checked here: a port, and an address players can use.
@@ -204,6 +422,7 @@ namespace Flock.Providers
             FlockRelayConnection relay = session.Relay;
             if (session.HasEnded || !session.IsHost || relay == null || !relay.IsOpen)
                 return;
+            relay.SeatedPlayersAreAt(session.SeatRelayAddresses.Values);
             foreach (KeyValuePair<string, FlockRelayPeer> seat in session.SeatRelayAddresses)
             {
                 if (!string.Equals(seat.Key, session.PlayerId, StringComparison.Ordinal) && !relay.IsOpenTo(seat.Value) && !relay.RefusedToOpenTo(seat.Value))
@@ -243,11 +462,12 @@ namespace Flock.Providers
                 cancellationToken => ReadNumberedAsync(signInNumber, sessionId, cancellationToken),
                 TakeReading,
                 failure => RelayedPlayersReadStopped(sessionId, relay, failure));
+            _relayedPlayersRead.Hears = update => HearsSession(_relayedPlayersRead, update);
         }
 
         private void StopReadingForRelayedPlayers()
         {
-            _relayedPlayersRead?.Stop();
+            StopReader(_relayedPlayersRead);
             _relayedPlayersRead = null;
             _relayedPlayersReadRelay = null;
         }
@@ -262,7 +482,7 @@ namespace Flock.Providers
                 return;
             if (failure is FlockException coded && IsOutOfTheSession(coded))
             {
-                LetRun(LearnWhyItEndedAsync(held, CancellationToken.None));
+                LetRun(LearnWhyItEndedAsync(held, coded, CancellationToken.None));
                 return;
             }
             _client.Logger.LogWarning($"The session is no longer read every 2 s for players joining through Flock's relay: {failure.Message}. The heartbeats still bring their relay addresses, about every 20 s.");
@@ -297,8 +517,15 @@ namespace Flock.Providers
                 if (session.Connection != null)
                     woken.TrySetResult(true);
             };
+            // Hosting moved to this player: nobody else will publish, and its own game hosts now.
+            Action hostChanged = () =>
+            {
+                if (session.IsHost)
+                    woken.TrySetResult(true);
+            };
             Action<string> ended = reason => woken.TrySetResult(true);
             session.ConnectionChanged += published;
+            session.HostChanged += hostChanged;
             session.Ended += ended;
             _connectionWaiters.Add(woken);
             KeepReadingForConnection();
@@ -313,6 +540,7 @@ namespace Flock.Providers
                 stopWaiting.Cancel();
                 stopWaiting.Dispose();
                 session.ConnectionChanged -= published;
+                session.HostChanged -= hostChanged;
                 session.Ended -= ended;
                 _connectionWaiters.Remove(woken);
                 if (_connectionWaiters.Count == 0)
@@ -479,7 +707,7 @@ namespace Flock.Providers
                     // Seated nowhere: a session held until now is over, and a reading of it says why.
                     EndIfSignInEnded();
                     if (_held != null)
-                        await LearnWhyItEndedAsync(_held, cancellationToken);
+                        await LearnWhyItEndedAsync(_held, null, cancellationToken);
                     return null;
                 }
                 if (attempt == MostReadsWhileTheSessionChanges)
@@ -488,11 +716,11 @@ namespace Flock.Providers
         }
 
         // Seated nowhere is an answer here, not a failure.
-        private async Task<SessionRecord> ReadMineOrNoneAsync(int signInNumber, CancellationToken cancellationToken)
+        private async Task<SessionRecord> ReadMineOrNoneAsync(int signInNumber, CancellationToken cancellationToken, bool tryOnce = false)
         {
             try
             {
-                return await _requests.ReadCurrentAsync(signInNumber, cancellationToken);
+                return await _requests.ReadCurrentAsync(signInNumber, cancellationToken, tryOnce);
             }
             catch (FlockException none) when (none.ErrorCode == FlockErrorCode.MultiplayerSessionNotFound)
             {
@@ -518,7 +746,18 @@ namespace Flock.Providers
                 cancellationToken => HeartbeatNumberedAsync(signInNumber, sessionId, cancellationToken),
                 TakeReading,
                 failure => HeartbeatStopped(sessionId, failure));
+            // Its interval stays: it is also what keeps the seat.
+            _heartbeat.Hears = update => HearsSession(_heartbeat, update);
         }
+
+        // One of the calls that read the session hears of a change to it: the read made for a wait when one runs, else the heartbeat.
+        private bool HearsSession(FlockRepeatingCall call, LiveUpdateRecord update)
+        {
+            FlockRepeatingCall reader = IsRunning(_connectionWait) ? _connectionWait : IsRunning(_relayedPlayersRead) ? _relayedPlayersRead : _heartbeat;
+            return call == reader && (update == null || (update.IsAbout(LiveUpdateRecord.SessionChanges) && update.SessionId == _held?.Id));
+        }
+
+        private static bool IsRunning(FlockRepeatingCall call) => call != null && call.IsRunning;
 
         private void StopHeartbeating()
         {
@@ -542,12 +781,30 @@ namespace Flock.Providers
                 cancellationToken => ReadNumberedAsync(signInNumber, sessionId, cancellationToken),
                 TakeReading,
                 failure => ConnectionWaitStopped(sessionId, failure));
+            _connectionWait.Hears = update => HearsSession(_connectionWait, update);
         }
 
         private void StopReadingForConnection()
         {
-            _connectionWait?.Stop();
+            StopReader(_connectionWait);
             _connectionWait = null;
+        }
+
+        // The heartbeat makes the read an update asked of a reader that stops first.
+        private void StopReader(FlockRepeatingCall reader)
+        {
+            if (reader == null)
+                return;
+            bool owed = reader.IsRunning && reader.OwesARead;
+            reader.Stop();
+            if (owed)
+                HeartbeatSoon();
+        }
+
+        private void HeartbeatSoon()
+        {
+            if (IsRunning(_heartbeat))
+                _repeatingCalls.SendSoon(_heartbeat);
         }
 
         // A seat the server no longer has ends the session; any other refusal leaves the wait to the heartbeats' answers.
@@ -558,7 +815,7 @@ namespace Flock.Providers
                 return;
             if (failure is FlockException coded && IsOutOfTheSession(coded))
             {
-                LetRun(LearnWhyItEndedAsync(held, CancellationToken.None));
+                LetRun(LearnWhyItEndedAsync(held, coded, CancellationToken.None));
                 return;
             }
             _client.Logger.LogWarning($"The session is no longer read while waiting for the host's address: {failure.Message}. The heartbeats still bring it, about every 20 s.");
@@ -595,7 +852,7 @@ namespace Flock.Providers
                 return;
             if (failure is FlockException coded && IsOutOfTheSession(coded))
             {
-                LetRun(LearnWhyItEndedAsync(held, CancellationToken.None));
+                LetRun(LearnWhyItEndedAsync(held, coded, CancellationToken.None));
                 return;
             }
             _client.Logger.LogWarning($"The session is no longer kept seated: {failure.Message}. The server gives the seat up when it stops hearing from it; GetMySessionAsync or GetSessionAsync starts the heartbeats again.");
@@ -610,8 +867,30 @@ namespace Flock.Providers
         private async Task ChangeAsync(FlockMultiplayerSession session, Func<Task<SessionRecord>> send, CancellationToken cancellationToken)
         {
             RequireRunning(session);
+            int number = ++_readsSent;
             SessionRecord changed = await AskAsync(session, send, cancellationToken);
-            TakeAnswerOfChange(changed, session.SignInNumber, null);
+            // Another answer came first, and nothing says which of the two is newer: the session is read again. An ended one stays ended.
+            if (number > _readsSettledThrough || session.SignInNumber != CurrentSignInNumber || changed.Status == SessionWireValues.SessionEnded)
+            {
+                bool readSentSince = _readsSent > number;
+                TakeAnswerOfChange(changed, session.SignInNumber, null);
+                // That read is dropped now, and it may be the only one to show what changed after this did.
+                if (readSentSince)
+                    HeartbeatSoon();
+                return;
+            }
+            try
+            {
+                TakeReading(await ReadNumberedAsync(session.SignInNumber, session.Id, cancellationToken));
+            }
+            catch (OperationCanceledException)
+            {
+                // The change went through; the next heartbeat brings the session.
+            }
+            catch (FlockException failure)
+            {
+                _client.Logger.LogDebug($"The session changed, but reading it afterwards failed: {failure.Message}. The next heartbeat brings it.");
+            }
         }
 
         // A session the server no longer has the player in is over here too, whichever call found out; it is read once to learn why.
@@ -623,13 +902,13 @@ namespace Flock.Providers
             }
             catch (FlockException gone) when (IsOutOfTheSession(gone))
             {
-                await LearnWhyItEndedAsync(session, cancellationToken);
+                await LearnWhyItEndedAsync(session, gone, cancellationToken);
                 throw;
             }
         }
 
         // The reading says why; one already overtaken by a newer answer leaves it to that answer.
-        private async Task LearnWhyItEndedAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
+        private async Task LearnWhyItEndedAsync(FlockMultiplayerSession session, FlockException refusal, CancellationToken cancellationToken)
         {
             try
             {
@@ -639,6 +918,11 @@ namespace Flock.Providers
                 {
                     _readsSettledThrough = number;
                     Take(last, session.SignInNumber, null);
+                }
+                else
+                {
+                    // The newer answer may have been about another session: a heartbeat asks about this one again.
+                    KeepHeartbeating();
                 }
                 return;
             }
@@ -650,15 +934,23 @@ namespace Flock.Providers
             {
                 // The caller gave up; the session is over all the same.
             }
-            End(session, EndingOf(session, FlockMultiplayerSessionEndReason.Dropped));
+            // Readings sent before this refusal are older than it, and would hold the session again.
+            SettleReadsSentSoFar(session.SignInNumber);
+            End(session, EndingOf(session, refusal?.ErrorCode == FlockErrorCode.MultiplayerKicked ? FlockMultiplayerSessionEndReason.Kicked : FlockMultiplayerSessionEndReason.Dropped));
         }
 
         // The answer to a change is the newest reading: reads this sign-in sent before the change finished change nothing.
         private FlockMultiplayerSession TakeAnswerOfChange(SessionRecord session, int signInNumber, string playerId)
         {
+            SettleReadsSentSoFar(signInNumber);
+            return Take(session, signInNumber, playerId);
+        }
+
+        // One answered for a sign-in that ended settles nothing.
+        private void SettleReadsSentSoFar(int signInNumber)
+        {
             if (signInNumber == CurrentSignInNumber)
                 _readsSettledThrough = _readsSent;
-            return Take(session, signInNumber, playerId);
         }
 
         /// <summary>The one place a reading changes the session; holds it when a call asked for it (<paramref name="playerId"/> given) and the player is seated.</summary>
@@ -682,6 +974,7 @@ namespace Flock.Providers
                     FlockMultiplayerSession.ReadingChanges changes = held.TakeNewerReading(session);
                     KeepHeartbeating();
                     OpenTheRelayToSeatedPlayers(held);
+                    held.TellPlayersKicked(session);
                     held.RaiseChanges(changes);
                 }
                 else
@@ -710,24 +1003,18 @@ namespace Flock.Providers
             return taken;
         }
 
-        // Why a reading says the session is no longer the player's, or null while they hold a seat in it. A session that is over
-        // gives its own reason first: closing one marks every seat left at the same moment, so a seat cannot say who left first.
+        // Why a reading says the session is no longer the player's, or null while they hold a seat in it. A seat that was removed or
+        // dropped says so first; then a session that is over gives its own reason, since closing one marks every seat left at once.
         private static string EndingIn(SessionRecord session, string playerId)
         {
+            string seat = session.Participants?.Find(participant => string.Equals(participant.PlayerId, playerId, StringComparison.Ordinal))?.Status;
+            if (seat == SessionWireValues.SeatKicked)
+                return FlockMultiplayerSessionEndReason.Kicked;
+            if (seat == SessionWireValues.SeatDropped)
+                return FlockMultiplayerSessionEndReason.Dropped;
             if (session.Status == SessionWireValues.SessionEnded)
                 return string.IsNullOrEmpty(session.EndedReason) ? FlockMultiplayerSessionEndReason.Left : session.EndedReason;
-            if (session.Participants != null)
-            {
-                foreach (SessionParticipantRecord participant in session.Participants)
-                {
-                    if (!string.Equals(participant.PlayerId, playerId, StringComparison.Ordinal))
-                        continue;
-                    if (participant.Status == SessionWireValues.SeatJoined)
-                        return null;
-                    return participant.Status == SessionWireValues.SeatDropped ? FlockMultiplayerSessionEndReason.Dropped : FlockMultiplayerSessionEndReason.Left;
-                }
-            }
-            return FlockMultiplayerSessionEndReason.Left;
+            return seat == SessionWireValues.SeatJoined ? null : FlockMultiplayerSessionEndReason.Left;
         }
 
         // Settles everything before raising Ended, so a handler that calls back in finds the session over.
@@ -749,7 +1036,8 @@ namespace Flock.Providers
         }
 
         private static bool IsOutOfTheSession(FlockException failure)
-            => failure.ErrorCode == FlockErrorCode.MultiplayerSessionNotFound || failure.ErrorCode == FlockErrorCode.MultiplayerNotAParticipant;
+            => failure.ErrorCode == FlockErrorCode.MultiplayerSessionNotFound || failure.ErrorCode == FlockErrorCode.MultiplayerNotAParticipant
+               || failure.ErrorCode == FlockErrorCode.MultiplayerKicked;
 
         private int RequireSignedIn(out string playerId)
         {
@@ -759,10 +1047,12 @@ namespace Flock.Providers
             return CurrentSignInNumber;
         }
 
+        private bool IsStillCurrent(int signInNumber) => !_stopped && signInNumber == CurrentSignInNumber;
+
         // The sign-in a call was asked under ended, or Flock shut down, while its answer was on its way.
         private void RequireStillCurrent(int signInNumber)
         {
-            if (_stopped || signInNumber != CurrentSignInNumber)
+            if (!IsStillCurrent(signInNumber))
                 throw new OperationCanceledException("The player signed out or changed, or Flock shut down, while the session was on its way");
         }
 
@@ -772,7 +1062,7 @@ namespace Flock.Providers
                 throw new FlockValidationException($"This session has ended ({session.EndReason})") { Hint = FlockErrorHints.FindAnotherSession };
         }
 
-        private sealed class SessionReading
+        internal sealed class SessionReading
         {
             internal SessionReading(int number, int signInNumber, SessionRecord session)
             {

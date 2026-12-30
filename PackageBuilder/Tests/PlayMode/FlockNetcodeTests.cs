@@ -130,15 +130,32 @@ namespace Flock.Tests.PlayMode
 
         private static IEnumerator Done(Task task, string what, float seconds = 10f) => FlockTestWait.Until(() => task.IsCompleted, what, seconds);
 
+        // Below the ports a system hands out by itself (from 32768 on Linux, 49152 on Windows), so no socket asking for any port takes it before the test does.
+        private const int FirstPort = 20000;
+        private const int Ports = 12000;
+        // Editors running side by side start at different places.
+        private static int _lastPort = System.Diagnostics.Process.GetCurrentProcess().Id;
+
         internal static int FreePort()
         {
-            using (UdpClient probe = new UdpClient(AddressFamily.InterNetwork))
+            for (int tried = 0; tried < Ports; tried++)
             {
-                // Without this, Linux can answer with a port another socket still holds.
-                FlockSockets.KeepItsPortToItself(probe.Client);
-                probe.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-                return ((IPEndPoint)probe.Client.LocalEndPoint).Port;
+                int port = FirstPort + ++_lastPort % Ports;
+                using (UdpClient probe = new UdpClient(AddressFamily.InterNetwork))
+                {
+                    FlockSockets.KeepItsPortToItself(probe.Client);
+                    try
+                    {
+                        probe.Client.Bind(new IPEndPoint(IPAddress.Any, port));
+                        return port;
+                    }
+                    catch (SocketException)
+                    {
+                        // In use or kept by the system: the next one.
+                    }
+                }
             }
+            throw new InvalidOperationException("No UDP port is free for the test");
         }
 
         private NetworkManager Manager(int port, bool withTransport = true)
@@ -212,6 +229,25 @@ namespace Flock.Tests.PlayMode
             Assert.AreEqual(HostsPublicAddress, started.Result.Address);
             JObject published = JObject.Parse(_server.RequestsTo(FakeSessionServer.Publish)[0].JsonBody)["connection_info"] as JObject;
             Assert.AreEqual(port, (int)published["port"]);
+        }
+
+        [UnityTest]
+        public IEnumerator AHostWhoseNetcodeTheGameStopsWhilePublishing_CouldNotStart()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            yield return Hosted(multiplayer, held);
+            NetworkManager manager = Manager(FreePort());
+            FakeSessionServer.Held publishing = _server.HoldNext(FakeSessionServer.Publish);
+
+            Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(manager);
+            yield return FlockTestWait.Until(() => publishing.Arrived || started.IsCompleted, "the publish was sent");
+            manager.Shutdown();
+            yield return FlockTestWait.Until(() => !manager.IsListening && !manager.ShutdownInProgress, "the game's shutdown ended");
+            publishing.Release();
+            yield return Done(started, "the start ended");
+            Assert.IsFalse(started.IsFaulted, started.Exception?.InnerException?.ToString());
+            Assert.AreEqual(FlockNetcodeStartOutcome.CouldNotStart, started.Result.Outcome, "Not told as hosting: nobody can join");
         }
 
         [UnityTest]
@@ -391,6 +427,59 @@ namespace Flock.Tests.PlayMode
             Assert.AreEqual(FlockNetcodeStartOutcome.HostNeverPublished, started.Result.Outcome);
             Assert.IsNull(started.Result.Connection);
             Assert.IsFalse(client.IsListening);
+        }
+
+        [UnityTest]
+        public IEnumerator APlayerWhoComesToHostWhileWaiting_Hosts()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(B);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            List<FakeSessionServer.Session> served = new List<FakeSessionServer.Session>();
+            yield return JoinedAsB(multiplayer, held, served);
+            NetworkManager manager = Manager(FreePort());
+
+            Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(manager);
+            _server.MakesHost(served[0], B);
+            yield return Done(started, "the start ended", 15f);
+            Assert.IsFalse(started.IsFaulted, started.Exception?.InnerException?.ToString());
+            Assert.AreEqual(FlockNetcodeStartOutcome.StartedAsHost, started.Result.Outcome);
+            Assert.IsTrue(manager.IsHost);
+            Assert.AreEqual(1, _server.Count(FakeSessionServer.Publish), "The others are told where");
+        }
+
+        // A player's own check is left alone; as the host it would be replaced by Flock's, and let in whom the game refuses.
+        [UnityTest]
+        public IEnumerator APlayerWithItsOwnJoinCheck_WhoComesToHostWhileWaiting_IsToldToMoveIt()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(B);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            List<FakeSessionServer.Session> served = new List<FakeSessionServer.Session>();
+            yield return JoinedAsB(multiplayer, held, served);
+            NetworkManager manager = Manager(FreePort());
+            Action<NetworkManager.ConnectionApprovalRequest, NetworkManager.ConnectionApprovalResponse> games = (request, response) => response.Approved = false;
+            manager.ConnectionApprovalCallback = games;
+
+            Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(manager);
+            _server.MakesHost(served[0], B);
+            yield return Done(started, "the start ended", 15f);
+            Assert.IsInstanceOf<FlockValidationException>(started.Exception?.InnerException);
+            Assert.AreSame(games, manager.ConnectionApprovalCallback, "The game's check is still there");
+            Assert.IsFalse(manager.IsListening);
+        }
+
+        // Shutdown only says so at first; the netcode stops on its next update.
+        [UnityTest]
+        public IEnumerator AHostStoppedAsItsAddressIsPublished_CouldNotStart()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            List<FlockMultiplayerSession> held = new List<FlockMultiplayerSession>();
+            yield return Hosted(multiplayer, held);
+            NetworkManager manager = Manager(FreePort());
+            held[0].ConnectionChanged += () => manager.Shutdown();
+
+            Task<FlockNetcodeStartResult> started = held[0].StartNetcodeAsync(manager);
+            yield return Done(started, "the start ended");
+            Assert.AreEqual(FlockNetcodeStartOutcome.CouldNotStart, started.Result.Outcome);
         }
 
         [UnityTest]

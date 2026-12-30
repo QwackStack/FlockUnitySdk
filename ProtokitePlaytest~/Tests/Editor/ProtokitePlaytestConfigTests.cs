@@ -372,7 +372,7 @@ namespace Protokite.Playtest.Tests
                 transport.ReleaseTheFirstAnswer(FlockFakeTransport.Status(404, "{}"));
                 for (int frame = 0; frame < 10 && !transport.FirstAnswerLanded; frame++)
                     yield return null;
-                yield return null;
+                yield return WaitForRealSeconds(0.2f);
 
                 Assert.IsTrue(transport.FirstAnswerLanded, "Precondition: the held answer has landed");
                 Assert.AreEqual(ProtokitePlaytestStatus.Ready, ProtokitePlaytest.Status, "The first client's 404 belongs to nobody");
@@ -392,10 +392,7 @@ namespace Protokite.Playtest.Tests
                 Assert.AreEqual(1, transport.Requests, "Every frame while the answer is on its way sends nothing new");
 
                 transport.ReleaseTheFirstAnswer(FlockFakeTransport.Ok(RealConfig));
-                for (int frame = 0; frame < 10 && !transport.FirstAnswerLanded; frame++)
-                    yield return null;
-                yield return null;
-                Assert.AreEqual(ProtokitePlaytestStatus.Ready, ProtokitePlaytest.Status, "Precondition: the held answer landed");
+                yield return FlockTestWait.Until(() => ProtokitePlaytest.Status == ProtokitePlaytestStatus.Ready, "Precondition: the held answer landed");
             }
         }
 

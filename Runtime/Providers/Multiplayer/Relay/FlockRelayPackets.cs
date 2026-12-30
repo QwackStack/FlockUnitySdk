@@ -72,6 +72,12 @@ namespace Flock.Providers
         /// <summary>How many IPs the relay opened to.</summary>
         internal int OpeningsCount => _openedTo.Length;
 
+        /// <summary>The IPs the relay opened to, the oldest first.</summary>
+        internal IReadOnlyList<uint> OpenedTo => _openedTo;
+
+        /// <summary>Forgets an IP, so nothing more goes to it. The relay thread's alone.</summary>
+        internal void RemoveOpening(uint ip) => _openedTo = Array.FindAll(_openedTo, opened => opened != ip);
+
         /// <summary>Notes an IP the relay opened to; false when it already was. The relay thread's alone.</summary>
         internal bool AddOpening(uint ip)
         {
@@ -239,6 +245,18 @@ namespace Flock.Providers
                 after[before.Length] = peer;
                 _channelsWanted = after;
             }
+        }
+
+        /// <summary>Whether a channel is still kept to a peer at this IP. Any thread.</summary>
+        internal bool KeepsAChannelTo(uint ip)
+        {
+            FlockRelayPeer[] letGo = _channelsLetGo;
+            foreach (FlockRelayPeer peer in _channelsWanted)
+            {
+                if (peer.Address == ip && !Holds(letGo, peer))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>Stops renewing <paramref name="peer"/>'s channel, so the relay lets it lapse; nothing for a peer no channel was wanted for. Any thread.</summary>
