@@ -65,7 +65,7 @@ Add the SDK to your Unity project in one of two ways.
 **From a Git URL.** Open **Window > Package Manager**, click **+**, choose **Add package from git URL**, and enter:
 
 ```
-https://github.com/QwackStack/FlockUnitySDK.git#v1.102.0
+https://github.com/QwackStack/FlockUnitySDK.git#v1.113.0
 ```
 
 The part after `#` is the release tag; change it to the version you want. Git must be installed on your computer for this

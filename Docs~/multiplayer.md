@@ -616,6 +616,11 @@ matching does not use it.
 `GetMatchmakingQueuesAsync` reads the game's queues, to offer them to the player or to check a name before searching:
 
 ```csharp
+using System.Collections.Generic;
+using Flock;
+using Flock.Providers;
+using UnityEngine;
+
 IReadOnlyList<FlockMatchmakingQueue> queues = await FlockClient.Instance.Multiplayer.GetMatchmakingQueuesAsync();
 foreach (FlockMatchmakingQueue queue in queues)
     Debug.Log($"{queue.Name}: {queue.MinPlayers} to {queue.MaxPlayers} players");
@@ -664,6 +669,10 @@ A queue can match players by region or by skill, set on the queue in the Flock d
 the search:
 
 ```csharp
+using System.Collections.Generic;
+using Flock;
+using Flock.Providers;
+
 FlockMatchmakingOptions options = new FlockMatchmakingOptions
 {
     Region = "eu-west",
@@ -687,6 +696,9 @@ For a party, the leader's values count for every member. `Members` gives a membe
 stays the leader's. Options passed by a member's game are not sent, so the leader's game puts them in `Members`:
 
 ```csharp
+using System.Collections.Generic;
+using Flock.Providers;
+
 FlockMatchmakingOptions options = new FlockMatchmakingOptions
 {
     Region = "eu-west",
