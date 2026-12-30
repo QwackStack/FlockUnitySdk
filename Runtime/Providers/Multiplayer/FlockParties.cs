@@ -27,9 +27,7 @@ namespace Flock.Providers
         // A leave or disband on its way, and the party it is for: a reading that finds the player out of that party is its doing, not a removal.
         private FlockPartyEndReason _endingByThisGame;
         private string _endingPartyId;
-        private Task _leavingGivenUp = Task.CompletedTask;
-        // The token of a call on its way. Cancelled, that call hands its answer over on the next frame, which another asked for in this one waits for.
-        private CancellationToken _sentUnder;
+        private readonly FlockSeatingCalls<PartyRecord, FlockParty> _seatingCalls;
         // Flock shut down or was reset: an answer still on its way holds nothing.
         private bool _stopped;
 
@@ -41,6 +39,7 @@ namespace Flock.Providers
             _matchmaking = matchmaking;
             _sessions = sessions;
             _refreshInterval = refreshInterval;
+            _seatingCalls = new FlockSeatingCalls<PartyRecord, FlockParty>(client);
         }
 
         internal int CurrentSignInNumber => _client.SignInNumber;
@@ -50,7 +49,13 @@ namespace Flock.Providers
         internal async Task<FlockParty> CreateAsync(int? maxSize, IReadOnlyDictionary<string, object> settings, CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
-            PartyRecord created = await SentOrLeftAsync(signInNumber, () => _requests.CreateAsync(signInNumber, maxSize, settings, CancellationToken.None), cancellationToken);
+            return await TakeAPlaceAsync(signInNumber, call => _requests.CreateAsync(signInNumber, maxSize, settings, call.GotNoAnswer, CancellationToken.None),
+                created => TakeCreatedAsync(created, signInNumber, playerId, cancellationToken),
+                mine => mine.LeaderPlayerId == playerId && mine.Members?.Count == 1, cancellationToken);
+        }
+
+        private async Task<FlockParty> TakeCreatedAsync(PartyRecord created, int signInNumber, string playerId, CancellationToken cancellationToken)
+        {
             RequireStillCurrent(signInNumber);
             // A new party is newer than every reading on its way; its only member is the player who made it, its leader.
             SettleReadsSentSoFar(signInNumber);
@@ -60,78 +65,77 @@ namespace Flock.Providers
             return await Watched(Hold(signInNumber, playerId, created, new[] { created.LeaderPlayerId }), cancellationToken);
         }
 
-        // The join answer carries no members, so the party is read before it is handed over.
         internal async Task<FlockParty> JoinAsync(string inviteCode, CancellationToken cancellationToken)
         {
             _requests.RequireGiven(inviteCode, "Invite Code");
             int signInNumber = RequireSignedIn(out string playerId);
-            PartyRecord joined = await SentOrLeftAsync(signInNumber, () => _requests.JoinAsync(signInNumber, inviteCode, CancellationToken.None), cancellationToken);
+            return await TakeAPlaceAsync(signInNumber, call => _requests.JoinAsync(signInNumber, inviteCode, call.GotNoAnswer, CancellationToken.None),
+                joined => TakeJoinedAsync(joined, signInNumber, playerId, cancellationToken),
+                mine => string.Equals(mine.InviteCode, inviteCode.Trim(), StringComparison.OrdinalIgnoreCase), cancellationToken);
+        }
+
+        // The join answer carries no members, so the party is read before it is handed over.
+        private async Task<FlockParty> TakeJoinedAsync(PartyRecord joined, int signInNumber, string playerId, CancellationToken cancellationToken)
+        {
             SettleReadsSentSoFar(signInNumber);
-            PartyRead read;
-            try
-            {
-                read = await ReadUntilNewestAsync(signInNumber, joined.Id, cancellationToken);
-            }
-            catch
-            {
-                // The game never gets this party, so the player is not left in it: it would refuse their next one.
-                _leavingGivenUp = LeaveGivenUpAsync(signInNumber, Task.FromResult(joined));
-                throw;
-            }
+            PartyRead read = await ReadUntilNewestAsync(signInNumber, joined.Id, cancellationToken);
             RequireStillCurrent(signInNumber);
             return await Watched(Apply(read, playerId), cancellationToken);
         }
 
-        // A create or join given up on its way may still seat the player on the server, which would refuse their next one: the call ends at
-        // once, and the party it brings is left before another is sent.
-        private async Task<PartyRecord> SentOrLeftAsync(int signInNumber, Func<Task<PartyRecord>> send, CancellationToken cancellationToken)
+        // couldHaveBrought says whether a party the player is found in after a lost answer can be this call's.
+        private Task<FlockParty> TakeAPlaceAsync(int signInNumber, Func<FlockSeatingCalls<PartyRecord, FlockParty>.Call, Task<PartyRecord>> send, Func<PartyRecord, Task<FlockParty>> take,
+            Func<PartyDetailRecord, bool> couldHaveBrought, CancellationToken cancellationToken)
         {
-            await GivenUpOneIsLeftAsync(cancellationToken);
-            cancellationToken.ThrowIfCancellationRequested();
-            RequireStillCurrent(signInNumber);
-            Task<PartyRecord> answer = send();
-            _sentUnder = cancellationToken;
-            bool answered = await FlockWaiting.FinishedBeforeGivenUpAsync(answer, cancellationToken);
-            _sentUnder = default;
-            if (answered)
-                return await answer;
-            _leavingGivenUp = LeaveGivenUpAsync(signInNumber, answer);
-            throw new OperationCanceledException(cancellationToken);
+            return _seatingCalls.SendAsync(
+                call =>
+                {
+                    RequireStillCurrent(signInNumber);
+                    // One being left is on its way out.
+                    call.HeldBefore = _held?.Id == _endingPartyId ? null : _held?.Id;
+                    return send(call);
+                },
+                (party, _) => take(party),
+                (call, party) => GiveUpAsync(call, signInNumber, party?.Id, couldHaveBrought),
+                cancellationToken);
         }
 
-        private async Task GivenUpOneIsLeftAsync(CancellationToken cancellationToken)
+        // Left, so the server does not refuse the player's next party; with no id, the answer was lost and the server says which party it was.
+        private async Task GiveUpAsync(FlockSeatingCalls<PartyRecord, FlockParty>.Call call, int signInNumber, string partyId, Func<PartyDetailRecord, bool> couldHaveBrought)
         {
-            while (_sentUnder.IsCancellationRequested)
-                await Task.Yield();
-            if (!await FlockWaiting.FinishedBeforeGivenUpAsync(_leavingGivenUp, cancellationToken))
-                throw new OperationCanceledException(cancellationToken);
-        }
-
-        private async Task LeaveGivenUpAsync(int signInNumber, Task<PartyRecord> answer)
-        {
+            if (!IsStillCurrent(signInNumber))
+                return;
+            if (partyId == null)
+            {
+                PartyDetailRecord mine = await _requests.ReadMineAsync(signInNumber, CancellationToken.None);
+                if (mine == null || !couldHaveBrought(mine) || !IsStillCurrent(signInNumber))
+                    return;
+                partyId = mine.Id;
+            }
+            if (_held?.Id == partyId && _seatingCalls.IsKept(call, _held, partyId))
+                return;
             try
             {
-                PartyRecord party = await answer;
-                // Joining the party held already changed nothing, so it is not left.
-                bool alreadyIn = _held?.Id == party.Id;
-                if (!alreadyIn)
-                    await _requests.LeaveAsync(signInNumber, party.Id, CancellationToken.None);
-                SettleReadsSentSoFar(signInNumber);
-                // A reading sent before may have brought it while it was being left.
-                if (!alreadyIn && _held?.Id == party.Id)
-                    End(_held, FlockPartyEndReason.Left);
+                await _requests.LeaveAsync(signInNumber, partyId, CancellationToken.None);
             }
-            catch (Exception failure)
+            catch (FlockException alreadyOut) when (IsOutOfTheParty(alreadyOut))
             {
-                _client.Logger.LogDebug($"A party call that was given up ended without a party to leave: {failure.Message}");
+                // Out of it already, as after a retry whose first answer was lost.
             }
+            // The next player may be in the same party.
+            if (!IsStillCurrent(signInNumber))
+                return;
+            SettleReadsSentSoFar(signInNumber);
+            // A reading sent before may have brought it while it was being left.
+            if (_held?.Id == partyId)
+                End(_held, FlockPartyEndReason.Left);
         }
 
         /// <summary>The player's party, read now, or null when the player is in none.</summary>
         internal async Task<FlockParty> GetMineAsync(CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
-            await GivenUpOneIsLeftAsync(cancellationToken);
+            await _seatingCalls.UndoneAsync(cancellationToken);
             RequireStillCurrent(signInNumber);
             PartyRead read = await ReadUntilNewestAsync(signInNumber, null, cancellationToken);
             RequireStillCurrent(signInNumber);
@@ -149,13 +153,23 @@ namespace Flock.Providers
         {
             RequireRunning(party);
             MarkEndingByThisGame(party, FlockPartyEndReason.Left);
+            int takenBefore = _seatingCalls.Taken;
             try
             {
-                await _requests.LeaveAsync(party.SignInNumber, party.Id, cancellationToken);
-            }
-            catch (FlockException alreadyOut) when (alreadyOut.ErrorCode == FlockErrorCode.PartyNotAMember || alreadyOut.ErrorCode == FlockErrorCode.PartyNotFound)
-            {
-                // Out of the party already, which is what leaving asks for; a retried leave whose first answer was lost lands here too.
+                try
+                {
+                    await _requests.LeaveAsync(party.SignInNumber, party.Id, cancellationToken);
+                }
+                catch (FlockException alreadyOut) when (IsOutOfTheParty(alreadyOut))
+                {
+                    // Out of the party already, which is what leaving asks for; a retried leave whose first answer was lost lands here too.
+                }
+                // Joined again meanwhile: which of the two the server handled last is the server's to say.
+                if (_held == party && _seatingCalls.Taken != takenBefore && IsStillCurrent(party.SignInNumber))
+                {
+                    await ReadAfterJoiningAgainAsync(party, cancellationToken);
+                    return;
+                }
             }
             finally
             {
@@ -163,6 +177,22 @@ namespace Flock.Providers
             }
             SettleReadsSentSoFar(party.SignInNumber);
             End(party, FlockPartyEndReason.Left);
+        }
+
+        private async Task ReadAfterJoiningAgainAsync(FlockParty party, CancellationToken cancellationToken)
+        {
+            try
+            {
+                Apply(await ReadUntilNewestAsync(party.SignInNumber, null, cancellationToken), null);
+            }
+            catch (OperationCanceledException)
+            {
+                // The leave went through; the next refresh says whether the player is in the party.
+            }
+            catch (FlockException failure)
+            {
+                _client.Logger.LogDebug($"The party was joined again while it was being left, but reading it afterwards failed: {failure.Message}. The next refresh brings it.");
+            }
         }
 
         internal async Task KickAsync(FlockParty party, string playerId, CancellationToken cancellationToken)
@@ -228,7 +258,8 @@ namespace Flock.Providers
             RequireRunning(party);
             FlockMultiplayerSession session = null;
             await SendChangeAsync(party, async () => session = await _sessions.HostAsync(body, cancellationToken));
-            if (!party.HasEnded)
+            // Another session may have been joined meanwhile, which the call is then answered with.
+            if (!party.HasEnded && !session.HasEnded && session.IsHost)
                 party.RaiseSessionHosted(session);
             return session;
         }
@@ -436,10 +467,15 @@ namespace Flock.Providers
             return CurrentSignInNumber;
         }
 
+        private static bool IsOutOfTheParty(FlockException failure)
+            => failure.ErrorCode == FlockErrorCode.PartyNotAMember || failure.ErrorCode == FlockErrorCode.PartyNotFound;
+
+        private bool IsStillCurrent(int signInNumber) => !_stopped && signInNumber == CurrentSignInNumber;
+
         // The sign-in a call was asked under ended, or Flock shut down, while its answer was on its way.
         private void RequireStillCurrent(int signInNumber)
         {
-            if (_stopped || signInNumber != CurrentSignInNumber)
+            if (!IsStillCurrent(signInNumber))
                 throw new OperationCanceledException("The player signed out or changed, or Flock shut down, while the party was on its way");
         }
 

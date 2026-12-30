@@ -137,6 +137,23 @@ namespace Flock.Http
         private static bool LeavesItUnknown(Exception failure)
             => failure is FlockException flock ? IsOutcomeUnknown(flock) : !(failure is OperationCanceledException);
 
+        /// <summary>Tells <paramref name="onNoAnswer"/> of each attempt, retries included, that may have been done although no answer said so.</summary>
+        private protected static Func<Task<T>> TellingOfNoAnswer<T>(Func<Task<T>> operation, Action onNoAnswer)
+        {
+            return async () =>
+            {
+                try
+                {
+                    return await operation();
+                }
+                catch (Exception failure) when (LeavesItUnknown(failure))
+                {
+                    onNoAnswer();
+                    throw;
+                }
+            };
+        }
+
         // A call that acts for one sign-in goes out as it or not at all, so a retry never carries the next player's token.
         private Task<T> SendForSignIn<T>(Func<Task<T>> operation, int signInNumber)
         {

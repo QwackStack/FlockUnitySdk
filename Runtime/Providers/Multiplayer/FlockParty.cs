@@ -161,13 +161,14 @@ namespace Flock.Providers
             return new ReadingChanges(membersChanged, leaderChanged, maxSizeBefore != MaxSize || !FlockJsonValues.Same(settingsBefore, Settings));
         }
 
+        // A handler that signs out or shuts Flock down ends it: nothing more of that reading is told.
         internal void RaiseChanges(ReadingChanges changes)
         {
             if (changes.Members)
                 FlockEvents.InvokeEach(MembersChanged, $"{nameof(FlockParty)}.{nameof(MembersChanged)}");
-            if (changes.Leader)
+            if (changes.Leader && !HasEnded)
                 FlockEvents.InvokeEach(LeaderChanged, $"{nameof(FlockParty)}.{nameof(LeaderChanged)}");
-            if (changes.Settings)
+            if (changes.Settings && !HasEnded)
                 FlockEvents.InvokeEach(SettingsChanged, $"{nameof(FlockParty)}.{nameof(SettingsChanged)}");
         }
 

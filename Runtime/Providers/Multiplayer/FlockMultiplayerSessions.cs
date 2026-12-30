@@ -41,10 +41,9 @@ namespace Flock.Providers
         private int _readsSettledThrough;
         // The session a leave is on its way for: a reading that finds the player out of that session is the leave's doing.
         private string _leavingSessionId;
-        // A host or join the game gave up on, until the session it brought is given up on the server too.
-        private Task _givingUp = Task.CompletedTask;
-        // The token of a call on its way. Cancelled, that call hands its answer over on the next frame, which another asked for in this one waits for.
-        private CancellationToken _sentUnder;
+        private readonly FlockSeatingCalls<SessionRecord, FlockMultiplayerSession> _seatingCalls;
+        // Cancelled by a stop, so no start asked for before it is sent again.
+        private CancellationTokenSource _replacementSearchStopped = new CancellationTokenSource();
         // Flock shut down or was reset: an answer still on its way holds nothing.
         private bool _stopped;
 
@@ -53,6 +52,7 @@ namespace Flock.Providers
             _client = client;
             _requests = new FlockMultiplayerSessionRequests(client);
             _repeatingCalls = repeatingCalls;
+            _seatingCalls = new FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>(client);
             _directAddresses = new FlockDirectAddresses(client, _requests);
         }
 
@@ -78,88 +78,105 @@ namespace Flock.Providers
         internal async Task<FlockMultiplayerSession> HostAsync(SessionSettingsBody settings, CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
-            SessionRecord hosted = await SentOrGivenUpAsync(signInNumber, () => _requests.HostAsync(signInNumber, settings, CancellationToken.None), _requests.EndAsync, cancellationToken);
-            RequireStillCurrent(signInNumber);
-            return TakeAnswerOfChange(hosted, signInNumber, playerId);
+            // One this game hosted ends for everyone it seated.
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.HostAsync(signInNumber, settings, call.GotNoAnswer, CancellationToken.None),
+                mine => mine.HostPlayerId == playerId, sessionId => _requests.EndAsync(signInNumber, sessionId, CancellationToken.None, sendAgain: true), cancellationToken);
         }
 
         internal async Task<FlockMultiplayerSession> JoinAsync(string joinCode, CancellationToken cancellationToken)
         {
             _requests.RequireGiven(joinCode, "Join Code");
             int signInNumber = RequireSignedIn(out string playerId);
-            SessionRecord joined = await SentOrGivenUpAsync(signInNumber, () => _requests.JoinAsync(signInNumber, joinCode, CancellationToken.None), _requests.LeaveAsync, cancellationToken);
-            RequireStillCurrent(signInNumber);
-            return TakeAnswerOfChange(joined, signInNumber, playerId);
+            // Only its host reads a private session's code, so one that shows none may be it.
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.JoinAsync(signInNumber, joinCode, call.GotNoAnswer, CancellationToken.None),
+                mine => string.IsNullOrEmpty(mine.JoinCode) || string.Equals(mine.JoinCode, joinCode.Trim(), StringComparison.OrdinalIgnoreCase),
+                sessionId => _requests.LeaveAsync(signInNumber, sessionId, CancellationToken.None), cancellationToken);
         }
 
         internal async Task<FlockMultiplayerSession> JoinByIdAsync(string sessionId, CancellationToken cancellationToken)
         {
             _requests.RequireGiven(sessionId, "Session ID");
             int signInNumber = RequireSignedIn(out string playerId);
-            SessionRecord joined = await SentOrGivenUpAsync(signInNumber, () => _requests.JoinByIdAsync(signInNumber, sessionId, CancellationToken.None), _requests.LeaveAsync, cancellationToken);
-            RequireStillCurrent(signInNumber);
-            return TakeAnswerOfChange(joined, signInNumber, playerId);
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.JoinByIdAsync(signInNumber, sessionId, call.GotNoAnswer, CancellationToken.None),
+                mine => mine.Id == sessionId, id => _requests.LeaveAsync(signInNumber, id, CancellationToken.None), cancellationToken);
         }
 
         internal async Task<FlockMultiplayerSession> QuickJoinAsync(SessionSettingsBody settings, CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
-            SessionRecord joined = await SentOrGivenUpAsync(signInNumber, () => _requests.QuickJoinAsync(signInNumber, settings, CancellationToken.None), _requests.LeaveAsync, cancellationToken);
-            RequireStillCurrent(signInNumber);
-            return TakeAnswerOfChange(joined, signInNumber, playerId);
+            return await TakeASeatAsync(signInNumber, playerId, call => _requests.QuickJoinAsync(signInNumber, settings, call.GotNoAnswer, CancellationToken.None),
+                mine => mine.Visibility == FlockMultiplayerSessionSettings.PublicSession, sessionId => _requests.LeaveAsync(signInNumber, sessionId, CancellationToken.None), cancellationToken);
         }
 
-        // A host or join given up on its way may still seat the player, and a party's members, on the server: the call ends at once, and the
-        // session it brings is given up before another is asked for. One this game hosted ends for everyone it seated.
-        private async Task<SessionRecord> SentOrGivenUpAsync(int signInNumber, Func<Task<SessionRecord>> send,
-            Func<int, string, CancellationToken, Task<SessionRecord>> giveUp, CancellationToken cancellationToken)
+        // couldHaveBrought says whether a session the player is found in after a lost answer can be this call's.
+        private Task<FlockMultiplayerSession> TakeASeatAsync(int signInNumber, string playerId, Func<FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>.Call, Task<SessionRecord>> send,
+            Func<SessionRecord, bool> couldHaveBrought, Func<string, Task> giveUp, CancellationToken cancellationToken)
         {
-            await GivenUpOneIsOutAsync(cancellationToken);
+            return _seatingCalls.SendAsync(
+                call =>
+                {
+                    RequireStillCurrent(signInNumber);
+                    // One being left is on its way out.
+                    call.HeldBefore = _held?.Id == _leavingSessionId ? null : _held?.Id;
+                    return send(call);
+                },
+                (seated, overtaken) => HandOverAsync(seated, overtaken, signInNumber, playerId, cancellationToken),
+                (call, seated) => seated != null ? GiveUpAsync(call, signInNumber, seated.Id, giveUp) : GiveUpAfterALostAnswerAsync(call, signInNumber, couldHaveBrought),
+                cancellationToken);
+        }
+
+        private async Task<FlockMultiplayerSession> HandOverAsync(SessionRecord seated, bool overtaken, int signInNumber, string playerId, CancellationToken cancellationToken)
+        {
+            RequireStillCurrent(signInNumber);
+            if (!overtaken)
+                return TakeAnswerOfChange(seated, signInNumber, playerId);
+            // Which of the two the server handled last is the server's to say.
+            FlockMultiplayerSession now = await ReadUntilNewestAsync(signInNumber, playerId, null, () => ReadMineOrNoneAsync(signInNumber, cancellationToken), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            RequireStillCurrent(signInNumber);
-            Task<SessionRecord> answer = send();
-            _sentUnder = cancellationToken;
-            bool answered = await FlockWaiting.FinishedBeforeGivenUpAsync(answer, cancellationToken);
-            _sentUnder = default;
-            if (answered)
-                return await answer;
-            _givingUp = GiveUpAsync(signInNumber, answer, giveUp);
-            throw new OperationCanceledException(cancellationToken);
+            if (now != null)
+                return now;
+            // Seated nowhere since: the call is answered with its session as it ended, never with none.
+            FlockMultiplayerSession over = new FlockMultiplayerSession(this, signInNumber, playerId, seated);
+            over.End(FlockMultiplayerSessionEndReason.Left, raise: false);
+            return over;
         }
 
-        private async Task GivenUpOneIsOutAsync(CancellationToken cancellationToken)
+        private async Task GiveUpAfterALostAnswerAsync(FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>.Call call, int signInNumber, Func<SessionRecord, bool> couldHaveBrought)
         {
-            while (_sentUnder.IsCancellationRequested)
-                await Task.Yield();
-            if (!await FlockWaiting.FinishedBeforeGivenUpAsync(_givingUp, cancellationToken))
-                throw new OperationCanceledException(cancellationToken);
+            if (!IsStillCurrent(signInNumber))
+                return;
+            SessionRecord mine = await ReadMineOrNoneAsync(signInNumber, CancellationToken.None);
+            // Left, never ended: it may be one the player hosted before, with others in it.
+            if (mine != null && string.IsNullOrEmpty(mine.MatchId) && couldHaveBrought(mine))
+                await GiveUpAsync(call, signInNumber, mine.Id, sessionId => _requests.LeaveAsync(signInNumber, sessionId, CancellationToken.None));
         }
 
-        private async Task GiveUpAsync(int signInNumber, Task<SessionRecord> answer, Func<int, string, CancellationToken, Task<SessionRecord>> giveUp)
+        private async Task GiveUpAsync(FlockSeatingCalls<SessionRecord, FlockMultiplayerSession>.Call call, int signInNumber, string sessionId, Func<string, Task> giveUp)
         {
-            string sessionId = null;
+            if (!IsStillCurrent(signInNumber) || (_held?.Id == sessionId && _seatingCalls.IsKept(call, _held, sessionId)))
+                return;
+            _leavingSessionId = sessionId;
             try
             {
-                sessionId = (await answer).Id;
-                // Joining the session held already changed nothing, so it is kept.
-                if (_held?.Id == sessionId)
-                    return;
-                _leavingSessionId = sessionId;
-                await giveUp(signInNumber, sessionId, CancellationToken.None);
-                SettleReadsSentSoFar(signInNumber);
-                // A reading sent before may have brought it while it was being given up.
-                if (_held?.Id == sessionId)
-                    End(_held, FlockMultiplayerSessionEndReason.Left);
+                await giveUp(sessionId);
             }
-            catch (Exception failure)
+            catch (FlockException alreadyOut) when (IsOutOfTheSession(alreadyOut))
             {
-                _client.Logger.LogDebug($"A session call that was given up ended without a session to give up: {failure.Message}");
+                // Out of it already, as after a retry whose first answer was lost.
             }
             finally
             {
-                if (sessionId != null)
-                    ForgetLeaveOf(sessionId);
+                ForgetLeaveOf(sessionId);
             }
+            // The next player may hold a seat in the same session.
+            if (!IsStillCurrent(signInNumber))
+                return;
+            SettleReadsSentSoFar(signInNumber);
+            // A reading sent before may have brought it while it was being given up.
+            if (_held?.Id == sessionId)
+                End(_held, FlockMultiplayerSessionEndReason.Left);
+            // The call given up may have taken the seat of the one held.
+            HeartbeatSoon();
         }
 
         internal async Task<FlockMultiplayerSessionListPage> BrowseAsync(string mode, string map, int page, int limit, CancellationToken cancellationToken)
@@ -192,7 +209,7 @@ namespace Flock.Providers
         internal async Task<FlockMultiplayerSession> GetMineAsync(CancellationToken cancellationToken)
         {
             int signInNumber = RequireSignedIn(out string playerId);
-            await GivenUpOneIsOutAsync(cancellationToken);
+            await _seatingCalls.UndoneAsync(cancellationToken);
             RequireStillCurrent(signInNumber);
             return await ReadUntilNewestAsync(signInNumber, playerId, null, () => ReadMineOrNoneAsync(signInNumber, cancellationToken), cancellationToken);
         }
@@ -201,21 +218,50 @@ namespace Flock.Providers
         {
             RequireRunning(session);
             _leavingSessionId = session.Id;
+            int takenBefore = _seatingCalls.Taken;
             try
             {
-                SessionRecord left = await _requests.LeaveAsync(session.SignInNumber, session.Id, cancellationToken);
-                TakeAnswerOfChange(left, session.SignInNumber, null);
-            }
-            catch (FlockException alreadyOut) when (IsOutOfTheSession(alreadyOut))
-            {
-                // Out of the session already, which is what leaving asks for; a retried leave whose first answer was lost lands here too.
-                SettleReadsSentSoFar(session.SignInNumber);
+                SessionRecord left = null;
+                try
+                {
+                    left = await _requests.LeaveAsync(session.SignInNumber, session.Id, cancellationToken);
+                }
+                catch (FlockException alreadyOut) when (IsOutOfTheSession(alreadyOut))
+                {
+                    // Out of the session already, which is what leaving asks for; a retried leave whose first answer was lost lands here too.
+                }
+                // Joined again meanwhile: which of the two the server handled last is the server's to say.
+                if (_held == session && _seatingCalls.Taken != takenBefore && IsStillCurrent(session.SignInNumber))
+                {
+                    await ReadAfterJoiningAgainAsync(session, cancellationToken);
+                    return;
+                }
+                if (left != null)
+                    TakeAnswerOfChange(left, session.SignInNumber, null);
+                else
+                    SettleReadsSentSoFar(session.SignInNumber);
             }
             finally
             {
                 ForgetLeaveOf(session.Id);
             }
             End(session, FlockMultiplayerSessionEndReason.Left);
+        }
+
+        private async Task ReadAfterJoiningAgainAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await ReadUntilNewestAsync(session.SignInNumber, session.PlayerId, null, () => ReadMineOrNoneAsync(session.SignInNumber, cancellationToken), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // The leave went through; the next heartbeat says whether the player is seated.
+            }
+            catch (FlockException failure)
+            {
+                _client.Logger.LogDebug($"The session was joined again while it was being left, but reading it afterwards failed: {failure.Message}. The next heartbeat brings it.");
+            }
         }
 
         // Only a session's own leave answer forgets that leave, so an earlier leave answered late leaves a newer one in place.
@@ -260,11 +306,15 @@ namespace Flock.Providers
                 {
                     Hint = "Pass a time limit from 15 to 3600 seconds, or 0 for the queue's own search time."
                 };
-            return ChangeAsync(session, () => _requests.FindReplacementPlayersAsync(session.SignInNumber, session.Id, timeLimitSeconds, cancellationToken), cancellationToken);
+            CancellationToken stopped = _replacementSearchStopped.Token;
+            return ChangeAsync(session, () => _requests.FindReplacementPlayersAsync(session.SignInNumber, session.Id, timeLimitSeconds, stopped, cancellationToken), cancellationToken);
         }
 
         internal async Task StopFindingReplacementPlayersAsync(FlockMultiplayerSession session, CancellationToken cancellationToken)
         {
+            // A start still waiting to be sent again would open the search after this stop.
+            _replacementSearchStopped.Cancel();
+            _replacementSearchStopped = new CancellationTokenSource();
             try
             {
                 await ChangeAsync(session, () => _requests.StopFindingReplacementPlayersAsync(session.SignInNumber, session.Id, cancellationToken), cancellationToken);
@@ -997,10 +1047,12 @@ namespace Flock.Providers
             return CurrentSignInNumber;
         }
 
+        private bool IsStillCurrent(int signInNumber) => !_stopped && signInNumber == CurrentSignInNumber;
+
         // The sign-in a call was asked under ended, or Flock shut down, while its answer was on its way.
         private void RequireStillCurrent(int signInNumber)
         {
-            if (_stopped || signInNumber != CurrentSignInNumber)
+            if (!IsStillCurrent(signInNumber))
                 throw new OperationCanceledException("The player signed out or changed, or Flock shut down, while the session was on its way");
         }
 

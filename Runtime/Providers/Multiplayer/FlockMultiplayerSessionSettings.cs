@@ -11,7 +11,7 @@ namespace Flock.Providers
         internal const int MostPlayers = 16;
         internal const int LongestMode = 32;
         internal const int LongestMap = 64;
-        private const string PublicSession = "public";
+        internal const string PublicSession = "public";
         private const string PrivateSession = "private";
 
         /// <summary>True lists the session in <see cref="FlockMultiplayerProvider.BrowseSessionsAsync"/>, lets any player join it by its id or with <see cref="FlockMultiplayerProvider.QuickJoinAsync"/>, and lets every seated player read its join code. False (the default when hosting) keeps it to players with the join code, which only the host reads.</summary>

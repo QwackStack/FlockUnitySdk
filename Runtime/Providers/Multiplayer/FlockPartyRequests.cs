@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,20 +18,20 @@ namespace Flock.Providers
         internal void RequireGiven(string value, string name) => RequireNotEmpty(value, name);
 
         // Kept out of a retry: a lost answer may mean the party was made, and a second try would say "already in a party".
-        internal Task<PartyRecord> CreateAsync(int signInNumber, int? maxSize, IReadOnlyDictionary<string, object> settings, CancellationToken cancellationToken)
+        internal Task<PartyRecord> CreateAsync(int signInNumber, int? maxSize, IReadOnlyDictionary<string, object> settings, Action onNoAnswer, CancellationToken cancellationToken)
         {
             PartySizeAndSettingsBody body = new PartySizeAndSettingsBody { MaxSize = maxSize, Settings = settings };
-            return ExecuteAsync(async () => RequireParty(await FlockHttpClient.PostAsync<GenericResponse<PartyRecord>>(
-                Url(FlockEndpoints.Party), body, Client.GetBaseHeaders(), cancellationToken)),
+            return ExecuteAsync(TellingOfNoAnswer(async () => RequireParty(await FlockHttpClient.PostAsync<GenericResponse<PartyRecord>>(
+                Url(FlockEndpoints.Party), body, Client.GetBaseHeaders(), cancellationToken)), onNoAnswer),
                 "Create party", cancellationToken, idempotent: false, actsForSignIn: signInNumber);
         }
 
         // Joining the party the player is already in answers 200, so a retry is safe.
-        internal Task<PartyRecord> JoinAsync(int signInNumber, string inviteCode, CancellationToken cancellationToken)
+        internal Task<PartyRecord> JoinAsync(int signInNumber, string inviteCode, Action onNoAnswer, CancellationToken cancellationToken)
         {
             JoinPartyBody body = new JoinPartyBody { InviteCode = inviteCode };
-            return ExecuteAsync(async () => RequireParty(await FlockHttpClient.PostAsync<GenericResponse<PartyRecord>>(
-                Url(FlockEndpoints.PartyJoin), body, Client.GetBaseHeaders(), cancellationToken)),
+            return ExecuteAsync(TellingOfNoAnswer(async () => RequireParty(await FlockHttpClient.PostAsync<GenericResponse<PartyRecord>>(
+                Url(FlockEndpoints.PartyJoin), body, Client.GetBaseHeaders(), cancellationToken)), onNoAnswer),
                 "Join party", cancellationToken, actsForSignIn: signInNumber);
         }
 

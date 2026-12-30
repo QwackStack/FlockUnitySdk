@@ -654,7 +654,8 @@ public static class Replacements
 
 A replacement's own search ends matched, as any search does; they take a free seat on the team with room, and `PlayersChanged` is raised.
 The time limit is 15 to 3600 seconds; without one the search runs as long as the queue's own. `ReplacementSearch.Status` is then `Filled`, `Expired`, `Cancelled` or `Ended`
-(`FlockReplacementSearchStatus`), and `StopFindingReplacementPlayersAsync` stops it early. `MultiplayerNoOpenSeats` means every seat is taken, and
+(`FlockReplacementSearchStatus`), and `StopFindingReplacementPlayersAsync` stops it early; a start still being tried again then ends with an
+`OperationCanceledException`. `MultiplayerNoOpenSeats` means every seat is taken, and
 `MultiplayerBackfillUnavailable` that no match made this session, so it has no queue to search.
 
 ### Region and skill

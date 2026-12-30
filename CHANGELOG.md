@@ -115,10 +115,18 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
   replace a newer reading of it.
 - **A party call you cancelled could block the next one** with `PartyAlreadyInParty`: the server had made the party, or seated the player. It is left
-  before the next create or join is sent. When the server's answer never arrives, `GetMyPartyAsync` finds the party.
+  before the next create or join is sent, also when the server's answer never arrives.
 - **A queue made after the game's first 200 was not found** by name.
 - **Texts said a search ends within 5 minutes.** Each queue has its own Search time limit in the dashboard, 5 minutes unless changed.
-- **Cancelling a host or join that had reached the server left the player seated** in a session the game did not know. It is given up in the background.
+- **Cancelling a host or join that had reached the server left the player seated** in a session the game did not know. It is given up in the background,
+  also when the server's answer never arrives. A seat that another call of your game won meanwhile is kept, and so is the next player's.
+- **Hosting or joining twice in a row could leave the game in the older session** while the server had the player in the newer one, when the older
+  call was answered last. The older call now answers with the session the player is in.
+- **A handler that signed the player out still heard the rest of that change**: a session's or a party's other events for it. They are no longer raised.
+- **A session or party joined again while a leave was under way did not stay joined** in the game, though the server had the player in it.
+- **`SessionHosted` on the leader's party could carry another session**, one the leader had joined before the host call was answered.
+- **Stopping a search for replacement players could be followed by that search starting**, when the call that started it was waiting to be sent again.
+  That call now ends as cancelled.
 - **Two changes to a session at once could leave the older one showing** until the next heartbeat.
 - **A save made while a browser is offline is kept and sent later.** Unity always says a browser is online, so on WebGL the save failed instead.
 - **After one read with no connection, old data stayed until the game restarted.** Shop items, configs, templates, leaderboards, assets and game

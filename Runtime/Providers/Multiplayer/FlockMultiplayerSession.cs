@@ -305,7 +305,7 @@ namespace Flock.Providers
         public Task FindReplacementPlayersAsync(int timeLimitSeconds = 0, CancellationToken cancellationToken = default)
             => _owner.FindReplacementPlayersAsync(this, timeLimitSeconds, cancellationToken);
 
-        /// <summary>Stops the search <see cref="FindReplacementPlayersAsync"/> started; players it already seated stay. A search that is already over counts as stopped. Host only.</summary>
+        /// <summary>Stops the search <see cref="FindReplacementPlayersAsync"/> started; players it already seated stay. A search that is already over counts as stopped, and a start that was waiting to be sent again ends as cancelled. Host only.</summary>
         public Task StopFindingReplacementPlayersAsync(CancellationToken cancellationToken = default) => _owner.StopFindingReplacementPlayersAsync(this, cancellationToken);
 
         /// <summary>Raised once with the id of each player a reading shows removed, for the netcode running for the session.</summary>
@@ -394,17 +394,18 @@ namespace Flock.Providers
 
         private (bool, bool, string, string, int, string) SettingsNow() => (Public, OpenToNewPlayers, Mode, Map, MaxPlayers, JoinCode);
 
+        // A handler that signs out or shuts Flock down ends it: nothing more of that reading is told.
         internal void RaiseChanges(ReadingChanges changes)
         {
             if (changes.Players)
                 FlockEvents.InvokeEach(PlayersChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(PlayersChanged)}");
-            if (changes.Host)
+            if (changes.Host && !HasEnded)
                 FlockEvents.InvokeEach(HostChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(HostChanged)}");
-            if (changes.Connection)
+            if (changes.Connection && !HasEnded)
                 FlockEvents.InvokeEach(ConnectionChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(ConnectionChanged)}");
-            if (changes.Settings)
+            if (changes.Settings && !HasEnded)
                 FlockEvents.InvokeEach(SettingsChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(SettingsChanged)}");
-            if (changes.ReplacementSearch)
+            if (changes.ReplacementSearch && !HasEnded)
                 FlockEvents.InvokeEach(ReplacementSearchChanged, $"{nameof(FlockMultiplayerSession)}.{nameof(ReplacementSearchChanged)}");
         }
 

@@ -1270,5 +1270,243 @@ namespace Flock.Tests.PlayMode
             Assert.AreEqual(1, heard);
             Assert.AreEqual(session.Id, multiplayer.Sessions.Held.Id);
         }
+
+        private static readonly FlockHttpResponse LostAnswer = new FlockHttpResponse { Result = FlockHttpResult.Timeout, Body = "The request timed out" };
+
+        [UnityTest]
+        public IEnumerator APartyJoinGivenUp_LeavesTheSeatAnotherJoinOnItsWayWon()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(B);
+            FakePartyServer.Held first = _server.HoldNext(FakePartyServer.Join);
+            FakePartyServer.Held second = _server.HoldNext(FakePartyServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockParty> givenUp = multiplayer.JoinPartyAsync(party.InviteCode, giveUp.Token);
+            Task<FlockParty> kept = multiplayer.JoinPartyAsync(party.InviteCode);
+            yield return FlockTestWait.Until(() => first.Arrived && second.Arrived, "both on their way");
+            giveUp.Cancel();
+            yield return Done(givenUp, "given up");
+            first.Release();
+            yield return RealSeconds(0.2f);
+            second.Release();
+            yield return Done(kept, "joined");
+            yield return RealSeconds(0.2f);
+            Assert.IsFalse(kept.IsFaulted, kept.Exception?.ToString());
+            Assert.IsTrue(party.Members.Contains(A), "The player keeps the seat the other join asked for");
+            Assert.AreSame(kept.Result, multiplayer.Parties.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator APartyCallGivenUpWhoseAnswerIsLost_IsUndoneAllTheSame([Values] bool creates)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(B);
+            FakePartyServer.Held slow = _server.HoldNext(creates ? FakePartyServer.Create : FakePartyServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = creates ? multiplayer.CreatePartyAsync(cancellationToken: giveUp.Token) : multiplayer.JoinPartyAsync(party.InviteCode, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "done on the server");
+            Assert.IsNotNull(_server.PartyOf(A), "Control: the server has the player in it");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.ReleaseWith(LostAnswer);
+            yield return FlockTestWait.Until(() => _server.PartyOf(A) == null, "left");
+            Assert.IsNull(multiplayer.Parties.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator ALostPartyAnswer_LeavesAPartyThatCallCouldNotHaveBrought([Values] bool creates)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party inIt = _server.MadeBy(B);
+            _server.Joins(inIt, A);
+            string route = creates ? FakePartyServer.Create : FakePartyServer.Join;
+            _server.AnswerNext(route, LostAnswer);
+            FakePartyServer.Held slow = _server.HoldNext(route);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = creates ? multiplayer.CreatePartyAsync(cancellationToken: giveUp.Token) : multiplayer.JoinPartyAsync("OTHER1", giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "sent, and never reached the server");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => _server.Count(FakePartyServer.Mine) > 0, "the server is asked which party the player is in");
+            yield return RealSeconds(0.2f);
+            Assert.IsTrue(inIt.Members.Contains(A));
+        }
+
+        [UnityTest]
+        public IEnumerator APartyJoinGivenUp_LeftAfterThePlayerChanged_LeavesTheNextPlayersParty()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(C);
+            _server.Joins(party, B);
+            FakePartyServer.Held slow = _server.HoldNext(FakePartyServer.Join);
+            FakePartyServer.Held leaving = _server.HoldNext(FakePartyServer.Leave);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = multiplayer.JoinPartyAsync(party.InviteCode, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "in it on the server");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "being left");
+            _h.LoginAs(B);
+            Task<FlockParty> next = multiplayer.GetMyPartyAsync();
+            yield return RealSeconds(0.2f);
+            Assert.IsTrue(next.IsCompleted, "The next player does not wait for the last one's");
+            Assert.AreSame(next.Result, multiplayer.Parties.Held, "Precondition: held");
+            leaving.Release();
+            yield return RealSeconds(0.2f);
+            Assert.IsFalse(next.Result.HasEnded);
+            Assert.AreSame(next.Result, multiplayer.Parties.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator APartyHandlerThatSignsOut_HearsNoMoreOfThatReading([Values] bool signsOut)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(B);
+            _server.Joins(party, C);
+            Task<FlockParty> joined = multiplayer.JoinPartyAsync(party.InviteCode);
+            yield return Done(joined, "joined");
+            List<string> heard = new List<string>();
+            joined.Result.MembersChanged += () =>
+            {
+                heard.Add("members");
+                if (signsOut)
+                    _h.Client.Authentication.Logout();
+            };
+            joined.Result.LeaderChanged += () => heard.Add("leader");
+            _server.Joins(party, D);
+            _server.Leads(party, C);
+            yield return Done(multiplayer.GetMyPartyAsync(), "read");
+            CollectionAssert.AreEqual(signsOut ? new[] { "members" } : new[] { "members", "leader" }, heard);
+        }
+
+        [UnityTest]
+        public IEnumerator APartyJoinedAgainWhileALeaveIsUnderWay_StaysJoined([Values("the read works", "the read fails", "the leave was refused")] string way)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(B);
+            Task<FlockParty> joined = multiplayer.JoinPartyAsync(party.InviteCode);
+            yield return Done(joined, "joined");
+            FakePartyServer.Held leaving = _server.HoldNext(FakePartyServer.Leave);
+            Task left = joined.Result.LeaveAsync();
+            yield return FlockTestWait.Until(() => leaving.Arrived && !party.Members.Contains(A), "left on the server");
+            Task<FlockParty> again = multiplayer.JoinPartyAsync(party.InviteCode);
+            yield return Done(again, "joined again, without waiting for the leave");
+            if (way == "the read fails")
+                _server.AnswerNext(FakePartyServer.Mine, FakePartyServer.Refused(400, "no.such_code"));
+            if (way == "the leave was refused")
+                leaving.ReleaseWith(FakePartyServer.Refused(404, "party.not_a_member"));
+            else
+                leaving.Release();
+            yield return Done(left, "the leave answered");
+            Assert.IsFalse(left.IsFaulted, left.Exception?.ToString());
+            Assert.IsTrue(party.Members.Contains(A), "Control: in it on the server");
+            Assert.IsNotNull(multiplayer.Parties.Held);
+            Assert.AreSame(again.Result, multiplayer.Parties.Held);
+            Assert.IsFalse(again.Result.HasEnded);
+        }
+
+        [UnityTest]
+        public IEnumerator APartyJoinedAgainBeforeTheServerHandledTheLeave_EndsAsLeft()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(B);
+            Task<FlockParty> joined = multiplayer.JoinPartyAsync(party.InviteCode);
+            yield return Done(joined, "joined");
+            FakePartyServer.Held leaving = _server.HoldNext(FakePartyServer.Leave);
+            Task left = joined.Result.LeaveAsync();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "on its way");
+            yield return Done(multiplayer.JoinPartyAsync(party.InviteCode), "joined again");
+            _server.Removes(party, A);
+            leaving.Release();
+            yield return Done(left, "the leave answered");
+            Assert.AreEqual(FlockPartyEndReason.Left, joined.Result.EndReason);
+            Assert.IsNull(multiplayer.Parties.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator ALeadersHostGivenUp_IsEnded_AfterTheRefreshBroughtIt()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInWithSessions(A, 0.1, out FakeMatchmakingServer server);
+            Task<FlockParty> created = multiplayer.CreatePartyAsync();
+            yield return Done(created, "created");
+            FakeSessionServer.Held slow = server.Sessions.HoldNext(FakeSessionServer.Host);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task asked = created.Result.HostSessionAsync(cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived && multiplayer.Sessions.Held != null, "hosted on the server, and brought by the refresh");
+            giveUp.Cancel();
+            yield return Done(asked, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => server.Sessions.SeatOf(A) == null, "over on the server");
+            yield return RealSeconds(0.3f);
+            Assert.IsNull(multiplayer.Sessions.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator SessionHosted_IsNotRaisedForAnotherSessionJoinedMeanwhile()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInWithSessions(A, 0, out FakeMatchmakingServer server);
+            Task<FlockParty> created = multiplayer.CreatePartyAsync();
+            yield return Done(created, "created");
+            List<FlockMultiplayerSession> heard = new List<FlockMultiplayerSession>();
+            created.Result.SessionHosted += heard.Add;
+            FakeSessionServer.Session others = server.Sessions.HostedBy(C);
+            FakeSessionServer.Held slow = server.Sessions.HoldNext(FakeSessionServer.Host);
+            Task<FlockMultiplayerSession> hosting = created.Result.HostSessionAsync();
+            yield return FlockTestWait.Until(() => slow.Arrived, "hosted on the server");
+            yield return Done(multiplayer.JoinSessionAsync(others.Code), "joined another");
+            slow.Release();
+            yield return Done(hosting, "answered");
+            Assert.AreEqual(others.Id, hosting.Result.Id, "Precondition: answered with where the player is");
+            Assert.IsEmpty(heard);
+        }
+
+        [UnityTest]
+        public IEnumerator APartyJoinedAgainAndGivenUp_WhileALeaveIsUnderWay_IsLeft()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Party party = _server.MadeBy(B);
+            Task<FlockParty> joined = multiplayer.JoinPartyAsync(party.InviteCode);
+            yield return Done(joined, "joined");
+            FakePartyServer.Held leaving = _server.HoldNext(FakePartyServer.Leave);
+            Task left = joined.Result.LeaveAsync();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "left on the server");
+            FakePartyServer.Held slow = _server.HoldNext(FakePartyServer.Join);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task again = multiplayer.JoinPartyAsync(party.InviteCode, giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived && party.Members.Contains(A), "back in it on the server");
+            giveUp.Cancel();
+            yield return Done(again, "given up");
+            slow.Release();
+            yield return RealSeconds(0.2f);
+            leaving.Release();
+            yield return Done(left, "the leave answered");
+            yield return FlockTestWait.Until(() => !party.Members.Contains(A), "left for good");
+            Assert.IsNull(multiplayer.Parties.Held);
+        }
+
+        [UnityTest]
+        public IEnumerator APartyGivenUp_FoundLeftAlready_EndsAsLeft()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Held slow = _server.HoldNext(FakePartyServer.Create);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockParty> creating = multiplayer.CreatePartyAsync(cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "made on the server");
+            FakePartyServer.Held reading = _server.HoldNext(FakePartyServer.Mine);
+            Task<FlockParty> mine = multiplayer.GetMyPartyAsync();
+            yield return FlockTestWait.Until(() => reading.Arrived, "read before it was given up");
+            FakePartyServer.Held leaving = _server.HoldNext(FakePartyServer.Leave);
+            giveUp.Cancel();
+            yield return Done(creating, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "being left");
+            reading.Release();
+            yield return Done(mine, "read");
+            leaving.ReleaseWith(FakePartyServer.Refused(404, "party.not_a_member"));
+            yield return FlockTestWait.Until(() => mine.Result.HasEnded, "ended");
+            Assert.AreEqual(FlockPartyEndReason.Left, mine.Result.EndReason);
+        }
     }
 }
