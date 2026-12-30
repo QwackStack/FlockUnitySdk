@@ -534,6 +534,54 @@ namespace Flock.Tests.PlayMode
             Assert.IsTrue(next.IsCanceled);
         }
 
+        // Alone, nothing here follows the search any more, yet the server still can match it.
+        [UnityTest]
+        public IEnumerator ACancelTheServerCouldNotDo_IsSentOnceMore_WhenThePlayerLeaves([Values("sign out", "another player", "quit")] string how)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.ReadTicket) >= 1, "Checked once");
+            _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
+            giveUp.Cancel();
+            yield return Done(found, "told");
+            Assert.AreEqual("queued", TicketOf(A).Status, "Precondition: still searching on the server");
+            if (how == "quit")
+                Quit(multiplayer);
+            else if (how == "sign out")
+                _h.Client.Authentication.Logout();
+            else
+                _h.LoginAs(C);
+            Assert.AreEqual("cancelled", TicketOf(A).Status, "Nobody is matched with a player who left");
+            Assert.AreEqual(2, _server.Count(FakeMatchmakingServer.Cancel));
+            // The next player's own sign-out has nothing to cancel.
+            _h.LoginAs(B);
+            _h.Client.Authentication.Logout();
+            Assert.AreEqual(2, _server.Count(FakeMatchmakingServer.Cancel));
+        }
+
+        [UnityTest]
+        public IEnumerator ASearchMadeWhileTheTokenWasRenewed_IsCancelledWithTheNewToken_AfterASignOut([Values] bool givenUp)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakeMatchmakingServer.Held making = _server.HoldNext(FakeMatchmakingServer.Create);
+            CancellationTokenSource giveUp = new CancellationTokenSource();
+            Task<FlockMatchmakingResult> found = multiplayer.FindMatchAsync(FakeMatchmakingServer.Trio, null, giveUp.Token);
+            yield return FlockTestWait.Until(() => making.Arrived, "The search is on its way");
+            string renewed = FlockTestClient.MakeJwt(A, 3600, "renewed");
+            _server.AnswerNext(FakeMatchmakingServer.Other, FlockFakeTransport.Ok("{\"player_id\":\"" + A + "\",\"access_token\":\"" + renewed + "\",\"refresh_token\":\"refresh-2\"}"));
+            Task<bool> renewing = _h.Client.TryRefreshTokenAsync(CancellationToken.None);
+            yield return Done(renewing, "renewed");
+            Assert.IsTrue(renewing.Result, "Precondition: the token was renewed");
+            if (givenUp)
+                giveUp.Cancel();
+            _h.Client.Authentication.Logout();
+            making.Release();
+            yield return Done(found, "ended");
+            yield return FlockTestWait.Until(() => _server.Count(FakeMatchmakingServer.Cancel) == 1, "Cancelled once it landed");
+            Assert.AreEqual("Bearer " + renewed, _server.RequestsTo(FakeMatchmakingServer.Cancel)[0].Headers["Authorization"], "The server no longer takes the one before");
+        }
+
         [UnityTest]
         public IEnumerator ACancelWhoseAnswerWasLost_ButWasDone_IsHeardAsCancelled()
         {
@@ -581,7 +629,7 @@ namespace Flock.Tests.PlayMode
             _server.AnswerNext(FakeMatchmakingServer.Cancel, FakeMatchmakingServer.Refused(503, "request.unavailable"));
             giveUp.Cancel();
             yield return Done(found, "told");
-            Failure<FlockException>(found);
+            StringAssert.Contains("waits for this search again", Failure<FlockException>(found).Hint, "A party's next FindMatchAsync replaces nothing");
             Assert.IsTrue(mine.Result.IsSearching, "The party still waits in the queue");
 
             _server.QueuedBy(FakeMatchmakingServer.TrioId, C);

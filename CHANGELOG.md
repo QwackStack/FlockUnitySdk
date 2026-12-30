@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **`first_launch` is not recorded for a game that already ran on the device** before the update that brought the event, or before you began to ask for
   consent. Those players were counted as new installs. A game run in the Editor sends `windows`, `macos` or `linux` too.
 - **Signing out or quitting the game cancels a running search for a match**, so nobody is matched with a player who left. Quitting waits
-  a second at most for the server to hear it, only while a search runs. **What you need to do:** nothing.
+  a second at most for the server to hear it, only while a search runs. In a party this stops the search for every member, as any member's cancel does.
+  **What you need to do:** nothing.
 - **A search whose cancel failed throws a `FlockException`** when it is still running on the server; it ended as cancelled, and a match it then
   found seated the player unseen. **What you need to do:** catch `FlockException` around `FindMatchAsync`, as for its other failures; the error says how to
   go on.
@@ -114,8 +115,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A party that was gone could come back** in the game when an older reading arrived after the call that found it gone, and creating a party could
   replace a newer reading of it.
 - **A party call you cancelled could block the next one** with `PartyAlreadyInParty`: the server had made the party, or seated the player. It is left
-  before the next create or join is sent.
+  before the next create or join is sent. When the server's answer never arrives, `GetMyPartyAsync` finds the party.
 - **A queue made after the game's first 200 was not found** by name.
+- **Texts said a search ends within 5 minutes.** Each queue has its own Search time limit in the dashboard, 5 minutes unless changed.
 - **Cancelling a host or join that had reached the server left the player seated** in a session the game did not know. It is given up in the background.
 - **Two changes to a session at once could leave the older one showing** until the next heartbeat.
 - **A save made while a browser is offline is kept and sent later.** Unity always says a browser is online, so on WebGL the save failed instead.

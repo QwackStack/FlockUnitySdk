@@ -9,7 +9,7 @@ namespace Flock.Providers
         /// <summary>Players were matched; <see cref="FlockMatchmakingResult.Session"/> is the session the match seats them in.</summary>
         public const string Matched = "matched";
 
-        /// <summary>No match was found within the server's time for a search (5 minutes). Search again to keep looking.</summary>
+        /// <summary>No match was found within the queue's Search time limit (5 minutes unless changed in the dashboard). Search again to keep looking.</summary>
         public const string Expired = "expired";
 
         /// <summary>A player joined or left the party while it searched, so the server stopped the search; the leader searches again.</summary>

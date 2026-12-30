@@ -147,6 +147,9 @@ namespace Flock.Providers
                 _leavingSessionId = sessionId;
                 await giveUp(signInNumber, sessionId, CancellationToken.None);
                 SettleReadsSentSoFar(signInNumber);
+                // A reading sent before may have brought it while it was being given up.
+                if (_held?.Id == sessionId)
+                    End(_held, FlockMultiplayerSessionEndReason.Left);
             }
             catch (Exception failure)
             {
@@ -865,6 +868,11 @@ namespace Flock.Providers
                 {
                     _readsSettledThrough = number;
                     Take(last, session.SignInNumber, null);
+                }
+                else
+                {
+                    // The newer answer may have been about another session: a heartbeat asks about this one again.
+                    KeepHeartbeating();
                 }
                 return;
             }

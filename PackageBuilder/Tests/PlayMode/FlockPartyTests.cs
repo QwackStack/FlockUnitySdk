@@ -1226,6 +1226,31 @@ namespace Flock.Tests.PlayMode
         }
 
         [UnityTest]
+        public IEnumerator APartyReadWhileTheOneGivenUpIsLeft_EndsAsLeft()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            FakePartyServer.Held slow = _server.HoldNext(FakePartyServer.Create);
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task<FlockParty> creating = multiplayer.CreatePartyAsync(cancellationToken: giveUp.Token);
+            yield return FlockTestWait.Until(() => slow.Arrived, "made on the server");
+            FakePartyServer.Held reading = _server.HoldNext(FakePartyServer.Mine);
+            Task<FlockParty> mine = multiplayer.GetMyPartyAsync();
+            yield return FlockTestWait.Until(() => reading.Arrived, "read before it was given up");
+            FakePartyServer.Held leaving = _server.HoldNext(FakePartyServer.Leave);
+            giveUp.Cancel();
+            yield return Done(creating, "given up");
+            slow.Release();
+            yield return FlockTestWait.Until(() => leaving.Arrived, "being left");
+            reading.Release();
+            yield return Done(mine, "read");
+            Assert.IsNotNull(mine.Result, "Precondition: the reading brought the party");
+            leaving.Release();
+            yield return FlockTestWait.Until(() => mine.Result.HasEnded, "ended once it is left");
+            Assert.AreEqual(FlockPartyEndReason.Left, mine.Result.EndReason);
+            Assert.IsNull(multiplayer.Parties.Held);
+        }
+
+        [UnityTest]
         public IEnumerator ThePartysSession_ReachesItsMembers_AfterTheHostOrTheLeaderChanged([Values("host", "leader")] string moved)
         {
             FlockMultiplayerProvider multiplayer = SignedInWithSessions(A, 0.1, out FakeMatchmakingServer server);

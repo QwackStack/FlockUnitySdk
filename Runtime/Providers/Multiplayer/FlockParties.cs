@@ -113,9 +113,13 @@ namespace Flock.Providers
             {
                 PartyRecord party = await answer;
                 // Joining the party held already changed nothing, so it is not left.
-                if (_held?.Id != party.Id)
+                bool alreadyIn = _held?.Id == party.Id;
+                if (!alreadyIn)
                     await _requests.LeaveAsync(signInNumber, party.Id, CancellationToken.None);
                 SettleReadsSentSoFar(signInNumber);
+                // A reading sent before may have brought it while it was being left.
+                if (!alreadyIn && _held?.Id == party.Id)
+                    End(_held, FlockPartyEndReason.Left);
             }
             catch (Exception failure)
             {

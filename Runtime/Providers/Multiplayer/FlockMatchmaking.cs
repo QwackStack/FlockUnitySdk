@@ -30,8 +30,10 @@ namespace Flock.Providers
         private readonly Action<string> _forgetQueue;
         private TimeSpan _checkInterval = DefaultCheckInterval;
         private Search _search;
-        // The search whose cancel is on its way, for a game that quits before it is answered.
+        // The search whose cancel is on its way, or failed: cancelled once more when the player leaves, as nothing else follows it.
         private Search _cancelling;
+        // What the newest search was made with, brought up to date when its sign-in ends: the token may be renewed while it is made.
+        private Dictionary<string, string> _makingHeaders;
         // The start on its way (its first request not answered yet), and the sign-in it was asked under: one of a sign-in that
         // ended blocks nothing, and its end never clears a newer start.
         private object _starting;
@@ -135,9 +137,24 @@ namespace Flock.Providers
         /// <summary>The sign-in is about to end, its token still held: a search still running is cancelled on the server, so nobody is matched with a player who left. The call waiting for it ends on the next frame, with the sign-in.</summary>
         internal void CancelForTheSignInsEnd()
         {
-            Search search = _search;
-            if (search != null && search.SignInNumber == CurrentSignInNumber && search.IsQueued)
-                FlockMultiplayerSessions.LetRun(_requests.CancelOnceAsync(search.TicketId, _client.GetBaseHeaders()));
+            string left = TicketStillToCancel();
+            _cancelling = null;
+            if (left != null)
+                FlockMultiplayerSessions.LetRun(_requests.CancelOnceAsync(left, _client.GetBaseHeaders()));
+            if (_makingHeaders != null && _startingSignInNumber == CurrentSignInNumber)
+            {
+                foreach (KeyValuePair<string, string> header in _client.GetBaseHeaders())
+                    _makingHeaders[header.Key] = header.Value;
+            }
+            _makingHeaders = null;
+        }
+
+        // The search the server may still match for this sign-in: the one running, else one whose cancel was not answered or failed. A second cancel does no harm.
+        private string TicketStillToCancel()
+        {
+            if (_search != null && _search.IsQueued)
+                return _search.SignInNumber == CurrentSignInNumber ? _search.TicketId : null;
+            return _cancelling != null && _cancelling.SignInNumber == CurrentSignInNumber ? _cancelling.TicketId : null;
         }
 
         /// <summary>Ends the search of a sign-in that has ended, as cancelled; run once a frame. Nothing more is sent for it.</summary>
@@ -158,17 +175,15 @@ namespace Flock.Providers
         internal void CancelForQuit()
         {
             Search search = _search;
-            if (search == null)
-            {
-                // Given up a moment ago: its cancel may not have left yet, and a second one does no harm.
-                if (_cancelling != null && _cancelling.SignInNumber == CurrentSignInNumber)
-                    CancelBeforeTheProcessEnds(_cancelling.TicketId, _client.GetBaseHeaders());
-                return;
-            }
+            string left = TicketStillToCancel();
             _search = null;
-            StopChecking(search);
-            if (search.IsQueued && search.SignInNumber == CurrentSignInNumber)
-                CancelBeforeTheProcessEnds(search.TicketId, _client.GetBaseHeaders());
+            _cancelling = null;
+            if (search != null)
+                StopChecking(search);
+            if (left != null)
+                CancelBeforeTheProcessEnds(left, _client.GetBaseHeaders());
+            if (search == null)
+                return;
             // The shutdown that follows finds no search left, so the call waiting for this one hears its end now.
             search.Finished.TrySetCanceled();
         }
@@ -205,6 +220,7 @@ namespace Flock.Providers
             // Copied now, as checked: a change the game makes while the queue is looked up is not sent.
             CreateTicketBody body = BodyOf(options, party?.Id);
             Dictionary<string, string> playersHeaders = _client.GetBaseHeaders();
+            _makingHeaders = playersHeaders;
             object thisStart = new object();
             _starting = thisStart;
             _startingSignInNumber = signInNumber;
@@ -381,6 +397,8 @@ namespace Flock.Providers
             _readsAppliedThrough = _readsSent;
             Search search = new Search(signInNumber, party) { TicketId = ticket.Id };
             _search = search;
+            // The server queues a player once, so one left behind is over.
+            _cancelling = null;
             Check(search);
             if (party != null)
             {
@@ -442,7 +460,7 @@ namespace Flock.Providers
             {
                 _cancelling = search;
                 FlockException stillSearching = await TryCancelAsync(search);
-                if (_cancelling == search)
+                if (_cancelling == search && stillSearching == null)
                     _cancelling = null;
                 if (stillSearching != null)
                 {
@@ -497,7 +515,10 @@ namespace Flock.Providers
             }
             return new FlockException($"The search could not be cancelled, so it may still find a match: {failed.Message}", failed)
             {
-                Hint = "Search again with FindMatchAsync, which replaces this search. A match it finds meanwhile seats the player: GetMySessionAsync finds that session, and LeaveAsync gives the seat up. Left alone, the search ends within 5 minutes."
+                Hint = (search.Party != null
+                    ? "To cancel it again, call the party's FindMatchAsync, which waits for this search again, and cancel its token."
+                    : "Search again with FindMatchAsync, which replaces this search.")
+                    + " A match it finds meanwhile seats the player: GetMySessionAsync finds that session, and LeaveAsync gives the seat up. Left alone, the search ends at its queue's Search time limit, which the dashboard sets."
             };
         }
 

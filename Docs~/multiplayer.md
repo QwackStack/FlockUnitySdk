@@ -532,7 +532,7 @@ public class MatchSearch : MonoBehaviour
             if (found.IsMatched && found.Session != null)
                 Debug.Log($"Matched with {found.PlayerIds.Count - 1} others");   // start the netcode with found.Session
             else if (found.Outcome == FlockMatchmakingOutcome.Expired)
-                Debug.Log("Nobody found in 5 minutes. Search again?");
+                Debug.Log("Nobody found in time. Search again?");
             else
                 Debug.Log("The search stopped.");
         }
@@ -605,7 +605,8 @@ public class PartySearch : MonoBehaviour
 
 Signing out and quitting the game cancel a running search too; quitting waits up to a second for the server to hear it. When a cancel
 fails and the search is still running, the call throws a `FlockException` whose fix says what to do, instead of ending as cancelled:
-the search may still find a match.
+the search may still find a match. Signing out or quitting after that cancels it once more. One member's cancel, sign-out or quit stops a
+party's search for every member.
 
 The SDK checks a search every 3 seconds. `FlockMatchmakingOptions.Attributes` passes your own data with a search;
 matching does not use it.
@@ -697,7 +698,7 @@ FlockMatchmakingResult result = await party.FindMatchAsync("ranked", options);
 | `FlockMatchmakingOutcome` | When |
 | --- | --- |
 | `Matched` | `Session` is where the players play; `PlayerIds` lists them, the longest waiting first. If `Session` is null, `GetMySessionAsync` finds it; with "Create a session when a match forms" off, there is none and your game makes one. |
-| `Expired` | Nobody was found within 5 minutes. |
+| `Expired` | Nobody was found within the queue's Search time limit in the dashboard, 5 minutes unless changed. |
 | `PartyChanged` | A player joined or left the party during the search; the leader searches again. |
 | `Cancelled` | Another game stopped it: a party member's, or the player's own on another device. |
 
