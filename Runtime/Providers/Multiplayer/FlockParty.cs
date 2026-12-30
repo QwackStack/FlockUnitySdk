@@ -36,6 +36,8 @@ namespace Flock.Providers
     public sealed class FlockParty
     {
         private readonly FlockParties _owner;
+        // Sent one at a time: the server keeps whichever of two it handles last, and two on their way together can arrive swapped.
+        internal readonly FlockTurns UpdateTurn = new FlockTurns(1);
         private readonly string _playerId;
         // Set once, by the owner, when the party ends; a sign-in that ended reads as SignedOut before then.
         private FlockPartyEndReason _endReason;

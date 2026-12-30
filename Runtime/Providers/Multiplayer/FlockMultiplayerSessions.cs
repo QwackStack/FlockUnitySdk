@@ -287,7 +287,7 @@ namespace Flock.Providers
         internal Task UpdateAsync(FlockMultiplayerSession session, FlockMultiplayerSessionSettings settings, CancellationToken cancellationToken)
         {
             SessionSettingsBody body = settings.ForUpdate();
-            return ChangeAsync(session, () => _requests.UpdateAsync(session.SignInNumber, session.Id, body, cancellationToken), cancellationToken);
+            return session.UpdateTurn.RunAsync(() => ChangeAsync(session, () => _requests.UpdateAsync(session.SignInNumber, session.Id, body, cancellationToken), cancellationToken), cancellationToken);
         }
 
         internal Task KickAsync(FlockMultiplayerSession session, string playerId, CancellationToken cancellationToken)
@@ -365,7 +365,7 @@ namespace Flock.Providers
             _requests.RequireGiven(mode, "Mode");
             Dictionary<string, object> connection = values == null ? new Dictionary<string, object>() : new Dictionary<string, object>(values);
             connection["mode"] = mode;
-            await ChangeAsync(session, () => _requests.PublishConnectionAsync(session.SignInNumber, session.Id, connection, cancellationToken), cancellationToken);
+            await session.PublishTurn.RunAsync(() => ChangeAsync(session, () => _requests.PublishConnectionAsync(session.SignInNumber, session.Id, connection, cancellationToken), cancellationToken), cancellationToken);
         }
 
         // The backend checks nothing of a direct descriptor, so what it holds is checked here: a port, and an address players can use.

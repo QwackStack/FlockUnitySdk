@@ -78,7 +78,8 @@ namespace Flock.Providers
                 Mode = Label(Mode, "mode", LongestMode, call),
                 Map = Label(Map, "map", LongestMap, call),
                 MaxPlayers = MaxPlayers,
-                Data = Data,
+                // A copy: the call may wait its turn, and the game may change its own meanwhile.
+                Data = Data == null ? null : new Dictionary<string, object>(Data),
             };
         }
 

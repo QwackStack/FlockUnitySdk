@@ -91,6 +91,20 @@ namespace Flock
             await Task.Yield();
         }
 
+        /// <summary>Runs <paramref name="work"/> once it is its turn; cancelled while it waits, it never runs.</summary>
+        internal async Task RunAsync(Func<Task> work, CancellationToken cancellationToken)
+        {
+            await TakeAsync(cancellationToken);
+            try
+            {
+                await work();
+            }
+            finally
+            {
+                Release();
+            }
+        }
+
         internal void Release()
         {
             while (true)

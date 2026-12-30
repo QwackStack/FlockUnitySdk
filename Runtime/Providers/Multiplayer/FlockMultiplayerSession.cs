@@ -193,6 +193,9 @@ namespace Flock.Providers
         private static readonly TimeSpan HeartbeatWhenNoneIsGiven = TimeSpan.FromSeconds(20);
 
         private readonly FlockMultiplayerSessions _owner;
+        // Sent one at a time: the server keeps whichever of two it handles last, and two on their way together can arrive swapped.
+        internal readonly FlockTurns UpdateTurn = new FlockTurns(1);
+        internal readonly FlockTurns PublishTurn = new FlockTurns(1);
         private readonly string _playerId;
         // Set once, by the owner, when the session ends; a sign-in that ended reads as signed_out before then.
         private string _endReason;

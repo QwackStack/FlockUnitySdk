@@ -211,7 +211,9 @@ namespace Flock.Providers
         {
             if (maxSize == null && settings == null)
                 throw new FlockValidationException("Nothing to update: no size or settings was given") { Hint = "Give the party a size, settings or both." };
-            await ChangeAsync(party, () => _requests.UpdateAsync(party.SignInNumber, party.Id, maxSize, settings, cancellationToken), cancellationToken);
+            // A copy: the call may wait its turn, and the game may change its own meanwhile.
+            Dictionary<string, object> asGiven = settings == null ? null : new Dictionary<string, object>(settings);
+            await party.UpdateTurn.RunAsync(() => ChangeAsync(party, () => _requests.UpdateAsync(party.SignInNumber, party.Id, maxSize, asGiven, cancellationToken), cancellationToken), cancellationToken);
         }
 
         internal async Task DisbandAsync(FlockParty party, CancellationToken cancellationToken)

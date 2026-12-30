@@ -125,6 +125,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - **A handler that signed the player out still heard the rest of that change**: a session's or a party's other events for it. They are no longer raised.
 - **A session or party joined again while a leave was under way did not stay joined** in the game, though the server had the player in it.
 - **`SessionHosted` on the leader's party could carry another session**, one the leader had joined before the host call was answered.
+- **Two updates of a session or a party made one right after the other could leave the older one on the server**, as could two published connections.
+  They are now sent one at a time, in the order the game made them. One cancelled while it waits is never sent.
 - **Stopping a search for replacement players could be followed by that search starting**, when the call that started it was waiting to be sent again.
   That call now ends as cancelled.
 - **Two changes to a session at once could leave the older one showing** until the next heartbeat.

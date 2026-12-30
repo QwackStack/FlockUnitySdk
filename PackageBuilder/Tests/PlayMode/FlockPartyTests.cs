@@ -1508,5 +1508,56 @@ namespace Flock.Tests.PlayMode
             yield return FlockTestWait.Until(() => mine.Result.HasEnded, "ended");
             Assert.AreEqual(FlockPartyEndReason.Left, mine.Result.EndReason);
         }
+
+        // Two on their way together can reach the server in either order, which would keep the older one.
+        [UnityTest]
+        public IEnumerator Updates_AreSentOneAtATime_InTheOrderTheyWereMade([Values] bool theFirstFails)
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockParty> created = multiplayer.CreatePartyAsync();
+            yield return Done(created, "created");
+            if (theFirstFails)
+                _server.AnswerNext(FakePartyServer.Update, FakePartyServer.Refused(400, "no.such_code"));
+            FakePartyServer.Held slow = _server.HoldNext(FakePartyServer.Update);
+            Dictionary<string, object> settings = new Dictionary<string, object> { ["name"] = "first" };
+            Task first = created.Result.UpdateAsync(settings: settings);
+            settings["name"] = "second";
+            System.Threading.CancellationTokenSource giveUp = new System.Threading.CancellationTokenSource();
+            Task second = created.Result.UpdateAsync(settings: settings, cancellationToken: giveUp.Token);
+            settings["name"] = "third";
+            Task third = created.Result.UpdateAsync(settings: settings);
+            settings["name"] = "changed after the calls";
+            giveUp.Cancel();
+            yield return RealSeconds(0.3f);
+            Assert.AreEqual(1, _server.RequestsTo(FakePartyServer.Update).Count(), "The next waits for the first one's answer");
+            slow.Release();
+            yield return Done(third, "the last");
+            yield return Done(first, "the first");
+            Assert.AreEqual(theFirstFails, first.IsFaulted);
+            Assert.IsTrue(second.IsCanceled);
+            Assert.IsFalse(third.IsFaulted, third.Exception?.ToString());
+            string[] sent = _server.RequestsTo(FakePartyServer.Update).Select(request => (string)JObject.Parse(request.JsonBody)["settings"]["name"]).ToArray();
+            CollectionAssert.AreEqual(new[] { "first", "third" }, sent, "One given up while it waited is never sent");
+        }
+
+        [UnityTest]
+        public IEnumerator ASlowUpdateOfAnOldParty_HoldsUpNoneOfANewOne()
+        {
+            FlockMultiplayerProvider multiplayer = SignedInAs(A);
+            Task<FlockParty> old = multiplayer.CreatePartyAsync();
+            yield return Done(old, "created");
+            FakePartyServer.Held slow = _server.HoldNext(FakePartyServer.Update);
+            Task late = old.Result.UpdateAsync(maxSize: 3);
+            yield return FlockTestWait.Until(() => slow.Arrived, "on its way");
+            yield return Done(old.Result.DisbandAsync(), "disbanded");
+            Task<FlockParty> next = multiplayer.CreatePartyAsync();
+            yield return Done(next, "created again");
+            Task update = next.Result.UpdateAsync(maxSize: 3);
+            yield return RealSeconds(0.3f);
+            Assert.IsTrue(update.IsCompleted, "Not held up");
+            Assert.IsFalse(update.IsFaulted, update.Exception?.ToString());
+            slow.Release();
+            yield return Done(late, "the old one's answer");
+        }
     }
 }
